@@ -14,7 +14,7 @@ export function createEyesHost(executable:string,store:LocalStore,
   let current:ReturnType<typeof connect>|undefined;
   const foreground=new Foreground();
   let monitor:ChildProcessWithoutNullStreams|undefined, retry:NodeJS.Timeout|undefined;
-  let closed=false, request:{id:string;finish:(ok:boolean)=>void}|undefined;
+  let closed=false, request:{id:string;finish:(ok?:boolean)=>void}|undefined;
   function follow(){
     if(closed || monitor)return;
     const child=monitor=launch(["--eyes-foreground"]);
@@ -24,14 +24,14 @@ export function createEyesHost(executable:string,store:LocalStore,
       if(child!==monitor)return;
       try{
         const event=JSON.parse(line);
-        if(event?.id){if(request?.id===event.id)request?.finish(event.ok===true);return;}
+        if(event?.id){if(request?.id===event.id)request?.finish(event.uncertain?undefined:event.ok===true);return;}
         const delta=foreground.update(event);
         if(delta)current?.world.publish({foreground:foreground.snapshot()});
       }catch{child.kill();}
     });
     function lost(){
       if(child!==monitor)return;
-      lines.close();monitor=undefined;request?.finish(false);foreground.update(null);
+      lines.close();monitor=undefined;request?.finish();foreground.update(null);
       current?.world.publish({foreground:null});
       if(!closed)retry=setTimeout(follow,5000).unref();
     }
@@ -103,17 +103,22 @@ export function createEyesHost(executable:string,store:LocalStore,
     return {world,owner:task.id,room,app,target,started,stop,submit,pendingTask:()=>pending?.task};
   }
   return {
-    foreground,follow,
-    async local(command:string){
+    foreground,follow,root:store.root,
+    async local(command:string,target?:{pid:number;windowId:string}){
       const child=monitor;
       if(closed || !child || request || !child.stdin.writable)return false;
       if(command==="prep")return child.stdin.write('{"prep":true}\n');
       if(current?.pendingTask())return false;
       const id=randomUUID(),{window}=foreground.snapshot();
-      return new Promise<boolean>(resolve=>{
-        const timer=setTimeout(()=>{child.kill();request?.finish(false);},1500);
-        request={id,finish(ok){clearTimeout(timer);request=undefined;resolve(ok);}};
-        child.stdin.write(JSON.stringify({command,id,windowId:window?.windowId,pid:window?.pid,until:Date.now()+500})+"\n");
+      if(target && (!window || window.pid!==target.pid || BigInt(window.windowId)!==BigInt(target.windowId)))return false;
+      return new Promise<boolean>((resolve,reject)=>{
+        const timer=setTimeout(()=>{child.kill();request?.finish();},target?500:1500);
+        request={id,finish(ok){
+          clearTimeout(timer);request=undefined;
+          if(ok===undefined && target)reject(Error("Local input outcome unknown"));
+          else resolve(!!ok);
+        }};
+        child.stdin.write(JSON.stringify({command,id,windowId:window?.windowId,pid:window?.pid,until:Date.now()+(target?95:500)})+"\n");
       });
     },
     stopTask(id:string){if(current?.owner===id)current.stop();},

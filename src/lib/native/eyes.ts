@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { localCommand } from "./local-reflexes";
+import { videoQuery } from "./jit-skill-cache";
 
 const point = z.tuple([z.number().int().min(-32768).max(32767),z.number().int().min(-32768).max(32767)]);
 const extent = z.number().int().positive().max(4096);
@@ -12,7 +14,7 @@ const semantic=z.union([
   z.object({scroll:selector,lines:z.number().int().min(-50).max(50).refine(n=>n!==0)}).strict(),
   z.object({waitFor:selector}).strict(),z.object({verify:selector}).strict()
 ]);
-const step = z.union([semantic,z.object({elementId:z.number().int().positive(),text:z.string().min(1).max(4096).optional()}).strict(),z.object({click:point}).strict(),z.object({move:point}).strict(),
+const step = z.union([semantic,z.object({playFirstVideo:z.literal(true)}).strict(),z.object({reflex:localCommand}).strict(),z.object({elementId:z.number().int().positive(),text:z.string().min(1).max(4096).optional()}).strict(),z.object({click:point}).strict(),z.object({move:point}).strict(),
   z.object({key:z.string().regex(/^(?:[a-zA-Z0-9]|Enter|Space|Tab|Escape|Left|Right|Up|Down|Backspace)$/)}).strict()]);
 export const reflexFields = {
   appId:z.string().trim().min(1).max(128).optional(),
@@ -25,7 +27,11 @@ export const reflexFields = {
   timeoutMs:z.number().int().min(50).max(10000).default(2000)
 };
 export const reflexSchema=z.object(reflexFields).strict().refine(v=>!(v.pixel && v.control),"One trigger per batch").refine(
-  v=>!(v.appId && v.appWindowHandle) && (!v.windowTitle || !!v.appId),"Select a single application or attached window.");
+  v=>!(v.appId && v.appWindowHandle) && (!v.windowTitle || !!v.appId),"Select a single application or attached window.")
+  .refine(v=>!v.steps.some(s=>"reflex" in s) || (v.steps.length===1 && !!(v.appId||v.appWindowHandle) && !v.pixel && !v.control),
+    "Send a local reflex alone to one foreground window")
+  .refine(v=>!v.steps.some(s=>"playFirstVideo" in s) || (!!videoQuery(v.steps) && !!(v.appId||v.appWindowHandle) && !v.pixel && !v.control),
+    "Use an optional YouTube home navigation, then a YouTube search URL and playFirstVideo");
 export const worldFields={
   action:z.enum(["start","read","wait","stop","foreground"]),
   appWindowHandle:z.string().min(1).max(128).optional(),

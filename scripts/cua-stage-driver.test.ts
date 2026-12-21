@@ -196,6 +196,7 @@ test("foreground input dispatches immediately regardless of concurrent owner poi
   assert.equal(result.outcome.foregroundConfirmed, true);
   assert.ok(nativeFixture(root).calls.some((call) => call.op === "sendClick"), "a proven message refusal uses the authorized foreground fallback");
   assert.equal(restored.length, 1, "the owner's resting pointer position is restored after physical input fallback");
+  assert.deepEqual(restored,[{x:10,y:10}]);
   await driver.shutdown();
 }));
 
@@ -3132,6 +3133,32 @@ test("a fixed browser HWND refuses point and key input after selection changes t
 // Section 6-4B: T806 spent 68 s on 36 Chrome tree reads. A whole-window walk costs 4-9 s there; one control costs ~0.15 s.
 const wholeTreeReads = (calls: Array<Record<string, unknown>>) => calls.filter((call) => call.op === "inspectWindowStructure" && !call.root);
 
+test("Cut 3 browser observation caps the viewport read and pairs it with one frame",async()=>withRoot(root=>
+  browserWithTruncatedReads(root,async({driver,fixture})=>{
+    const result=await driver.readStructure("stage",undefined,true);
+    const reads=wholeTreeReads(fixture.calls);
+    assert.equal(reads.length,1);
+    assert.equal(reads[0].viewportOnly,true);
+    assert.ok(Number(reads[0].maxElements)<=160 && Number(reads[0].maxDurationMs)<=550);
+    assert.ok(result.fallbackCapture?.dataUrl);
+    assert.equal(fixture.calls.filter(c=>c.op==="captureWindow").length,1);
+  })));
+
+test("Cut 3 transient activation loss retries focus once before input",async()=>withRoot(async root=>{
+  await registerStage(root);
+  const stage=stageDependencies(root),invoke=stage.invokeNative!;
+  let attempts=0;
+  const driver=createCuaStageDriver({stage:{...stage,invokeNative:async request=>{
+    if(request.op==="foregroundWindow" && ++attempts===1)return {ok:false,error:"Windows did not confirm the selected application as the foreground window"};
+    return invoke(request);
+  }}});
+  try{
+    await driver.focusWindow("stage",undefined,{captureAfter:false});
+    assert.equal(attempts,2);
+    assert.equal(nativeFixture(root).calls.filter(c=>c.op==="sendClick").length,0);
+  }finally{await driver.shutdown();}
+}));
+
 test("Section 6-5: presenting a window for launch does no tree walk or screenshot, so launch then observe is one full walk of the live window", async () => withRoot(async root => {
   await registerStage(root);
   const fixture = nativeFixture(root);
@@ -3442,7 +3469,8 @@ async function browserWithTruncatedReads(root: string, act: (kit: { driver: Retu
     const answer = await invoke(request);
     if (request.op === "sendKeyCombo" && (request.keys as string[]).join("+") === "Ctrl+T") select(1);
     const tree = answer.windowStructure;
-    if (!tree || request.root || request.maxDurationMs === undefined) return answer;
+    // The initial viewport includes the tab strip. Only the shorter post-input delta loses it.
+    if (!tree || request.root || request.maxDurationMs === undefined || request.viewportOnly && request.maxElements === 144) return answer;
     return { ...answer, windowStructure: { ...tree, status: "partial", truncated: true, elements: tree.elements.slice(0, 1) } };
   } } });
   const address = async () => (await driver.readStructure("stage")).elements.find((element) => element.role === "edit")!.ref;

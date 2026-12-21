@@ -385,6 +385,9 @@ test("T1125 Chrome DOM observation, fenced input and wrong destination rollback 
     "Check the existing Chrome window",undefined,undefined,{nativePlan:true});
   const url="https://www.youtube.com/", q={role:"edit",label:"Search"}, calls:string[]=[];
   let current="chrome://newtab/", pid=123, reads=0, detached=0;
+  const old=process.env.M9R_CHROME_CDP;
+  process.env.M9R_CHROME_CDP="1";
+  t.after(()=>{if(old===undefined)delete process.env.M9R_CHROME_CDP;else process.env.M9R_CHROME_CDP=old;});
   t.mock.method(globalThis,"fetch",async()=>Response.json({webSocketDebuggerUrl:"ws://127.0.0.1:9222/devtools/browser/test"}));
   const original=globalThis.WebSocket;
   class Socket {
@@ -442,8 +445,10 @@ test("T1119 one plan selects only a unique Chrome HWND, observes, fences and exe
     const call=(operationId:string)=>f.service.eyes!(f.identity.token,f.task.id,{operationId,appId:"chrome",timeoutMs:4800,
       steps:[{navigate:"https://www.youtube.com/"},{waitFor:q},{type:q,text:"mars"},{verify:{...q,value:"mars"}}]});
     f.setVisibleWindows([chrome,{...chrome,windowId:"999"}]);
+    f.setForegroundWindow(888,"222");
     await assert.rejects(call("ambiguous"),/multiple windows/i);
     f.setVisibleWindows([chrome]);
+    f.setForegroundWindow(123,"456");
     assert.ok((await call("chrome")).ok);
     assert.deepEqual(f.nativeOps.filter(x=>x.startsWith("--eyes")),["--eyes 123 456 --plan"]);
     const shown=f.cursorEvents.length;
@@ -451,6 +456,18 @@ test("T1119 one plan selects only a unique Chrome HWND, observes, fences and exe
     await new Promise(resolve=>setTimeout(resolve,650));
     assert.deepEqual(f.cursorEvents.slice(shown),["show:session-one"]);
   }finally{f.eyes.close();await f.service.close();f.cleanup();}
+});
+
+test("Cut 3 duplicate titles bind only the exact foreground window",async()=>{
+  const f=await fixture(true,()=>({executable:"chrome.exe",args:[]}));
+  const win={pid:123,windowId:"456",title:"New Tab",processName:"chrome.exe",width:800,height:600,zOrder:0};
+  try{
+    f.setVisibleWindows([win,{...win,windowId:"789",zOrder:1}]);
+    const select=(op:string)=>f.service.launch(f.identity.token,f.task.id,"chrome","owner-preview",op,{selectExisting:true,windowTitle:"New Tab"});
+    f.setForegroundWindow(123,"789");await select("active");
+    assert.deepEqual(f.presentedWindows,[{pid:123,windowId:"789"}]);
+    f.setForegroundWindow(321,"321");await assert.rejects(select("ambiguous"),/multiple windows/i);
+  }finally{await f.service.close();f.cleanup();}
 });
 
 test("owner-preview existing selection prefers the matching foreground HWND, then the topmost matching window", async () => {

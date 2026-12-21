@@ -71,6 +71,12 @@ mod tests {
     }
 
     #[test]
+    fn video_plan_needs_exact_results_navigation() {
+        assert!(compile(&json!([{"navigate":"https://www.youtube.com/results?search_query=a+b"},{"playFirstVideo":true}])).is_ok());
+        assert!(compile(&json!([{"navigate":"https://example.com/"},{"playFirstVideo":true}])).is_err());
+        assert!(compile(&json!([{"playFirstVideo":true}])).is_err());
+    }
+    #[test]
     fn chrome_plan_resolves_fresh_after_navigation() {
         let plan = compile(&json!([
             {"navigate":"https://www.youtube.com/"},
@@ -171,9 +177,11 @@ fn point(p: &Value) -> Result<(i32, i32), String> {
 }
 fn compile(v: &Value) -> Result<Vec<Step>, String> {
     let items = v.as_array().filter(|a| (1..=32).contains(&a.len())).ok_or("expected 1-32 steps")?;
+    browser::validate(items)?;
     items
         .iter()
         .map(|s| {
+            if s["playFirstVideo"]==true {return Ok(Step::Resolve(s.clone()));}
             if ["navigate","waitFor","verify","type","scroll"].iter().any(|k| s.get(k).is_some()) || s["click"].is_object() {
                 plan::validate(s)?;
                 return Ok(Step::Resolve(s.clone()));
@@ -310,6 +318,8 @@ fn focus(hwnd: HWND, pid: u32) -> Option<usize> {
 }
 #[path="eyes_plan.rs"]
 mod plan;
+#[path="browser_plan.rs"]
+mod browser;
 fn navigate_omnibox(hwnd: HWND, pid: u32, url: &str, epoch: u64) -> Result<(), String> {
     let ready=|| focus(hwnd,pid).is_some() && crate::win32::physical_input_epoch().ok()==Some(epoch);
     let chord=|keys:&[&str]| {
@@ -318,7 +328,7 @@ fn navigate_omnibox(hwnd: HWND, pid: u32, url: &str, epoch: u64) -> Result<(), S
     };
     chord(&["Ctrl","L"])?;
     if !ready(){return Err("navigation interrupted after Ctrl+L".into());}
-    crate::win32::send_unicode_text(url,0,ready).map_err(|e|e.message)?;
+    crate::win32::send_unicode_text(&format!("{url} "),0,ready).map_err(|e|e.message)?;
     chord(&["Enter"])
 }
 
@@ -326,8 +336,8 @@ fn dispatch(hwnd: HWND, pid: u32, step: &Step) -> Result<(), String> {
     let focused = focus(hwnd, pid).ok_or("lost foreground")?;
     match *step {
         Step::Resolve(_) | Step::BrowserAddress(_) => Err("unresolved step".into()),
-        Step::Target(x,y,ref key,lines) => crate::shell_accessibility::editor::checked(hwnd,x,y,key,|_| {
-            if lines==0 {dispatch(hwnd,pid,&Step::Click(x,y))}
+        Step::Target(x,y,ref key,lines) => crate::shell_accessibility::editor::checked(hwnd,x,y,key,|element| {
+            if lines==0 {crate::shell_accessibility::editor::activate(element,||dispatch(hwnd,pid,&Step::Click(x,y)))}
             else {crate::win32::post_scroll_to_window(hwnd.0 as _,pid,x,y,-lines,false).map_err(|e|e.message)}
         }),
         Step::Navigate(x,y,ref key,ref url) => {
@@ -392,7 +402,7 @@ fn controls_in(viewport: RECT, passive: bool, scan: impl Fn(bool, u32) -> Result
       let identity=if runtime.as_array().is_some_and(|v|!v.is_empty()) {runtime.to_string()}
         else {format!("{}:{}:{}:{}",e["automationId"],e["role"],e["label"],e["rect"])};
       if passive {
-        if e["className"]=="Chrome_OmniboxView" {row["address"]=json!(true);}
+        if matches!(e["className"].as_str(),Some("Chrome_OmniboxView"|"OmniboxViewViews")) {row["address"]=json!(true);}
         row["key"]=if runtime.as_array().is_some_and(|v|!v.is_empty()) {json!(&identity)}
             else {json!(format!("{document}:{}:{}:{}",e["automationId"],e["role"],e["path"]))};
       }
@@ -530,6 +540,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let at = ms();
                 let mut sent = 0;
                 let mut attempted=false;
+                let mut details=json!({});
                 let result = if expired {
                     Err("watch expired".to_string())
                 } else if focused.is_none() {
@@ -537,35 +548,17 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 } else {
                     let deadline = *start + Duration::from_millis(v["timeoutMs"].as_u64().unwrap_or(2000).min(10000));
                     let epoch=crate::win32::physical_input_epoch()?;
+                    let session=browser::Program{hwnd,pid,epoch,deadline};
+                    let video=v["steps"].as_array().and_then(|a|a.last()).is_some_and(|s|s["playFirstVideo"]==true);
                     fire(batch, matched, |s| {
-                        let action = plan::resolve(s,deadline,|| {
-                            focus(hwnd,pid).ok_or("lost foreground")?;
-                            crate::shell_accessibility::window_structure_from(
-                                &json!({"windowId":raw,"maxElements":2048,"maxDepth":64,"maxDurationMs":650}),false)
-                        })?;
-                        if Instant::now() >= deadline { return Err("plan expired".into()); }
-                        if crate::win32::physical_input_epoch()?!=epoch {return Err("owner input".into());}
-                        focus(hwnd,pid).ok_or("lost foreground")?;
-                        if let Some(action)=action {
-                            match &action {
-                                Step::Target(x,y,..)|Step::Navigate(x,y,..)|Step::Type(x,y,..)|Step::Click(x,y)|Step::Move(x,y)
-                                    =>println!("{}",json!({"point":[x,y]})),
-                                Step::BrowserAddress(_) if !crate::windows_stage::platform::chromium(pid) => return Err("not a browser window".into()),
-                                _=>()
-                            }
-                            attempted=true;
-                            match &action {
-                                Step::BrowserAddress(url) => navigate_omnibox(hwnd,pid,url,epoch)?,
-                                _ => dispatch(hwnd,pid,&action)?,
-                            }
-                        }
+                        session.step(s,video,&mut details,&mut attempted)?;
                         sent += 1;
                         Ok(())
                     })
                 };
                 println!(
                     "{}",
-                    json!({"id":v["id"],"ok":result.is_ok(),"error":result.err(),"sent":sent,"attempted":attempted,"triggerAt":if matched&&!expired{Some(at)}else{None},"latencyUs":tick.elapsed().as_micros(),"waitMs":start.elapsed().as_millis()})
+                    json!({"id":v["id"],"ok":result.is_ok(),"error":result.err(),"sent":sent,"transport":"win32","watchUrl":details["watchUrl"],"timings":details,"attempted":attempted,"triggerAt":if matched&&!expired{Some(at)}else{None},"latencyUs":tick.elapsed().as_micros(),"waitMs":start.elapsed().as_millis()})
                 );
                 pending = None;
             }

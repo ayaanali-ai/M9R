@@ -1,3 +1,5 @@
+import { dispatchLocalReflex } from "./local-reflexes";
+import { prepareSkill } from "./jit-skill-cache";
 import { desktopEffect } from "./computer-use-policy";
 import { desktopWindowMutationTarget, type MultiplayerDispatchFence } from "./multiplayer-dispatch-fence";
 import type { MultiplayerRuntime } from "./multiplayer-runtime";
@@ -118,11 +120,32 @@ export function eyesDispatch(deps:{
           return {ok:true,sent,attempted};
         };
         let reply:Record<string,unknown>&{ok:boolean};
-        try {reply=await deps.chrome?.(window,v,recheck,native)??await native(v.steps);}
+        const skill=await prepareSkill(host.root,v);
+        try {
+          const first=v.steps[0]!;
+          if("reflex" in first){
+            reply=await dispatchLocalReflex(host,window,first.reflex);
+            if(!reply.hit){
+              await tx.abort("Local precondition absent",{status:"refused"});
+              return reply;
+            }
+          }else if(skill){
+            try{reply=await native(skill.steps);}
+            catch(error){await skill.settle(false).catch(()=>undefined);throw error;}
+            reply.skillHit=skill.hit;
+            if(!reply.ok || !reply.watchUrl){
+              await skill.settle(false).catch(()=>{reply.cacheError=true;});
+              reply.ok=false;
+              reply.error??="Video unverified";
+              reply.fallback="Observe the window and continue normally without replaying input.";
+            }
+          }else reply=await deps.chrome?.(window,v,recheck,native)??await native(v.steps);
+        }
         finally {if(once)live?.stop();}
         if(reply.ok){
           const receipt=await tx.commit({status:"applied"});
           if(receipt.status!=="committed")return {ok:false,error:"Input outcome unresolved. Observe the target before another action.",dispatchState:"uncertain"};
+          if(skill)await skill.settle(true).catch(()=>{reply.cacheError=true;});
           return reply;
         }
         const refused=reply.attempted===false;

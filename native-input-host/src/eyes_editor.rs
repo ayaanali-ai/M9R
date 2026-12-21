@@ -7,7 +7,14 @@ use windows::Win32::{
 pub(crate) fn read(element: &IUIAutomationElement) -> Option<String> {
     super::editor_text(element, 32768)
 }
-
+pub(crate) fn activate(element: &IUIAutomationElement, fallback: impl FnOnce()->Result<(),String>) -> Result<(),String> {
+    unsafe {
+        if let Ok(pattern)=element.GetCurrentPattern(UIA_InvokePatternId).and_then(|p|p.cast::<IUIAutomationInvokePattern>()) {
+            return pattern.Invoke().map_err(|e|crate::eyes::plan_error("Invoke",e));
+        }
+    }
+    fallback()
+}
 pub(crate) fn write(
     hwnd: HWND,
     x: i32,

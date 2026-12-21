@@ -2040,22 +2040,16 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
 
     const readNativeElements = async (delta=false) => {
       const timing = timingContext.getStore();
-      // Item #21 (live, 2026-11-13): every action pays for a full UIA tree read
-      // twice -- once pre-dispatch to resolve the click/type target, once
-      // post-dispatch to observe the result -- at ~1.4s average each, the
-      // single biggest contributor to per-action latency (avg 7.16s/action
-      // across 851 real actions). The pre-dispatch read must stay full
-      // fidelity: it is what target resolution and the money-gate actually
-      // reconcile against. The post-dispatch read only needs to show the
-      // agent what changed, not re-resolve anything -- trimmed here instead.
+      // Browser snapshots and post-input deltas have separate budgets. Keep exact rooted checks for dispatch.
       const afterDispatch = timing?.afterDispatch === true;
       // Diagnostic only: record the tree's completeness and size (never labels
       // or text) so a later fallback to a window capture has a visible cause.
       let readOutcome = "";
       const structure = await timed("accessibility-read", async () => {
         const read = () => manager.windowStructure(pid, windowId.toString(),
+          browserWindow ? { viewportOnly:true, maxElements:delta?64:144, maxDepth:48, maxDurationMs:delta?120:500, fresh:true } :
           delta ? {maxElements:64,maxDepth:32,maxDurationMs:100,fresh:true} : afterDispatch ? { maxElements: 2048, maxDepth: 40, maxDurationMs: 500, fresh: true } : { maxElements: 4096, maxDepth: 64 });
-        const result = browserWindow ? await browserTabStrips.attribute(observationKey, pid, windowId.toString(), afterDispatch, read) : await read();
+        const result = browserWindow ? await browserTabStrips.attribute(observationKey, pid, windowId.toString(), true, read) : await read();
         readOutcome = `;result=${String(result.status).replace(/[^a-z-]/gi, "").slice(0, 24)};elements=${result.elements.length}${result.truncated ? ";truncated" : ""}${result.budgetExceeded ? ";budget-exceeded" : ""}`;
         return result;
       }, () => ({ detail: `scope=window;point=${afterDispatch ? "post-dispatch" : "pre-dispatch"}${readOutcome}` }));
@@ -2273,7 +2267,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         return {...delta,visualFallback:"on-request",
           ...(popups?.length===0 ? {ownedPopupsClear:true as const} : {status:"partial" as const})};
       }
-      const semantic = preferStructureOnly ? await readNativeElements().catch(() => undefined) : undefined;
+      const semantic = preferStructureOnly && !browserWindow ? await readNativeElements().catch(() => undefined) : undefined;
       const bounds = semantic?.structure.status === "complete" && !semantic.structure.truncated
         && semantic.elements.length > 0 ? await manager.windowRect(pid, windowId.toString()).catch(() => undefined) : undefined;
       const usableBounds = bounds && bounds.width > 0 && bounds.height > 0;
@@ -4512,17 +4506,17 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     }
     return withRegisteredWindow(name, async ({ driver, session, pid, windowId, capture: captureWindow }) =>
       foregroundLease.run(name, options.signal, async () => {
-        let outcome: CuaStageActionOutcome;
-        try {
-          await manager.bringToForeground(pid, windowId.toString());
-          outcome = { status: "unverified" };
-        } catch (error) {
-          throw new DesktopInputNotDispatchedError(error instanceof Error ? error.message : String(error), "foreground-lease");
-        }
-        options.signal?.throwIfAborted();
-        const foreground = await manager.foregroundWindow(pid, windowId.toString(), 500);
-        if (foreground.pid !== pid || BigInt(foreground.windowId) !== windowId) {
-          throw new Error("Windows focused a different window; the selected application was not confirmed in front.");
+        const outcome: CuaStageActionOutcome = { status: "unverified" };
+        for (let attempt=0; ;attempt++) {
+          options.signal?.throwIfAborted();
+          try {
+            await manager.bringToForeground(pid, windowId.toString());
+            const front=await manager.foregroundWindow(pid,windowId.toString(),attempt ? 400 : 120);
+            if(front.pid!==pid || BigInt(front.windowId)!==windowId)throw Error("Wrong foreground window");
+            break;
+          } catch(error) {
+            if(attempt || error instanceof DesktopInputNotDispatchedError)throw new DesktopInputNotDispatchedError(String(error),"foreground-lease");
+          }
         }
         return options.captureAfter === false ? { outcome } : { capture: stageCapture(await captureWindow(), now), outcome };
       }), cursorIdentity);

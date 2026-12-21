@@ -45,7 +45,7 @@ function page(step?:Step,expected?:string){
 let idle:{socket:WebSocket;timer:NodeJS.Timeout;pid:number;sessionId:string;targetId:string}|undefined;
 export async function chromePlan(space:BrowserSpaceRecord|undefined,front:Front,check:()=>void,v?:Reflex,native?:(steps:Step[])=>Promise<{ok:boolean;error?:unknown}>){
   const raw=(s:Step)=>"key" in s || "elementId" in s || "move" in s || "click" in s && Array.isArray(s.click);
-  if(space?.browser!=="chrome" || v?.pixel || v?.control || v?.steps.every(raw))return;
+  if(process.env.M9R_CHROME_CDP!=="1" || space?.browser!=="chrome" || v?.pixel || v?.control || v?.steps.every(raw))return;
   let socket:WebSocket|undefined,started=false,sent=0;
   const until=Date.now()+(v?.timeoutMs??650);
   async function active(){

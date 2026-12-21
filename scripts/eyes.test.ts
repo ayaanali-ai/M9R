@@ -68,6 +68,57 @@ test("T1121 routes only complete owner commands to the warm host without a provi
   }finally{ui.close();host.close();store.close();removeTestFixtureRoot(root);}
 });
 
+test("Cut 3 warm local reflexes target one window, miss cleanly and acknowledge in under 100ms",async()=>{
+  const root=createTestFixtureRoot("cut3-reflex-"),store=createLocalStore(root);
+  const host=createEyesHost("fixture",store,()=>spawn(process.execPath,["-e",`
+    console.log(JSON.stringify({window:{pid:11,windowId:'22',title:'test',bounds:[0,0,400,300]},controls:[]}));
+    require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
+      const {id,pid,windowId,command}=JSON.parse(line);
+      console.log(JSON.stringify({id,ok:pid===11 && windowId==='22' && command!=='skip_ad'}));
+    })`],{windowsHide:true}));
+  try{
+    const batch={appId:"chrome",operationId:"instant",steps:[{reflex:"play_pause"}]};
+    assert.ok(reflexSchema.safeParse(batch).success);
+    for(const steps of [[{reflex:"send"}],[...batch.steps,{key:"Enter"}]])
+      assert.equal(reflexSchema.safeParse({...batch,steps}).success,false);
+    const {dispatchLocalReflex}=await import("../src/lib/native/local-reflexes");
+    host.follow();
+    for(let n=0;!host.foreground.snapshot().window && n<200;n++)await new Promise(r=>setTimeout(r,10));
+    for(const command of ["play_pause","mute_toggle","nav_back","nav_forward","tab_close","tab_refresh","skip_ad"] as const){
+      const reply=await dispatchLocalReflex(host,{pid:11,windowId:"0x16"},command);
+      assert.ok(reply.ok && reply.hit===(command!=="skip_ad") && reply.dispatchMs<100,JSON.stringify(reply));
+    }
+    assert.equal((await dispatchLocalReflex(host,{pid:12,windowId:"22"},"nav_back")).hit,false);
+  }finally{host.close();store.close();removeTestFixtureRoot(root);}
+});
+
+test("Cut 3 verified search compiles a parameterized skill, drops the home detour and evicts a failed replay",async()=>{
+  const root=createTestFixtureRoot("cut3-skill-");
+  try {
+    const batch=(q:string)=>reflexSchema.parse({appId:"chrome",operationId:"search",steps:[
+      {navigate:"https://www.youtube.com/"},{navigate:"https://www.youtube.com/results?search_query="+encodeURIComponent(q)},{playFirstVideo:true}]});
+    const first=batch("private phrase");
+    const {prepareSkill}=await import("../src/lib/native/jit-skill-cache");
+    const {readFile,writeFile}=await import("node:fs/promises");
+    const cold=await prepareSkill(root,first);
+    assert.ok(cold && !cold.hit);
+    assert.equal((await prepareSkill(root,first))?.hit,false);
+    await cold.settle(true);
+    const file=root+"/skills.json",saved=await readFile(file,"utf8");
+    assert.ok(saved.includes("{query}") && !saved.includes("private"));
+    const warm=await prepareSkill(root,batch("salt & pepper"));
+    assert.ok(warm?.hit);
+    assert.deepEqual(warm.steps,[{navigate:"https://www.youtube.com/results?search_query=salt+%26+pepper"},{playFirstVideo:true}]);
+    await warm.settle(false);
+    assert.equal((await prepareSkill(root,first))?.hit,false);
+    await writeFile(file,saved.replace("playFirstVideo","send"));
+    assert.equal((await prepareSkill(root,first))?.hit,false);
+    for(const label of ["Delete","Pay","Send"])
+      assert.equal(await prepareSkill(root,{...first,steps:[{click:{role:"button",label}}]}),undefined);
+    assert.throws(()=>reflexSchema.parse({...first,steps:[{navigate:"https://example.org/"},{playFirstVideo:true}]}));
+  }finally{removeTestFixtureRoot(root);}
+});
+
 test("owner pipe publishes peer cursor, isolates rooms, fences retries and stops on cancellation",async()=>{
   const root=createTestFixtureRoot("m9r-eyes-");
   const store=createLocalStore(root);

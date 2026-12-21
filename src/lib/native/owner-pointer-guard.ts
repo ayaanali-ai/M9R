@@ -19,11 +19,12 @@ export function createOwnerPointerGuard(manager: Manager, pointer: OwnerPointer)
   const turns = new AsyncLocalStorage<{ owner?: Point; sampled?: true; injected?: Point }>();
   async function inject<T>(end: Point, send: () => Promise<T>): Promise<T> {
     const turn = turns.getStore();
-    if (turn && !turn.sampled) {
+    if (!turn) return (await preserve(() => inject(end, send))).value;
+    if (!turn.sampled) {
       turn.sampled = true;
       turn.owner = await pointer.get().catch(() => undefined);
     }
-    if (turn) turn.injected = end;
+    turn.injected = end;
     return send();
   }
   const guarded: Manager = { ...manager,

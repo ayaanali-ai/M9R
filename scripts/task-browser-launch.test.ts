@@ -4,6 +4,37 @@ import { join } from "node:path";
 import { isPackageManagerShimPath, ownedBrowserLaunch,
   resolveStageLaunchApp, selectTargetAppWindow, stageWindowMatchesApp } from "../src/lib/native/task-stage-apps";
 
+test("Cut 3 selecting an existing system browser avoids packaged app discovery only for the exact installed image",async()=>{
+  const path=String.raw`C:\Program Files\Google\Chrome\Application\chrome.exe`;
+  let scans=0;
+  const options={
+    env:{ProgramFiles:"C:\\Program Files"},existingWindows:[{processPath:path}],
+    resolveDirect:()=>{throw Error("not on PATH");},
+    discoverInstalledApp:async()=>{scans++;return {executable:"fallback",args:[]};}
+  };
+  const target=await resolveStageLaunchApp("chrome",options);
+  assert.equal(target.windowExecutablePath,path);
+  assert.equal(scans,0);
+  assert.equal((await resolveStageLaunchApp("chrome",{...options,existingWindows:[{processPath:"C:\\Temp\\chrome.exe"}]})).executable,"fallback");
+  assert.equal(scans,1);
+});
+
+test("Cut 3 viewport read is not queued behind screen encoding on the serial host",async()=>{
+  const {createWindowsDesktopStageManager}=await import("../src/lib/native/windows-desktop-stage");
+  const {createTestFixtureRoot,removeTestFixtureRoot}=await import("./test-fixture-temp.ts");
+  const root=createTestFixtureRoot("cut3-viewport-"),streamId="stream-aaaaaaaaaaaaaaaaaaaaaaaa";
+  const manager=createWindowsDesktopStageManager({platform:"win32",root,terminal:true,env:{},nativeHostFactory:stream=>({
+    async invoke(request){
+      assert.equal(request.viewportOnly,true);
+      assert.notEqual(stream,streamId);
+      return {ok:true,windowStructure:{scope:"window",rooted:false,windowId:"42",status:"partial",elements:[],truncated:true}};
+    },close(){}
+  })});
+  try{
+    await manager.withInputStream(streamId,()=>manager.windowStructure(32,"42",{viewportOnly:true,maxDurationMs:500,fresh:true}));
+  }finally{manager.close();removeTestFixtureRoot(root);}
+});
+
 test("personal browser launch uses the user's profile and asks Chrome for a new window", () => {
   const app = { executable: join("browser", "chrome.exe"), args: [] };
   const first = ownedBrowserLaunch("root", "preview-agent-0123456789abcdef01234567", app);

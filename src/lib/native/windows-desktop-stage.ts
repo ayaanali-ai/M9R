@@ -627,7 +627,7 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
       }
     }
     // Native workers are serial. Never queue a caret probe behind the text it should track.
-    const streamId = operation === "caretPoint" ? "caret-observer" : streamContext.getStore();
+    const streamId = operation === "caretPoint" ? "caret-observer" : request.viewportOnly ? "browser-viewport" : streamContext.getStore();
     const deadline = programMutationOperations.has(operation) ? programDeadlineContext.getStore() : undefined;
     assertProgramInputDeadline(deadline);
     if (deps.invokeNative || deps.nativeHostFactory) deadline?.onDispatch();
@@ -861,7 +861,7 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
   }
 
   async function windowStructure(pid: number, windowId: string,
-    options: { maxElements?: number; maxDepth?: number; maxDurationMs?: number; root?: NativeWindowSubtreeRoot; identityOnly?: boolean; fresh?: boolean } = {}): Promise<NativeWindowStructure> {
+    options: { maxElements?: number; maxDepth?: number; maxDurationMs?: number; root?: NativeWindowSubtreeRoot; identityOnly?: boolean; fresh?: boolean; viewportOnly?: boolean } = {}): Promise<NativeWindowStructure> {
     assertWindows();
     assertOwner();
     parsePid(String(pid)); parseWindowId(windowId);
@@ -876,7 +876,7 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
     if (options.identityOnly && (!options.root || options.fresh !== true || maxElements !== 1 || maxDepth !== 0)) {
       throw new Error("Identity-only UI Automation reads require one fresh, rooted element with depth zero.");
     }
-    if (options.root || options.fresh || maxDurationMs !== undefined) return fetchWindowStructureUncached(pid, windowId, maxElements, maxDepth, options.root, options.identityOnly, maxDurationMs);
+    if (options.root || options.fresh || options.viewportOnly || maxDurationMs !== undefined) return fetchWindowStructureUncached(pid, windowId, maxElements, maxDepth, options.root, options.identityOnly, maxDurationMs, options.viewportOnly);
     const key = windowStructureCacheKey(pid, windowId, maxElements, maxDepth);
     const cached = windowStructureCache.get(key);
     const cacheFresh = cached !== undefined && now().getTime() - cached.fetchedAtMs < UI_TREE_CACHE_TTL_MS;
@@ -900,10 +900,10 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
   }
 
   async function fetchWindowStructureUncached(pid: number, windowId: string, maxElements: number, maxDepth: number,
-    root?: NativeWindowSubtreeRoot, identityOnly = false, maxDurationMs?: number): Promise<NativeWindowStructure> {
+    root?: NativeWindowSubtreeRoot, identityOnly = false, maxDurationMs?: number, viewportOnly?: boolean): Promise<NativeWindowStructure> {
     const snapshotId = randomUUID();
     const result = await invokeNative({ op: "inspectWindowStructure", pid, windowId, maxElements, maxDepth, snapshotId,
-      ...(maxDurationMs === undefined ? {} : { maxDurationMs }),
+      ...(maxDurationMs === undefined ? {} : { maxDurationMs }), ...(viewportOnly ? {viewportOnly} : {}),
       ...(root ? { root } : {}), ...(identityOnly ? { identityOnly: true } : {}) });
     if (!result.ok) throw new Error(result.error ?? "Windows UI Automation could not inspect the target window.");
     const structure = result.windowStructure;

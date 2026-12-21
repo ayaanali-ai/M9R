@@ -161,10 +161,22 @@ export function isPackageManagerShimPath(executable: string, env: Record<string,
  */
 export async function resolveStageLaunchApp(appId: string, input: {
   env?: Record<string, string | undefined>;
+  existingWindows?: {processPath?:string}[];
   resolveDirect: () => StageAppLaunchSpec;
   discoverInstalledApp: (name: string) => Promise<StageAppLaunchSpec | undefined>;
 }): Promise<StageAppLaunchSpec> {
   const env = input.env ?? process.env;
+  // Selection only. A live exact system image needs no launcher or package lookup.
+  const browser=stageBrowserKind(appId.toLowerCase().endsWith(".exe")?appId:appId+".exe");
+  if(input.existingWindows && browser && win32.basename(appId)===appId){
+    const relative=browser==="chrome"?String.raw`Google\Chrome\Application\chrome.exe`:String.raw`Microsoft\Edge\Application\msedge.exe`;
+    const paths=[env.ProgramFiles,env["ProgramFiles(x86)"]].flatMap(dir=>dir?[win32.join(dir,relative).toLowerCase()]:[]);
+    const images=new Set(input.existingWindows.flatMap(({processPath:p})=>p && paths.includes(p.toLowerCase())?[p]:[]));
+    if(images.size===1){
+      const executable=[...images][0]!;
+      return {executable,args:[],windowExecutablePath:executable};
+    }
+  }
   let direct: StageAppLaunchSpec | undefined;
   let directError: unknown;
   try { direct = input.resolveDirect(); } catch (error) { directError = error; }

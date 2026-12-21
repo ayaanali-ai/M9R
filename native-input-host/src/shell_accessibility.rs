@@ -54,7 +54,7 @@ pub fn stage_automation_session() -> Option<impl Drop> {
     Some(Session(apartment, std::marker::PhantomData))
 }
 
-fn create_non_focusing_automation() -> windows::core::Result<IUIAutomation> {
+pub(crate) fn create_non_focusing_automation() -> windows::core::Result<IUIAutomation> {
     match STAGE_CLIENT.with_borrow(Clone::clone) {
         Some(client) => Ok(client),
         None => new_non_focusing_automation(),
@@ -636,10 +636,10 @@ pub(crate) fn focused_runtime_key() -> Option<String> {
     serde_json::to_string(&element_runtime_id(&element)?).ok()
 }
 
+#[path="browser_viewport.rs"] mod viewport;
 pub fn window_structure(value: &Value) -> Result<Value, String> {
-    window_structure_from(value, false)
+    if value["viewportOnly"] == true { viewport::collect(value) } else { window_structure_from(value, false) }
 }
-
 pub(crate) fn window_structure_from(value: &Value, document: bool) -> Result<Value, String> {
     let handle = value
         .get("windowId")
@@ -652,9 +652,8 @@ pub(crate) fn window_structure_from(value: &Value, document: bool) -> Result<Val
         })
         .filter(|handle| *handle != 0)
         .ok_or_else(|| "invalid window handle".to_string())?;
-    let mut max_elements = value
-        .get("maxElements")
-        .and_then(Value::as_u64)
+    let traversal_started = std::time::Instant::now();
+    let mut max_elements = value.get("maxElements").and_then(Value::as_u64)
         .unwrap_or(MAX_DESKTOP_STRUCTURE_ELEMENTS as u64)
         .clamp(1, MAX_DESKTOP_STRUCTURE_ELEMENTS as u64) as usize;
     let mut max_depth = value
@@ -689,10 +688,8 @@ pub(crate) fn window_structure_from(value: &Value, document: bool) -> Result<Val
     let hwnd = HWND(handle as *mut core::ffi::c_void);
     let walker: IUIAutomationTreeWalker =
         unsafe { automation.ControlViewWalker() }.map_err(|e|crate::eyes::plan_error("ControlViewWalker",e))?;
-    // Browser dispatch needs only the selected tab's role and RuntimeId. Avoid
-    // asking Chrome's UIA provider for rich descriptions and unrelated patterns
-    // on this hot safety-check path.
-    let cache_request = build_structure_cache_request(&automation, identity_only).map_err(|e|crate::eyes::plan_error("build_structure_cache_request",e))?;
+    let viewport = (value["viewportOnly"] == true).then(|| viewport::bounds(hwnd)).transpose()?;
+    let cache_request = if viewport.is_some() {viewport::cache(&automation)}else{build_structure_cache_request(&automation, identity_only)}.map_err(|e|crate::eyes::plan_error("build_structure_cache_request",e))?;
     let mut root = unsafe { automation.ElementFromHandleBuildCache(hwnd, &cache_request) }
         .map_err(|e|crate::eyes::plan_error("ElementFromHandleBuildCache",e))?;
     if document {
@@ -731,9 +728,9 @@ pub(crate) fn window_structure_from(value: &Value, document: bool) -> Result<Val
     let mut budget_exceeded = false;
     let mut next_ref = 0usize;
     let mut remaining_visits = rooted.then_some(512usize);
-    let traversal_started = std::time::Instant::now();
+    let traversal_started = if viewport.is_some(){traversal_started}else{std::time::Instant::now()};
     walk_window_element(
-        value["passive"].as_bool().unwrap_or(false),
+        value["passive"].as_bool().unwrap_or(false), viewport,
         &walker,
         &cache_request,
         &root,
@@ -765,7 +762,6 @@ pub(crate) fn window_structure_from(value: &Value, document: bool) -> Result<Val
 /// without turning an observation into a document dump.
 const MAX_FIELD_VALUES: usize = 40;
 const MAX_FIELD_VALUE_CHARS: usize = 160;
-
 fn is_value_field_role(role: &str) -> bool {
     matches!(role.to_ascii_lowercase().replace(' ', "").as_str(), "edit" | "combobox" | "document" | "spinner")
 }
@@ -810,7 +806,7 @@ fn focus_within_foreground(hwnd: windows::Win32::Foundation::HWND, element: &IUI
 }
 
 fn walk_window_element(
-    passive: bool,
+    passive: bool, viewport: Option<windows::Win32::Foundation::RECT>,
     walker: &IUIAutomationTreeWalker,
     cache_request: &IUIAutomationCacheRequest,
     element: &IUIAutomationElement,
@@ -847,6 +843,9 @@ fn walk_window_element(
     let visible = rect
         .as_ref()
         .is_some_and(|r| r.right > r.left && r.bottom > r.top);
+    if let Some(view) = viewport {
+        if depth > 0 && visible && rect.is_some_and(|r| !viewport::intersects(view,r)) {return;}
+    }
     let uia_name = unsafe { element.CachedName() }
         .ok()
         .map(|v| v.to_string())
@@ -854,7 +853,7 @@ fn walk_window_element(
     let labeled_by = unsafe { element.CachedLabeledBy() }.ok()
         .and_then(|label| unsafe { label.CachedName() }.ok())
         .map(|value| value.to_string()).unwrap_or_default();
-    let full_description = unsafe { element.cast::<IUIAutomationElement6>() }.ok()
+    let full_description = element.cast::<IUIAutomationElement6>().ok()
         .and_then(|element6| unsafe { element6.CachedFullDescription() }.ok())
         .map(|value| value.to_string()).unwrap_or_default();
     let help_text = unsafe { element.CachedHelpText() }.ok()
@@ -894,7 +893,7 @@ fn walk_window_element(
         .map(|v| v.as_bool())
         .unwrap_or(false);
     let own_index = elements.len();
-    if control && !offscreen && visible && (!label.trim().is_empty() || !role.trim().is_empty()) {
+    if (viewport.is_none() || viewport::interactive(&role) || focused) && control && !offscreen && visible && (!label.trim().is_empty() || !role.trim().is_empty()) {
         *next_ref += 1;
         let bounds = rect.expect("visible UIA element must have bounds");
         let supports_invoke = unsafe { element.GetCachedPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) }
@@ -930,7 +929,7 @@ fn walk_window_element(
         // (and fields whose password state is unknown) are only marked hidden.
         let is_field = supports_value && is_value_field_role(&role);
         let value_hidden = is_field && unsafe { element.CachedIsPassword() }.map(|password| password.as_bool()).unwrap_or(true);
-        let field_value = if !passive && is_field && !value_hidden && elements.iter().filter(|item| item["value"].is_string()).count() < MAX_FIELD_VALUES {
+        let field_value = if !passive && (viewport.is_none() || role!="document") && is_field && !value_hidden && elements.iter().filter(|item| item["value"].is_string()).count() < MAX_FIELD_VALUES {
             bounded_field_value(element)
         } else { None };
         let scroll_state = cached_scroll_state(element);
@@ -981,7 +980,7 @@ fn walk_window_element(
         }
         path.push(child_index);
         walk_window_element(
-            passive,
+            passive, viewport,
             walker,
             cache_request,
             &child,

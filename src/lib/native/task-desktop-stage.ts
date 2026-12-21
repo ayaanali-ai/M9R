@@ -1840,6 +1840,7 @@ export function createTaskDesktopStageService(input: {
       }
       let launchAttempted = false;
       try {
+      let existingWindows:Awaited<ReturnType<typeof listVisibleWindows>>|undefined;
       let target: StageLaunchTarget;
       if (input.resolveStageAppForTest) {
         target = { app: input.resolveStageAppForTest(appId) };
@@ -1847,20 +1848,19 @@ export function createTaskDesktopStageService(input: {
         if (stageAccessMode(readPolicy(), identity.handle) !== "full") {
           throw new Error("This agent has not been granted task-stage access.");
         }
+        if(selectExisting && mode==="owner-preview" && (stageBrowserKind(appId) || stageBrowserKind(appId+".exe")))existingWindows=await listVisibleWindows({includeMinimized:true});
         target = { app: await timedStagePhase(taskId, "app-resolve", operationId, () => resolveStageLaunchApp(appId, {
           env: input.stage?.env ?? process.env,
           resolveDirect: () => resolveLaunchTarget(readPolicy(), identity.handle, appId, { env: input.stage?.env ?? process.env }).app,
-          discoverInstalledApp: installedApps.discover,
+          existingWindows,discoverInstalledApp: installedApps.discover,
         }), "purpose=resolve-target") };
       }
       let approved = target.app;
       const requiresExisting = selectExisting;
-      // Resolve the launcher-to-window identity before checking any existing
-      // windows. A compatibility stub, shortcut or packaged activation may
-      // have a different executable identity from the HWND it creates.
+      // Compatibility stubs still need an exact launcher-to-window identity.
       const resolveWindowIdentity = input.resolveWindowIdentity
         ?? (input.resolveStageAppForTest ? undefined : installedApps.resolveWindowIdentity);
-      if (resolveWindowIdentity && (!approved.windowExecutablePath || !approved.appUserModelId)) {
+      if (resolveWindowIdentity && !(existingWindows && approved.windowExecutablePath===approved.executable && stageBrowserKind(approved.executable)) && (!approved.windowExecutablePath || !approved.appUserModelId)) {
         const resolved = await timedStagePhase(taskId, "app-resolve", operationId,
           () => resolveWindowIdentity(approved.executable, approved.appUserModelId), "purpose=resolve-window-identity");
         if (resolved) approved = {
@@ -1872,11 +1872,11 @@ export function createTaskDesktopStageService(input: {
       const matchesLaunchedWindows = async (windows: Parameters<typeof stageWindowMatchesApp>[0][]) =>
         windows.filter((window) => stageWindowMatchesApp(window, approved));
       if (windowTitle || (requiresExisting && mode === "owner-preview")) {
-        const visibleWindows = await listVisibleWindows({ includeMinimized: true });
+        const visibleWindows = existingWindows ?? await listVisibleWindows({ includeMinimized: true });
         const matches = (await matchesLaunchedWindows(visibleWindows)).filter(w => !windowTitle || w.title?.toLowerCase().includes(windowTitle));
-        if ((windowTitle || options?.unique) && matches.length > 1) throw new DesktopInputNotDispatchedError("Multiple windows match. Supply a more specific window title.", "target-identity");
         const foreground = matches.length > 1 ? await manager.currentForegroundWindow().catch(() => undefined) : undefined;
         const selected = selectTargetAppWindow(matches, foreground);
+        if ((windowTitle || options?.unique) && matches.length > 1 && (!foreground?.visible || foreground.minimized || selected?.pid!==foreground.pid || selected.windowId!==foreground.windowId)) throw new DesktopInputNotDispatchedError("Multiple windows match. Select one in the foreground.", "target-identity");
         if (!selected) {
           // "No existing window could be verified" previously gave no way to tell, after the
           // fact, whether the window really wasn't there or the identity match was just too
