@@ -300,7 +300,8 @@ fn focus(hwnd: HWND, pid: u32) -> Option<usize> {
         let mut info =
             GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as _, ..Default::default() };
         GetGUIThreadInfo(tid, &mut info).ok()?;
-        if info.hwndFocus.is_invalid() || GetWindowThreadProcessId(info.hwndFocus, None) != tid {
+        if GetWindowThreadProcessId(info.hwndFocus, Some(&mut actual)) == 0 || actual != pid
+            || GetAncestor(info.hwndFocus, GA_ROOT) != hwnd {
             return None;
         }
         Some(info.hwndFocus.0 as usize)

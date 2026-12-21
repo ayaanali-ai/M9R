@@ -42,7 +42,7 @@ function page(step?:Step,expected?:string){
 }
 
 // Reuse the transport only for the same verified process. Recheck the foreground tab every time.
-let idle:{socket:WebSocket;timer:NodeJS.Timeout;pid:number;sessionId:string;targetId:string;frameId:string}|undefined;
+let idle:{socket:WebSocket;timer:NodeJS.Timeout;pid:number;sessionId:string;targetId:string}|undefined;
 export async function chromePlan(space:BrowserSpaceRecord|undefined,front:Front,check:()=>void,v?:Reflex,native?:(steps:Step[])=>Promise<{ok:boolean;error?:unknown}>){
   const raw=(s:Step)=>"key" in s || "elementId" in s || "move" in s || "click" in s && Array.isArray(s.click);
   if(space?.browser!=="chrome" || v?.pixel || v?.control || v?.steps.every(raw))return;
@@ -79,7 +79,8 @@ export async function chromePlan(space:BrowserSpaceRecord|undefined,front:Front,
         if(!method){ws.onopen=()=>done({});return;}
         ws.onmessage=e=>{
           let m;try{m=JSON.parse(e.data);}catch{return fail();}
-          if(m.id===n){if(m.error)fail();else done(m.result);}
+          if(m.id!==n)return;
+          if(m.error){clearTimeout(timer);reject(Object.assign(Error(method+" failed: "+m.error.message),{code:m.error.code}));}else done(m.result);
         };
         ws.send(JSON.stringify({id:n,sessionId:method.startsWith("Target.")?undefined:sessionId,method,params}));
       });
@@ -135,11 +136,12 @@ export async function chromePlan(space:BrowserSpaceRecord|undefined,front:Front,
         if(!result.ok)throw Error(String(result.error));
         sent++;continue;
       }
-      if("navigate" in s || "click" in s)prior=(await history()).id;
+      const entry="navigate" in s || "click" in s?await history():undefined;
+      if(entry)prior=entry.id;
       let destination:string|undefined;
       if("navigate" in s){
         await active();
-        const current=(await history()).url;
+        const current=entry.url;
         if(current!==url && !(blank.test(current)&&blank.test(url)))throw Error("Unexpected navigation");
         check();
         started=true;
@@ -158,9 +160,17 @@ export async function chromePlan(space:BrowserSpaceRecord|undefined,front:Front,
       }
       sent++;
       if(destination){
-        let landed=(await history()).url;
+        // Chrome can briefly detach the old renderer at commit. Only repeat the read.
+        let landed;
+        for(let attempt=0;;attempt++){
+          try{landed=(await history()).url;break;}
+          catch(e){if(attempt>=4 || !(e instanceof Error && "code" in e && e.code===-32000))throw e;await delay(30);}
+        }
         while(landed===url && url!==destination && Date.now()+30<until){await delay(30);landed=(await history()).url;}
-        if(landed!==destination || (await inspect()).ad)await wrongDestination(landed);
+        const link=new URL(destination);
+        if("click" in s && link.hostname==="www.youtube.com" && link.pathname==="/watch" && link.searchParams.has("v"))
+          link.searchParams.delete("pp");
+        if((landed!==destination && landed!==link.href) || (await inspect()).ad)await wrongDestination(landed);
         url=landed;
       }
     }
@@ -172,7 +182,7 @@ export async function chromePlan(space:BrowserSpaceRecord|undefined,front:Front,
     const ws=socket;
     if(healthy && sessionId && ws?.readyState===1 && !idle){
       ws.onmessage=ws.onclose=ws.onerror=null;
-      idle={socket:ws,pid:space.pid,sessionId,targetId,frameId,timer:setTimeout(()=>{ws.close();if(idle?.socket===ws)idle=undefined;},2000).unref()};
+      idle={socket:ws,pid:space.pid,sessionId,targetId,timer:setTimeout(()=>{ws.close();if(idle?.socket===ws)idle=undefined;},2000).unref()};
     }else ws?.close();
   }
 }

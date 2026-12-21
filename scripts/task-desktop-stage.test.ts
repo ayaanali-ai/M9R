@@ -394,12 +394,17 @@ test("T1125 Chrome DOM observation, fenced input and wrong destination rollback 
     send(data:string){
       const {method,id,params,sessionId}=JSON.parse(data);calls.push(method);
       if(method==="Page.navigate"){assert.equal(sessionId,"page");current=params.url===url?url:"https://example.org/ad";}
+      if(method==="Page.getNavigationHistory" && calls.at(-2)==="Page.navigate"){
+        queueMicrotask(()=>this.onmessage?.({data:JSON.stringify({id,error:{code:-32000,message:"Not attached to an active page"}})}));return;
+      }
+      const step=params.expression??"";
+      if(step.includes('"value":"https://www.youtube.com/watch?v=1&pp=abc"'))current=url+"watch?v=1";
       if(method==="Page.navigateToHistoryEntry"){assert.equal(params.entryId,7);current=url;}
       const result:Record<string,unknown>={"SystemInfo.getProcessInfo":{processInfo:[{type:"browser",id:pid}]},
         "Target.getTargets":{targetInfos:["hidden","page"].map(targetId=>({type:"page",title:"Active window",url:current,targetId}))},
         "Target.attachToTarget":{sessionId:params.targetId},"Page.getFrameTree":{frameTree:{frame:{id:"root"}}},
         "Page.createIsolatedWorld":{executionContextId:1},"Page.getNavigationHistory":{currentIndex:0,entries:[{id:current===url?7:8,url:current}]},
-        "Runtime.evaluate":{result:{value:params.expression==="!document.hidden"?sessionId==="page":{url:current,controls:[q,{role:"hyperlink",label:"Live music",value:url+"watch?v=1"},{role:"button",label:"Skip ad"}],ok:true}}}};
+        "Runtime.evaluate":{result:{value:step==="!document.hidden"?sessionId==="page":{url:current,link:step.includes("&pp=abc")?url+"watch?v=1&pp=abc":undefined,controls:[q,{role:"hyperlink",label:"Live music",value:url+"watch?v=1"},{role:"button",label:"Skip ad"}],ok:true}}}};
       queueMicrotask(()=>this.onmessage?.({data:JSON.stringify({id,result:result[method]??{}})}));
     }
   }
@@ -414,6 +419,8 @@ test("T1125 Chrome DOM observation, fenced input and wrong destination rollback 
     assert.equal(Reflect.get(await plan("newtab",[{navigate:url}]),"backend"),"cdp");
     assert.match(JSON.stringify(await read()),/Live music/);
     assert.ok((await plan("edit",[{type:q,text:"mars"},{click:{role:"button",label:"Search"}}])).ok);
+    assert.ok((await plan("video",[{click:{role:"hyperlink",label:"Live music",value:url+"watch?v=1&pp=abc"}}])).ok);
+    current=url;
     const failed=await plan("url",[{navigate:url+"watch?v=1"},{verify:q}]);
     assert.equal(failed.ok,false);assert.ok(calls.includes("Page.navigateToHistoryEntry"),JSON.stringify(failed));assert.equal(reads,0);
     pid=999;await read();assert.equal(reads,1);

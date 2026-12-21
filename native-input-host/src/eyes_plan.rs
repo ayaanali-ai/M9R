@@ -17,23 +17,13 @@ pub(super) fn validate(s: &Value) -> Result<(), String> {
         return Err("exact role and label required".into());
     }
     let valid = if s.get("type").is_some() {
-        fields == 2
-            && s["text"]
-                .as_str()
-                .is_some_and(|v| !v.is_empty() && v.len() <= 16384)
+        fields == 2 && s["text"].as_str().is_some_and(|v| (1..=16384).contains(&v.len()))
     } else if s.get("scroll").is_some() {
-        fields == 2
-            && s["lines"]
-                .as_i64()
-                .is_some_and(|v| v != 0 && (-50..=50).contains(&v))
+        fields == 2 && s["lines"].as_i64().is_some_and(|v| v != 0 && (-50..=50).contains(&v))
     } else {
         fields == 1
     };
-    if valid {
-        Ok(())
-    } else {
-        Err("invalid plan arguments".into())
-    }
+    valid.then_some(()).ok_or_else(|| "invalid plan arguments".into())
 }
 
 fn selector(s: &Value) -> Option<&Value> {
