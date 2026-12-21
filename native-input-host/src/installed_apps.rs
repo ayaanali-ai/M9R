@@ -351,6 +351,21 @@ fn packaged_app(explorer: &Path, registered_name: &str, identity: &str, image: O
     app
 }
 
+fn registered(target:&str)->Value {
+    let mut apps=Vec::new();
+    let mut packaged=Vec::new();
+    if target=="notepad" {
+        let id="Microsoft.WindowsNotepad_8wekyb3d8bbwe!App";
+        if let ([path], Some(windows))=(package_images(id).as_slice(),known_folder(&FOLDERID_Windows)){
+            packaged.push(packaged_app(&windows.join("explorer.exe"),"Notepad",id,Some(path)));
+        }
+    }else if target=="chrome" {
+        apps=app_paths().into_iter().filter(|a|a["registeredNames"][0].as_str()
+            .is_some_and(|name|name.eq_ignore_ascii_case("chrome.exe"))).collect();
+    }
+    json!({"version":1,"appPaths":apps,"packaged":packaged,"shortcuts":[]})
+}
+
 fn inventory() -> windows::core::Result<Value> {
     let explorer = known_folder(&FOLDERID_Windows).unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join("explorer.exe");
     let mut packaged = Vec::new();
@@ -369,6 +384,7 @@ fn inventory() -> windows::core::Result<Value> {
 pub fn command(operation: &str, target: &str) -> Result<Value, String> {
     let _apartment = Apartment::enter().map_err(|error| error.to_string())?;
     match operation {
+        "--installed-app-inventory" if matches!(target,"chrome"|"notepad") => Ok(registered(target)),
         "--installed-app-inventory" => inventory().map_err(|error| error.to_string()),
         "--describe-executable" if is_executable(Path::new(target)) => describe_executable(Path::new(target)),
         "--activate-installed-app" if valid_aumid(target) => {

@@ -1,4 +1,5 @@
 import { spoken, voiceFor } from "./voice-identity";
+import {localIntent} from "./local-reflexes";
 
 type Turn={id:string;agent:string;text:string};
 type Queued=Turn & {voiceId:NonNullable<ReturnType<typeof voiceFor>>;taskId?:string};
@@ -62,14 +63,6 @@ function handoff(text:string, peers:string[]){
   if(phrase.startsWith("@"))return peer(phrase);
 }
 
-const direct=new Set(["skip ad","pause","play","volume up","volume down","mute","close tab","go back","scroll down","scroll up","open chrome","open file explorer"]);
-function localIntent(text:string){
-  let words=text.toLowerCase().trim().replace(/[.!]+$/,"").replace(/\s+/g," ");
-  for(const prefix of ["all right, ","alright, ","okay, ","please "])if(words.startsWith(prefix)){words=words.slice(prefix.length);break;}
-  if(words==="skip the ad"||words==="skip ads")return "skip ad";
-  if(words==="volume mute")return "mute";
-  return direct.has(words)?words:undefined;
-}
 
 export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:string)=>void,
   log:(event:string,data:Record<string,unknown>)=>void, activeWindow?:()=>string|undefined, local?:(command:string)=>Promise<boolean>){
@@ -140,6 +133,14 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
       else if(pending===job&&id&&job.earlyFailure===id)reject(agent,id);
     }).catch(()=>{if(pending===job){interrupt("delivery_failed");changed();}});
   }
+ function runLocal(text:string,speechEnd?:unknown){
+   const name=localIntent(text);
+   if(!local || !name)return false;
+   const start=performance.now();
+   void local(name).catch(()=>false).then(ok=>log("local_command",{command:name,ok,
+     endToEndMs:typeof speechEnd==="number"?Date.now()-speechEnd:null,elapsedMs:Math.round(performance.now()-start),turns:0})).catch(()=>undefined);
+   return true;
+ }
   function command(body:Record<string,unknown>, roster:string[]){
     if(body.mode==="off"){
       interrupt();party=undefined;feed.length=0;
@@ -188,14 +189,8 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
         else vocative={...vocative,started:true,until:Date.now()+32000};
       }
       if(!body.user && !body.transcript && vocative?.started)vocative=undefined;
-      if(local && user && !body.user && !muted && !vocative && !pending && typeof body.transcript==="string"){
-        const command=localIntent(body.transcript);
-        if(command){
-          user=false;
-          const start=performance.now();
-          void local(command).catch(()=>false).then(ok=>log("local_command",{command,ok,endToEndMs:typeof body.speechEnd==="number"?Date.now()-body.speechEnd:null,elapsedMs:Math.round(performance.now()-start),turns:0})).catch(()=>{});
-          changed();return "handled" as const;
-        }
+      if(user && !body.user && !muted && !vocative && typeof body.transcript==="string" && runLocal(body.transcript,body.speechEnd)){
+        user=false;changed();return "handled" as const;
       }
       user=body.user;
       if(user && (queue.length||pending)){
@@ -212,6 +207,12 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
   }
   return {
     command,
+   runLocal,
+   active:()=>pending?.work?{agent:pending.agent,taskId:pending.taskId}:undefined,
+   redirected(agent:string,previous:string,next:string){
+     if(pending?.agent!==agent || pending.taskId!==previous)return;
+     pending={agent,taskId:next,work:true};watch();changed();
+   },
     working:()=>pending?.work ? pending.agent : undefined,
     stopWork(){if(pending?.work){interrupt("explicit_stop");changed();}},
     acknowledge(agent:string,taskId:string,line:string){

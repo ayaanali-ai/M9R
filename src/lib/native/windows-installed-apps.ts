@@ -388,6 +388,21 @@ export function createWindowsInstalledAppInventory(options: {
   return {
     warm,
     async discover(name: string) {
+      const nameKey=appNameKey(name);
+      const key=nameKey==="googlechrome"?"chrome":nameKey==="windowsnotepad"?"notepad":nameKey;
+      if(supported && (key==="chrome" || key==="notepad")){
+        await restored;
+        // Do not wait behind the complete Start Menu crawl for an exact registered image.
+        const lookup=(data:InstalledAppSnapshot)=>{
+          if(key==="notepad")return selectInstalledApp(name,data.packaged.filter(app=>
+            hasPackagedName(app,key) && !!app.windowExecutablePath && app.windowExecutable?.toLowerCase()==="notepad.exe"));
+          const app=selectInstalledApp(name,data.appPaths.filter(a=>hasName(a,key) && win32.basename(a.executable).toLowerCase()==="chrome.exe"));
+          if(app)return {...app,windowExecutablePath:app.executable};
+        };
+        const direct=(snapshot && lookup(snapshot)) ?? await once("registered:"+key,async()=>
+          lookup(parseSnapshot(await runNative(["--installed-app-inventory",key],1500)))).catch(()=>undefined);
+        if(direct)return direct;
+      }
       let inventory: InstalledAppSnapshot | undefined;
       try {
         inventory = await getSnapshot();
@@ -395,8 +410,8 @@ export function createWindowsInstalledAppInventory(options: {
         if (!fallback) throw error;
       }
       if (!inventory) return fallback && supported ? discoverInstalledWindowsApp(name, runPowerShell) : undefined;
-      const key = appNameKey(name);
-      let packagedMatches = inventory.packaged.filter((app) => hasPackagedName(app, key));
+      const fallbackKey=nameKey;
+      let packagedMatches = inventory.packaged.filter((app) => hasPackagedName(app, fallbackKey));
       // An empty packaged list was the rule, not a rare native failure: the
       // host wrote windowExecutable as an object and parseSnapshot dropped
       // every packaged app (fixed in installed_apps.rs). The fallback added by
@@ -406,12 +421,12 @@ export function createWindowsInstalledAppInventory(options: {
       // this one name's packaged identity rather than silently losing it.
       if (packagedMatches.length === 0 && inventory.packaged.length === 0 && supported) {
         try {
-          const viaPowerShell = await once(`packaged:${key}`, () => discoverInstalledWindowsApp(name, runPowerShell));
+          const viaPowerShell = await once(`packaged:${fallbackKey}`, () => discoverInstalledWindowsApp(name, runPowerShell));
           if (viaPowerShell?.appUserModelId) packagedMatches = [viaPowerShell];
         } catch { /* best effort -- appPaths/shortcuts below still apply */ }
       }
-      const registered = [...inventory.appPaths.filter((app) => hasName(app, key)), ...packagedMatches];
-      return selectInstalledApp(name, registered.length ? registered : inventory.shortcuts.filter((app) => hasName(app, key)));
+      const registered = [...inventory.appPaths.filter((app) => hasName(app, fallbackKey)), ...packagedMatches];
+      return selectInstalledApp(name, registered.length ? registered : inventory.shortcuts.filter((app) => hasName(app, fallbackKey)));
     },
     async resolveWindowIdentity(executable: string, appUserModelId?: string): Promise<ResolvedWindowIdentity | undefined> {
       let inventory: InstalledAppSnapshot | undefined;

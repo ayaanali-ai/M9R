@@ -9,7 +9,7 @@ pub(super) fn validate(items:&[Value])->Result<(),String>{
     if !items.iter().any(|s|s.get("playFirstVideo").is_some()){return Ok(());}
     let items=if items.len()==3 && items[0]["navigate"]==HOME {&items[1..]}else{items};
     if let [search,last]=items {
-        if last==&json!({"playFirstVideo":true}) && search["navigate"].as_str()
+        if last["playFirstVideo"]==true && last.as_object().is_some_and(|o|o.keys().all(|k|matches!(k.as_str(),"playFirstVideo"|"creator"|"freshness"|"theaterMode"))) && search["navigate"].as_str()
             .and_then(|s|s.strip_prefix("https://www.youtube.com/results?search_query="))
             .is_some_and(|q|!q.is_empty() && !q.contains(['&','#'])) {return Ok(());}
     }
@@ -30,6 +30,51 @@ fn video_id(url:&str)->Option<&str>{
     url.strip_prefix(WATCH)?.split('&').next().filter(|id|id.len()==11 && id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_'))
 }
 
+#[path="youtube.rs"] mod youtube;
+type Element=windows::core::AgileReference<IUIAutomationElement>;
+#[derive(Clone)]
+pub(super) struct Player {doc:Element,id:String,theater:Option<Element>,skip:Option<Element>}
+
+// Resolve provider interfaces off the command path, on the existing foreground event.
+pub(super) fn player(frame:&Value)->Option<Player>{
+    let window=&frame["window"];
+    if !window["title"].as_str()?.contains("YouTube"){return None;}
+    let hwnd=HWND(window["windowId"].as_str()?.parse::<usize>().ok()? as _);
+    focus(hwnd,window["pid"].as_u64()? as u32)?;
+    let client=crate::shell_accessibility::create_non_focusing_automation().ok()?;
+    let root=unsafe{client.ElementFromHandle(hwnd)}.ok()?;
+    let cache=unsafe{client.CreateCacheRequest()}.ok()?;
+    let doc=foreground::visible_document(&client,&root,&cache,Some(Duration::from_millis(200))).ok()?;
+    let url=value(&doc)?;
+    let id=video_id(&url)?.to_string();
+    let button=|label|Element::new(&find(&client,&doc,UIA_ButtonControlTypeId,UIA_NamePropertyId,label)?).ok();
+    let skip=frame["controls"].as_array()?.iter().find(|r|foreground::media(r)==Some("skip ad"))
+        .and_then(|r|button(r["name"].as_str()?));
+    Some(Player{doc:Element::new(&doc).ok()?,id,theater:button("Theater mode (t)"),skip})
+}
+impl Player {
+ pub(super) fn invoke(&self,hwnd:HWND,pid:u32,cmd:&str,fresh:impl Fn()->bool,attempted:&mut bool)->Option<()> {
+    let doc=self.doc.resolve().ok()?;
+    if unsafe{doc.CurrentIsOffscreen().ok()?.as_bool()} || video_id(&value(&doc)?)?!=self.id{return None;}
+    let button=match cmd {
+        "theater_mode"=>self.theater.as_ref()?.resolve().ok()?,
+        "skip ad"|"skip_ad"=>self.skip.as_ref()?.resolve().ok()?,
+        "pause"|"play"=>{
+            let client=crate::shell_accessibility::create_non_focusing_automation().ok()?;
+            find(&client,&doc,UIA_ButtonControlTypeId,UIA_NamePropertyId,if cmd=="pause"{"Pause (k)"}else{"Play (k)"})?
+        }
+        _=>return None
+    };
+    let name=unsafe{button.CurrentName().ok()?.to_string()};
+    let expected=if cmd=="skip_ad"{"skip ad"}else{cmd};
+    if foreground::media(&json!({"role":"button","name":name}))!=Some(expected){return None;}
+    let action=unsafe{button.GetCurrentPattern(UIA_InvokePatternId).ok()?.cast::<IUIAutomationInvokePattern>().ok()?};
+    focus(hwnd,pid)?;
+    if !fresh(){return None;}
+    *attempted=true;
+    unsafe{action.Invoke()}.ok()
+ }
+}
 pub(super) struct Program {
     pub hwnd:HWND,pub pid:u32,pub epoch:u64,pub deadline:Instant,
 }
@@ -41,53 +86,6 @@ impl Program {
         Ok(())
     }
 
-    fn wait_page(&self,expected:&str,video:bool,details:&mut Value)->Result<(),String>{
-        let client=crate::shell_accessibility::create_non_focusing_automation().map_err(|e|plan_error("browser UIA",e))?;
-        let root=unsafe{client.ElementFromHandle(self.hwnd)}.map_err(|e|plan_error("browser window",e))?;
-        let cache=unsafe{client.CreateCacheRequest()}.map_err(|e|plan_error("browser cache",e))?;
-        let start=Instant::now();
-        let mut selected=None;
-        let mut stage="document";
-        loop {
-            self.ready().map_err(|err|format!("{err} waiting for {stage}"))?;
-            if let Ok(doc)=foreground::visible_document(&client,&root,&cache,Some(Duration::from_millis(250))) {
-                let url=value(&doc).unwrap_or_default();
-                if let Some(ref id)=selected {
-                    if let Some(actual)=video_id(&url){
-                        if actual!=id {return Err("different video opened".into());}
-                        details["watchUrl"]=json!(url);
-                        stage="player";
-                        if find(&client,&doc,UIA_ButtonControlTypeId,UIA_NamePropertyId,"Pause (k)").is_some(){
-                            self.ready()?;
-                            details["playerMs"]=json!(start.elapsed().as_millis()-details["resultsMs"].as_u64().unwrap_or(0) as u128);
-                            return Ok(());
-                        }
-                    }
-                }else if url==expected {
-                    if !video {
-                        details["homeMs"]=json!(start.elapsed().as_millis());
-                        return Ok(());
-                    }
-                    stage="first video";
-                    if let Some(link)=find(&client,&doc,UIA_HyperlinkControlTypeId,UIA_ClassNamePropertyId,"yt-simple-endpoint style-scope ytd-video-renderer"){
-                        let href=value(&link).ok_or("video URL unavailable")?;
-                        let id=video_id(&href).ok_or("not a watch link")?;
-                        if value(&doc).as_deref()!=Some(expected){return Err("search changed".into());}
-                        self.ready()?;
-                        let invoke=unsafe{link.GetCurrentPattern(UIA_InvokePatternId).and_then(|p|p.cast::<IUIAutomationInvokePattern>())}
-                            .map_err(|e|plan_error("video link",e))?;
-                        if value(&link).as_deref()!=Some(&href){return Err("link changed".into());}
-                        self.ready()?;
-                        unsafe{invoke.Invoke()}.map_err(|e|plan_error("video invoke",e))?;
-                        details["resultsMs"]=json!(start.elapsed().as_millis());
-                        selected=Some(id.to_string());
-                        stage="watch URL";
-                    }
-                }
-            }
-            std::thread::sleep(Duration::from_millis(60));
-        }
-    }
 
     pub fn step(&self,s:&Step,video:bool,details:&mut Value,attempted:&mut bool)->Result<(),String>{
         let Self{hwnd,pid,epoch,..}=*self;
@@ -96,13 +94,13 @@ impl Program {
         if let Step::Resolve(v)=s {
             if v["playFirstVideo"]==true {
                 let url=details["search"].take();
-                return self.wait_page(url.as_str().ok_or("missing search")?,true,details);
+                return self.watch(url.as_str().ok_or("missing search")?,v,details);
             }
             if let Some(url)=v["navigate"].as_str().filter(|_|browser){
                 *attempted=true;
                 navigate_omnibox(hwnd,pid,url,epoch)?;
                 if video {
-                    if url==HOME {self.wait_page(url,false,details)?;}
+                    if url==HOME {self.watch(url,&Value::Null,details)?;}
                     else {details["search"]=json!(url);}
                 }
                 return Ok(());
@@ -127,4 +125,10 @@ impl Program {
         }
         Ok(())
     }
+}
+
+#[test]
+fn latest_upload_is_a_distinct_native_program(){
+    assert!(validate(&[json!({"navigate":"https://www.youtube.com/results?search_query=creator"}),json!({"playFirstVideo":true,"freshness":"latest","theaterMode":true})]).is_ok());
+    assert!(validate(&[json!({"navigate":"https://www.youtube.com/results?search_query=creator"}),json!({"playFirstVideo":true,"send":true})]).is_err());
 }

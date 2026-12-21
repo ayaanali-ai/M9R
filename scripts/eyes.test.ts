@@ -92,6 +92,120 @@ test("Cut 3 warm local reflexes target one window, miss cleanly and acknowledge 
   }finally{host.close();store.close();removeTestFixtureRoot(root);}
 });
 
+test("Cut 4 preserves ordinary deadlines and allows a verified channel round trip",()=>{
+ const plan={appId:"chrome",operationId:"watch",timeoutMs:18000};
+ assert.ok(reflexSchema.safeParse({...plan,steps:[{navigate:"https://www.youtube.com/results?search_query=Creator"},{playFirstVideo:true}]}).success);
+ assert.equal(reflexSchema.safeParse({...plan,steps:[{key:"Enter"}]}).success,false);
+});
+
+test("Cut 4 refreshes a transient numbered control only on the same foreground HWND",async()=>{
+ const root=createTestFixtureRoot("cut4-rebind-"),store=createLocalStore(root);
+ const win={windowId:"22",pid:7,bounds:[0,0,1280,720],title:"Player"};
+ const rows=Array.from({length:28},(_,i)=>({key:"["+i+"]",name:i===7?"Theater mode (t)":"Button "+i,role:"button",focus:false,rect:{x:10+i*40,y:200,width:36,height:32}}));
+ const host=createEyesHost("fixture",store,()=>spawn(process.execPath,["-e",`
+   const data=${JSON.stringify({window:win,controls:rows})};
+   console.log(JSON.stringify(data));
+   require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
+     if(!JSON.parse(line).prep)return;
+     if(data.refreshed)data.controls.push({...data.controls[7],key:"[108]"});
+     data.controls[7].key="[100,7]";data.refreshed=true;
+     console.log(JSON.stringify(data));
+   })`],{windowsHide:true}));
+ try{
+   host.follow();
+   for(let i=0;i<150&&!host.foreground.snapshot().window;i++)await new Promise(r=>setTimeout(r,10));
+   host.foreground.update({window:win,controls:rows.filter((_,i)=>i!==7)});
+   assert.throws(()=>host.foreground.control(8,win));
+   const target=await host.resolveControl(8,win,false,1000);
+   assert.equal(target.key,"[100,7]");
+   await assert.rejects(host.resolveControl(8,{...win,windowId:"23"},false,300));
+   host.foreground.update({window:win,controls:rows.filter((_,i)=>i!==7)});
+   host.foreground.update({window:win,controls:[...rows,{...rows[7]!,key:"[108]"}]});
+   await assert.rejects(host.resolveControl(8,win,false,900));
+ }finally{host.close();store.close();removeTestFixtureRoot(root);}
+});
+
+test("Cut 4 ambient owner commands bypass cloud during a pending native plan, steer, pivot and cancel",async()=>{
+ const root=createTestFixtureRoot("cut4-ambient-"),store=createLocalStore(root);
+ const host=createEyesHost("fixture",store,args=>spawn(process.execPath,["-e",`
+   console.log(JSON.stringify({window:{pid:7,windowId:'22',title:'YouTube',bounds:[0,0,800,600]},controls:[]}));
+   require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
+     const {id,command}=JSON.parse(line);
+     if(command)console.log(JSON.stringify({id,ok:['skip ad','skip_ad','theater_mode'].includes(command)}));
+   })`],{windowsHide:true}));
+ const {createWebUiBridge}=await import("../src/lib/native/web-ui-bridge");
+ const calls:{text:string;intent:string;expectedTaskId?:string}[]=[],canceled:string[]=[],acks:boolean[]=[];
+ const {ownerReflex}=await import("../src/lib/native/local-reflexes");
+ const ui=createWebUiBridge({localCommand:async command=>{const ok=await ownerReflex(host,command);acks.push(ok);return ok;}});
+ ui.attachSessions({handles:()=>["codex"],snapshot:()=>[],secrets:()=>[],cancelOwnerTurn:(_:string,id:string)=>{canceled.push(id);return true;},
+   deliverOwnerTurn:(input:typeof calls[number])=>{calls.push(input);return {ok:true,mode:"started",taskId:"T"+calls.length};}} as never);
+ const say=(transcript:string)=>{ui.voice({user:true});return ui.voice({user:false,transcript});};
+ const type=(text:string)=>ui.handleExtensionMessage({type:"ui-command",text,context:{}});
+ try{
+   host.follow();ui.voice({mode:"solo",members:["codex"]});type("Open YouTube");
+   const live=host.start({id:"T1"} as never,{pid:7,windowId:"22",processGeneration:"1"},"app",true);
+   await live.started;ui.stageProgress("T1",true);
+   for(let n=0;n<100&&!host.foreground.snapshot().window;n++)await new Promise(r=>setTimeout(r,10));
+   const running=live.submit(reflexSchema.parse({steps:[{key:"Space"}],operationId:"hold",timeoutMs:5000}),"T1");
+   for(const fn of [()=>say("skip the ad"),()=>type("theater mode")]){
+     const start=performance.now(),prior=acks.length;
+     fn();
+     while(acks.length===prior && performance.now()-start<150)await new Promise(r=>setTimeout(r,2));
+     assert.ok(acks[prior] && performance.now()-start<100);
+   }
+   assert.equal(calls.length,1);assert.deepEqual(canceled,[]);
+   live.stop();await running;
+   say("No, the latest one");await new Promise(r=>setImmediate(r));
+   assert.equal(calls[1]?.intent,"steer");assert.equal(calls[1]?.expectedTaskId,"T1");
+   type("also put it in theater mode");await new Promise(r=>setImmediate(r));
+   assert.equal(calls[2]?.intent,"steer");assert.equal(calls[2]?.expectedTaskId,"T2");
+   assert.deepEqual(canceled,[]);
+   say("Open Notepad");await new Promise(r=>setImmediate(r));
+   assert.equal(calls[3]?.intent,"work");assert.deepEqual(canceled,["T3"]);
+   ui.stageProgress("T4",true);say("Cancel.");
+   assert.deepEqual(canceled,["T3","T4"]);
+ }finally{ui.close();host.close();store.close();removeTestFixtureRoot(root);}
+});
+
+const proof={ok:true,watchUrl:"https://www.youtube.com/watch?v=12345678901",
+  timings:{selectedId:"12345678901",expectedTitle:"First upload",title:"First upload",publishedAge:"2 hours ago",
+    expectedChannel:"https://www.youtube.com/@creator",channel:"https://www.youtube.com/@creator",mismatches:0,theaterMode:false}};
+test("Cut 4 isolates latest and theater, rejects poisoned results and invalidates corrections in session",async()=>{
+ const root=createTestFixtureRoot("cut4-video-");
+ try{
+   const {prepareSkill,correctVideo}=await import("../src/lib/native/jit-skill-cache");
+   const batch=reflexSchema.parse({appId:"chrome",operationId:"video",steps:[
+    {navigate:"https://www.youtube.com/results?search_query=Strawberry+Park"},{playFirstVideo:true}]});
+   const lookup=(goal:string)=>prepareSkill(root,batch,{goal,handle:"codex"});
+   const normal=await lookup("play Strawberry Park");
+   await normal!.settle(proof);
+   assert.ok((await lookup("play Strawberry Park"))?.hit);
+   const latest=await lookup("play their latest video");
+   assert.equal(latest?.hit,false);
+   const evidence={...proof.timings,latest:true};
+   for(const mismatch of [{publishedAge:"1 year ago"},{title:"Wrong"},{channel:"other"},{mismatches:1},{latest:false},{publishedAge:""}]){
+     await latest!.settle({...proof,timings:{...evidence,...mismatch}});
+     assert.equal((await lookup("newest upload"))?.hit,false);
+   }
+   await latest!.settle({...proof,timings:evidence});
+   assert.ok((await lookup("newest upload"))?.hit);
+   assert.equal((await lookup("latest video in theater mode"))?.hit,false);
+   await correctVideo(root,"claude");
+   assert.ok((await lookup("latest"))?.hit);
+   await correctVideo(root,"codex");
+   assert.equal((await lookup("latest"))?.hit,false);
+   assert.ok((await lookup("play Strawberry Park"))?.hit);
+   const pending=lookup("play Strawberry Park");
+   await correctVideo(root,"codex");
+   assert.equal((await pending)?.hit,false);
+   assert.equal((await lookup("play Strawberry Park"))?.hit,false);
+   const active=await lookup("recent upload");
+   await correctVideo(root,"codex");
+   await active!.settle({...proof,timings:evidence});
+   assert.equal((await lookup("new upload"))?.hit,false);
+ }finally{removeTestFixtureRoot(root);}
+});
+
 test("Cut 3 verified search compiles a parameterized skill, drops the home detour and evicts a failed replay",async()=>{
   const root=createTestFixtureRoot("cut3-skill-");
   try {
@@ -103,13 +217,13 @@ test("Cut 3 verified search compiles a parameterized skill, drops the home detou
     const cold=await prepareSkill(root,first);
     assert.ok(cold && !cold.hit);
     assert.equal((await prepareSkill(root,first))?.hit,false);
-    await cold.settle(true);
+    await cold.settle(proof);
     const file=root+"/skills.json",saved=await readFile(file,"utf8");
     assert.ok(saved.includes("{query}") && !saved.includes("private"));
     const warm=await prepareSkill(root,batch("salt & pepper"));
     assert.ok(warm?.hit);
     assert.deepEqual(warm.steps,[{navigate:"https://www.youtube.com/results?search_query=salt+%26+pepper"},{playFirstVideo:true}]);
-    await warm.settle(false);
+    await warm.settle({ok:false});
     assert.equal((await prepareSkill(root,first))?.hit,false);
     await writeFile(file,saved.replace("playFirstVideo","send"));
     assert.equal((await prepareSkill(root,first))?.hit,false);

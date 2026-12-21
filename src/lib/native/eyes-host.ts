@@ -15,6 +15,16 @@ export function createEyesHost(executable:string,store:LocalStore,
   const foreground=new Foreground();
   let monitor:ChildProcessWithoutNullStreams|undefined, retry:NodeJS.Timeout|undefined;
   let closed=false, request:{id:string;finish:(ok?:boolean)=>void}|undefined;
+  const refreshed=new Set<()=>void>();
+  function resolveControl(id:number,target:{pid:number;windowId:string},editor:boolean,budget:number){
+    return foreground.resolve(id,target,editor,()=>new Promise<void>((resolve,reject)=>{
+      if(!monitor?.stdin.writable || budget<=0){reject(Error("Foreground refresh unavailable"));return;}
+      const done=()=>{clearTimeout(timer);refreshed.delete(done);resolve();};
+      const timer=setTimeout(()=>{refreshed.delete(done);reject(Error("Foreground refresh timed out"));},Math.min(budget,900));
+      refreshed.add(done);
+      monitor.stdin.write('{"prep":true,"refresh":true}\n');
+    }));
+  }
   function follow(){
     if(closed || monitor)return;
     const child=monitor=launch(["--eyes-foreground"]);
@@ -26,6 +36,7 @@ export function createEyesHost(executable:string,store:LocalStore,
         const event=JSON.parse(line);
         if(event?.id){if(request?.id===event.id)request?.finish(event.uncertain?undefined:event.ok===true);return;}
         const delta=foreground.update(event);
+      if(event?.refreshed)for(const notify of refreshed)notify();
         if(delta)current?.world.publish({foreground:foreground.snapshot()});
       }catch{child.kill();}
     });
@@ -103,12 +114,12 @@ export function createEyesHost(executable:string,store:LocalStore,
     return {world,owner:task.id,room,app,target,started,stop,submit,pendingTask:()=>pending?.task};
   }
   return {
-    foreground,follow,root:store.root,
+    foreground,resolveControl,follow,root:store.root,pendingTask:()=>current?.pendingTask(),
     async local(command:string,target?:{pid:number;windowId:string}){
       const child=monitor;
       if(closed || !child || request || !child.stdin.writable)return false;
       if(command==="prep")return child.stdin.write('{"prep":true}\n');
-      if(current?.pendingTask())return false;
+      if(current?.pendingTask() && !target && !["mute","unmute","pause","play","skip ad","theater_mode","tab_refresh"].includes(command))return false;
       const id=randomUUID(),{window}=foreground.snapshot();
       if(target && (!window || window.pid!==target.pid || BigInt(window.windowId)!==BigInt(target.windowId)))return false;
       return new Promise<boolean>((resolve,reject)=>{

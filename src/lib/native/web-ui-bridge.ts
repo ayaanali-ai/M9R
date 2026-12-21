@@ -497,7 +497,7 @@ const TOOL_WORDS: Record<string, string> = {
   m9r_result: "Reporting back",
 };
 
-export function createWebUiBridge(options: { localCommand?:(command:string)=>Promise<boolean>; activeWindow?:()=>string|undefined; voiceLog?:(line:string)=>void; screen?:()=>number[]; elementRect?: (id:number)=>NonNullable<Cue["rect"]>; ownerWorkMode?: () => OwnerWorkMode; setOwnerWorkMode?: (mode: OwnerWorkMode) => void; now?: () => number; debounceMs?: number; newId?: () => string; onChange?: () => void; colorFor?: (handle: string) => string; saveNote?: (text: string) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string }; modelState?: () => ProviderModelUiState | undefined; selectModel?: (handle: string, selection: ProviderModelSelection) => Promise<ManagedProviderModelApply> | ManagedProviderModelApply } = {}) {
+export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undefined; correctVideo?:(handle:string)=>Promise<void>; localCommand?:(command:string)=>Promise<boolean>; activeWindow?:()=>string|undefined; voiceLog?:(line:string)=>void; screen?:()=>number[]; elementRect?: (id:number)=>NonNullable<Cue["rect"]>; ownerWorkMode?: () => OwnerWorkMode; setOwnerWorkMode?: (mode: OwnerWorkMode) => void; now?: () => number; debounceMs?: number; newId?: () => string; onChange?: () => void; colorFor?: (handle: string) => string; saveNote?: (text: string) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string }; modelState?: () => ProviderModelUiState | undefined; selectModel?: (handle: string, selection: ProviderModelSelection) => Promise<ManagedProviderModelApply> | ManagedProviderModelApply } = {}) {
   const now = options.now ?? Date.now;
   const debounceMs = options.debounceMs ?? 100;
   const newId = options.newId ?? (() => randomUUID());
@@ -658,7 +658,7 @@ export function createWebUiBridge(options: { localCommand?:(command:string)=>Pro
     else process.stderr.write(line+"\n");
   },()=>redact(options.activeWindow?.()??"")||undefined,options.localCommand && (async command=>{
     const ok=await options.localCommand!(command);
-    if(!ok && command!=="prep")system("Could not verify or execute the local command: "+command);
+    if(!ok && command!=="prep" && command!=="skip ad")system("Could not verify or execute the local command: "+command);
     return ok;
   }));
   const workspace = workspaceAnnotations(now, changed, redact, options.elementRect, options.screen);
@@ -967,6 +967,13 @@ export function createWebUiBridge(options: { localCommand?:(command:string)=>Pro
     }
   }
 
+  function activeDesktop(){
+    const active=floor.active();
+    if(active)return active;
+    const taskId=options.activeDesktopTask?.();
+    const agent=taskId && sessions?.snapshot().find(s=>s.activeTaskId===taskId)?.handle;
+    return agent?{agent,taskId}:undefined;
+  }
   function command(message: Extract<UiInbound, { type: "ui-command" }>): void {
     if (message.requestId) {
       if (sessions?.hasOwnerTurnRequest?.(message.requestId)) return;
@@ -989,6 +996,31 @@ export function createWebUiBridge(options: { localCommand?:(command:string)=>Pro
     const unknown = mentioned.filter((h) => !known.includes(h) && h !== "all");
     const everyone = mentioned.includes("all") && !known.includes("all");
     const oneSelected = selected.length === 1 ? selected[0] : undefined;
+    const active=activeDesktop();
+    const follow=active && (!mentioned.length || (mentioned.length===1 && mentioned[0]===active.agent))?active:undefined;
+    const text=message.text.trim(), phrase=text.toLowerCase().replace(/[.!]+$/,"").replace(/,\s*/g," ");
+    const correction=["wrong video","not that one","no the latest","no the latest one","no the newest one"].includes(phrase);
+    const recipient=follow?.agent??oneSelected??(lastAddressed.length===1?lastAddressed[0]:known.length===1?known[0]:undefined);
+    if(correction && recipient)void options.correctVideo?.(recipient).catch(()=>system("Could not invalidate the corrected routine.",recipient));
+    if((follow || options.activeDesktopTask?.()) && !typedMentions.length && floor.runLocal(text))return;
+    if(follow && /^(?:please )?(?:stop|cancel)(?: (?:the |this |current )?task)?$/.test(phrase)){
+      if(floor.working())floor.stopWork();
+      else sessions?.cancelOwnerTurn?.(follow.agent,follow.taskId);
+      return;
+    }
+    if(follow?.taskId && sessions?.deliverOwnerTurn && !typedMentions.length &&
+      (correction || /^(?:also|and|instead|actually|no|plus)\s+/.test(phrase) || ownerTurnIntent(text)==="steer" && !/\btask T\d+/i.test(text))){
+      const {agent,taskId}=follow;
+      push({kind:"say",agent:"you",provider:"you",to:agent,text});
+      void Promise.resolve(sessions.deliverOwnerTurn({handle:agent,text:floor.prompt(text,agent),expectedTaskId:taskId,
+        voice:!!floor.working(),intent:"steer",requestId:message.requestId??newId()})).then(result=>{
+          if(!result.ok)system(result.error,agent);
+          else if(result.taskId)floor.redirected(agent,taskId,result.taskId);
+        }).catch(()=>system("Failed to deliver the refinement.",agent));
+      return;
+    }
+    if(follow && !floor.working() && ownerTurnIntent(text)==="work" && !typedMentions.length)
+      sessions?.cancelOwnerTurn?.(follow.agent,follow.taskId);
     const exactStop = /^\s*(?:@([A-Za-z0-9][A-Za-z0-9_.-]{0,39})\s+)?(?:stop|pause)\s+(T[0-9]{1,12})[.!\s]*$/i.exec(message.text);
     const exactStopHandle = exactStop?.[1]?.toLowerCase() ?? oneSelected;
     const ownerSessions = sessions;
@@ -1307,12 +1339,11 @@ export function createWebUiBridge(options: { localCommand?:(command:string)=>Pro
     voice: (body:Record<string,unknown>)=>{
       const accepted=floor.command(body,sessions?.handles()??[]);
       if(accepted!==true)return accepted;
-      const agent=floor.working();
+      const agent=activeDesktop()?.agent;
       if(body.user===false && agent && typeof body.transcript==="string" && body.transcript.trim()){
         const text=body.transcript.trim();
-        if(!/^(?:please )?(?:stop|cancel)(?: (?:the |this |current )?task)?[.!]?$/i.test(text)){
-          system("Desktop work continues. Say stop to cancel or type a new instruction.",agent);
-        }else floor.stopWork();
+        if(ownerTurnIntent(text)!=="conversation" || /^(?:also|and|plus|wrong video|not that one|no|instead|actually|(?:please )?(?:stop|cancel))\b/i.test(text))
+          command({type:"ui-command",text,context:{},recipients:[agent]});
         return "handled" as const;
       }
       return true;

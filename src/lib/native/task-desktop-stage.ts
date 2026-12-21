@@ -1848,7 +1848,7 @@ export function createTaskDesktopStageService(input: {
         if (stageAccessMode(readPolicy(), identity.handle) !== "full") {
           throw new Error("This agent has not been granted task-stage access.");
         }
-        if(selectExisting && mode==="owner-preview" && (stageBrowserKind(appId) || stageBrowserKind(appId+".exe")))existingWindows=await listVisibleWindows({includeMinimized:true});
+        if(selectExisting && mode==="owner-preview" && (stageBrowserKind(appId) || stageBrowserKind(appId+".exe") || appId.toLowerCase()==="google chrome"))existingWindows=await listVisibleWindows({includeMinimized:true});
         target = { app: await timedStagePhase(taskId, "app-resolve", operationId, () => resolveStageLaunchApp(appId, {
           env: input.stage?.env ?? process.env,
           resolveDirect: () => resolveLaunchTarget(readPolicy(), identity.handle, appId, { env: input.stage?.env ?? process.env }).app,
@@ -1860,7 +1860,7 @@ export function createTaskDesktopStageService(input: {
       // Compatibility stubs still need an exact launcher-to-window identity.
       const resolveWindowIdentity = input.resolveWindowIdentity
         ?? (input.resolveStageAppForTest ? undefined : installedApps.resolveWindowIdentity);
-      if (resolveWindowIdentity && !(existingWindows && approved.windowExecutablePath===approved.executable && stageBrowserKind(approved.executable)) && (!approved.windowExecutablePath || !approved.appUserModelId)) {
+      if (resolveWindowIdentity && !(approved.windowExecutablePath===approved.executable && stageBrowserKind(approved.executable)) && (!approved.windowExecutablePath || !approved.appUserModelId)) {
         const resolved = await timedStagePhase(taskId, "app-resolve", operationId,
           () => resolveWindowIdentity(approved.executable, approved.appUserModelId), "purpose=resolve-window-identity");
         if (resolved) approved = {

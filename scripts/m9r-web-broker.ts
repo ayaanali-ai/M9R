@@ -7,6 +7,8 @@
  * point. Browser automation goes through the native desktop/UIA route
  * (nativeDesktopRoute) against the owner's own signed-in window.
  */
+import {ownerReflex} from "@/lib/native/local-reflexes";
+import {correctVideo} from "@/lib/native/jit-skill-cache";
 import { elevenVoice } from "../src/lib/native/eleven-voice";
 import { readFile } from "node:fs/promises";
 import { createBrokerHealthSampler } from "@/lib/native/broker-runtime-health";
@@ -123,7 +125,8 @@ async function main(): Promise<void> {
     return "";
   };
   const ui = createWebUiBridge({
-    localCommand:command=>eyes.local(command),
+    localCommand:command=>ownerReflex(eyes,command),
+    activeDesktopTask:()=>eyes.pendingTask(),correctVideo:handle=>correctVideo(root,handle),
     activeWindow:()=>eyes.foreground.title,
     screen:()=>eyes.foreground.screen,
     elementRect: id => eyes.foreground.rect(id),

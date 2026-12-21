@@ -155,6 +155,23 @@ test("packaged windows without AUMID require the resolved renderer's exact path"
   assert.equal(stageWindowMatchesApp({ ...window, processPath: "C:\\Other\\Drawing.exe" }, resolved), false);
 });
 
+test("Cut 4 cold native lookup resolves registered Chrome and packaged Notepad without full inventory",async()=>{
+ const root=await mkdtemp(join(tmpdir(),"cut4-inventory-")),calls:string[][]=[];
+ try{
+   const inventory=createWindowsInstalledAppInventory({root,nativeHostPath:"host",runPowerShell:async()=>assert.fail("no shell enumeration"),
+     runNative:async args=>{
+       calls.push(args);
+       assert.ok(args[1],"cold selection blocked on all apps");
+       return JSON.stringify({version:1,shortcuts:[],packaged:[{...PACKAGED_NOTEPAD,registeredNames:["Notepad"]}],
+        appPaths:[{executable:String.raw`C:\Program Files\Google\Chrome\Application\chrome.exe`,args:[],registeredNames:["chrome.exe"]}]});
+     }});
+   assert.equal((await inventory.discover("Notepad"))?.windowExecutablePath,PACKAGED_NOTEPAD.windowExecutablePath);
+   assert.equal((await inventory.discover("Google Chrome"))?.windowExecutablePath,String.raw`C:\Program Files\Google\Chrome\Application\chrome.exe`);
+   assert.equal((await inventory.discover("notepad.exe"))?.appUserModelId,PACKAGED_NOTEPAD.appUserModelId);
+   assert.deepEqual(calls,[["--installed-app-inventory","notepad"],["--installed-app-inventory","chrome"]]);
+ }finally{await rm(root,{recursive:true,force:true});}
+});
+
 test("native installed-app inventory persists a snapshot and serves later lookups without rescanning", async () => {
   const root = await mkdtemp(join(tmpdir(), "m9r-installed-apps-"));
   const snapshot = { version: 1, appPaths: [], packaged: [{ ...PACKAGED_NOTEPAD, registeredNames: ["Orchid Canvas"], launchRoute: "packaged" }], shortcuts: [] };

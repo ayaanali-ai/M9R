@@ -546,7 +546,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 } else if focused.is_none() {
                     Err("lost foreground".to_string())
                 } else {
-                    let deadline = *start + Duration::from_millis(v["timeoutMs"].as_u64().unwrap_or(2000).min(10000));
+                    let deadline = *start + Duration::from_millis(v["timeoutMs"].as_u64().unwrap_or(2000).min(if v["steps"].as_array().and_then(|a|a.last()).is_some_and(|s|s["playFirstVideo"]==true){18000}else{10000}));
                     let epoch=crate::win32::physical_input_epoch()?;
                     let session=browser::Program{hwnd,pid,epoch,deadline};
                     let video=v["steps"].as_array().and_then(|a|a.last()).is_some_and(|s|s["playFirstVideo"]==true);

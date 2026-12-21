@@ -101,7 +101,8 @@ export function eyesDispatch(deps:{
             const s=steps[0]!;
             if("elementId" in s){
               try{
-                const {key,name,role,rect}=host.foreground.control(s.elementId,window,!!s.text);
+                const {key,name,role,rect}=await host.resolveControl(s.elementId,window,!!s.text,end-Date.now());
+                recheck();
                 const before=visible.find(c=>c.id===s.elementId);
                 if((name!==before?.name || role!==before.role) && desktopEffect({label:name,role}))
                   throw Error("Approval target changed");
@@ -120,7 +121,7 @@ export function eyesDispatch(deps:{
           return {ok:true,sent,attempted};
         };
         let reply:Record<string,unknown>&{ok:boolean};
-        const skill=await prepareSkill(host.root,v);
+        const skill=await prepareSkill(host.root,v,{handle:identity.handle,goal:task.goal});
         try {
           const first=v.steps[0]!;
           if("reflex" in first){
@@ -131,10 +132,10 @@ export function eyesDispatch(deps:{
             }
           }else if(skill){
             try{reply=await native(skill.steps);}
-            catch(error){await skill.settle(false).catch(()=>undefined);throw error;}
+            catch(error){await skill.settle({ok:false}).catch(()=>undefined);throw error;}
             reply.skillHit=skill.hit;
-            if(!reply.ok || !reply.watchUrl){
-              await skill.settle(false).catch(()=>{reply.cacheError=true;});
+            if(!skill.verified(reply)){
+              await skill.settle({ok:false}).catch(()=>{reply.cacheError=true;});
               reply.ok=false;
               reply.error??="Video unverified";
               reply.fallback="Observe the window and continue normally without replaying input.";
@@ -145,7 +146,7 @@ export function eyesDispatch(deps:{
         if(reply.ok){
           const receipt=await tx.commit({status:"applied"});
           if(receipt.status!=="committed")return {ok:false,error:"Input outcome unresolved. Observe the target before another action.",dispatchState:"uncertain"};
-          if(skill)await skill.settle(true).catch(()=>{reply.cacheError=true;});
+          if(skill)await skill.settle(reply).catch(()=>{reply.cacheError=true;});
           return reply;
         }
         const refused=reply.attempted===false;

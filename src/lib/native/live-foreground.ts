@@ -34,6 +34,7 @@ export class Foreground {
   private window?:WindowInfo;
   private rows=new Map<string,ElementInfo & {id:number}>();
   private previousIds=new Map<string,number>();
+  private retired=new Map<number,{row:ElementInfo;until:number}>();
   private next=1;
   private cursors=new Map<string,[number,number]>();
   cursor(agent:string,point:[number,number]|null){
@@ -45,6 +46,8 @@ export class Foreground {
     if(w && /^M9R(?: Overlay| Pill| Notch| Cursor)?$/i.test(w.title))return;
     const window=w && {...w,title:clean(w.title)};
     const same=w && sameWindow(w,this.window);
+    if(!same)this.retired.clear();
+    else for(const [id,item] of this.retired)if(item.until<Date.now())this.retired.delete(id);
     const next=new Map<string,ElementInfo & {id:number}>();
     const previousIds=new Map<string,number>();
     const changed=[];
@@ -56,6 +59,7 @@ export class Foreground {
       if(right<=left||bottom<=top)continue;
       const old=same?this.rows.get(row.key):undefined;
       const item={...row,rect:{x:left,y:top,width:right-left,height:bottom-top},name:clean(row.name),id:old?.id??(same?this.previousIds.get(row.key):undefined)??this.next++};
+      this.retired.delete(item.id);
       next.set(row.key,item);
       if(!old || item.name!==old.name || item.role!==old.role || item.focus!==old.focus ||
         item.rect.x!==old.rect.x || item.rect.y!==old.rect.y || item.rect.width!==old.rect.width || item.rect.height!==old.rect.height) changed.push(item);
@@ -63,6 +67,9 @@ export class Foreground {
     const removed=[];
     for(const row of this.rows.values())if(!same || !next.has(row.key)){
       removed.push(row.id);if(same)previousIds.set(row.key,row.id);
+      if(same && row.key.startsWith("[") && row.name && row.name.length<48)
+        this.retired.set(row.id,{row,until:Date.now()+4500});
+      if(this.retired.size>256)this.retired.delete(this.retired.keys().next().value!);
     }
     const moved=JSON.stringify(window)!==JSON.stringify(this.window);
     this.previousIds=previousIds;
@@ -76,6 +83,24 @@ export class Foreground {
     if(editor && (!row.key.startsWith("[") || !["edit","document","combobox"].includes(row.role)))
       throw Error("Observe an editable UIA control with a stable runtime ID first");
     return row;
+  }
+  async resolve(id:number,target:WindowTarget,editor:boolean,refresh:()=>Promise<void>){
+    try{return this.control(id,target,editor);}
+    catch(error){
+      const prior=this.retired.get(id);
+      if(!prior || !sameWindow(target,this.window) || prior.until<Date.now())throw error;
+      await refresh();
+      if(!sameWindow(target,this.window) || prior.until<Date.now())throw error;
+      const old=prior.row;
+      const matches=[...this.rows.values()].filter(c=>c.role===old.role && c.name===old.name && c.key.startsWith("["));
+      const row=matches[0];
+      if(!row || matches.length!==1)throw error;
+      if(row.key!==old.key){
+        const a=row.rect,b=old.rect;
+        if(editor || row.role!=="button" || a.x!==b.x || a.y!==b.y || a.width!==b.width || a.height!==b.height)throw error;
+      }
+      return this.control(row.id,target,editor);
+    }
   }
   rect(id:number,target?:WindowTarget){return this.control(id,target).rect;}
   center(id:number,target:Pick<WindowInfo,"pid"|"windowId">){

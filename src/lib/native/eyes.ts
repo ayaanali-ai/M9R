@@ -14,7 +14,7 @@ const semantic=z.union([
   z.object({scroll:selector,lines:z.number().int().min(-50).max(50).refine(n=>n!==0)}).strict(),
   z.object({waitFor:selector}).strict(),z.object({verify:selector}).strict()
 ]);
-const step = z.union([semantic,z.object({playFirstVideo:z.literal(true)}).strict(),z.object({reflex:localCommand}).strict(),z.object({elementId:z.number().int().positive(),text:z.string().min(1).max(4096).optional()}).strict(),z.object({click:point}).strict(),z.object({move:point}).strict(),
+const step = z.union([semantic,z.object({playFirstVideo:z.literal(true),freshness:z.enum(['default','latest']).optional(),theaterMode:z.boolean().optional()}).strict(),z.object({reflex:localCommand}).strict(),z.object({elementId:z.number().int().positive(),text:z.string().min(1).max(4096).optional()}).strict(),z.object({click:point}).strict(),z.object({move:point}).strict(),
   z.object({key:z.string().regex(/^(?:[a-zA-Z0-9]|Enter|Space|Tab|Escape|Left|Right|Up|Down|Backspace)$/)}).strict()]);
 export const reflexFields = {
   appId:z.string().trim().min(1).max(128).optional(),
@@ -24,10 +24,11 @@ export const reflexFields = {
   steps:z.array(step).min(1).max(32),
   pixel:z.tuple([z.number().int().min(0).max(16384),z.number().int().min(0).max(16384),extent,extent,z.string().regex(/^#[0-9a-fA-F]{6}$/)]).optional(),
   control:z.string().trim().min(1).max(60).optional(),
-  timeoutMs:z.number().int().min(50).max(10000).default(2000)
+  timeoutMs:z.number().int().min(50).max(18000).default(2000)
 };
 export const reflexSchema=z.object(reflexFields).strict().refine(v=>!(v.pixel && v.control),"One trigger per batch").refine(
   v=>!(v.appId && v.appWindowHandle) && (!v.windowTitle || !!v.appId),"Select a single application or attached window.")
+  .refine(v=>v.timeoutMs<=10000 || !!videoQuery(v.steps),"Only verified video plans may exceed 10 seconds")
   .refine(v=>!v.steps.some(s=>"reflex" in s) || (v.steps.length===1 && !!(v.appId||v.appWindowHandle) && !v.pixel && !v.control),
     "Send a local reflex alone to one foreground window")
   .refine(v=>!v.steps.some(s=>"playFirstVideo" in s) || (!!videoQuery(v.steps) && !!(v.appId||v.appWindowHandle) && !v.pixel && !v.control),

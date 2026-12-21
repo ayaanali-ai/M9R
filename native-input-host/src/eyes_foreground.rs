@@ -108,20 +108,21 @@ fn snapshot() -> Value {
 pub(super) fn media(row: &Value) -> Option<&'static str> {
     if row["role"]!="button" {return None;}
     match row["name"].as_str()? {
-        "Skip"|"Skip ad"|"Skip ads"|"Skip Ad"|"Skip Ads"=>Some("skip ad"),
+        "Skip"|"Skip Ad (k)"|"Skip ad"|"Skip ads"|"Skip Ad"|"Skip Ads"=>Some("skip ad"),
+        "Theater mode (t)"=>Some("theater_mode"),
         "Pause"|"Pause (k)"=>Some("pause"), "Play"|"Play (k)"=>Some("play"), _=>None
     }
 }
 
-fn local(req:&Value, frame:&Value, attempted:&mut bool)->Option<()> {
+fn local(req:&Value, frame:&Value, player:Option<super::browser::Player>, attempted:&mut bool)->Option<()> {
     use crate::shell_accessibility::editor;
     let cmd=req["command"].as_str()?;
     let fresh=|| req["until"].as_u64().is_some_and(|until| (until as u128)>=ms());
     if !fresh(){return None;}
     match cmd {
-        "volume up"|"volume down"|"mute"=>{
-            let mut request=json!({"control":"output_audio","action":match cmd {"volume up"=>"increase","volume down"=>"decrease",_=>"mute"}});
-            if cmd!="mute"{request["step"]=json!(2);}
+        "volume up"|"volume down"|"mute"|"unmute"=>{
+            let mut request=json!({"control":"output_audio","action":match cmd {"volume up"=>"increase","volume down"=>"decrease",_=>cmd}});
+            if cmd.starts_with("volume "){request["step"]=json!(2);}
             return crate::system_controls::handle(&request).ok().map(drop);
         }
         "open chrome"|"open file explorer"=>{
@@ -153,6 +154,9 @@ fn local(req:&Value, frame:&Value, attempted:&mut bool)->Option<()> {
         *attempted=true;
         return crate::win32::send_key_combo(&keys).ok();
     }
+    if matches!(cmd,"theater_mode"|"play"|"pause"|"skip_ad"|"skip ad"){
+        return player?.invoke(hwnd,pid,cmd,fresh,attempted);
+    }
     let rows=frame["controls"].as_array()?;
     let unique=|test:&dyn Fn(&Value)->bool|{
         let mut found=rows.iter().filter(|r|test(r));
@@ -162,35 +166,15 @@ fn local(req:&Value, frame:&Value, attempted:&mut bool)->Option<()> {
         let center=|k:&str,d:&str|Some((r[k].as_f64()?+r[d].as_f64()?*0.5) as i32);
         Some((row,center("x","width")?,center("y","height")?,row["key"].as_str()?))
     };
-    let cmd=if cmd=="skip_ad" {
-        unique(&|r|media(r)==Some("skip ad"))?;
-        "skip ad"
-    }else{cmd};
     let (bar,x,y,key)=unique(&|r|r["address"]==true)?;
     if bar["focus"]==true {return None;}
     editor::checked(hwnd,x,y,key,|address|unsafe{
         if address.CurrentClassName().ok().is_none_or(|c| !matches!(c.to_string().as_str(),"Chrome_OmniboxView"|"OmniboxViewViews")) ||
             !address.CurrentHasKeyboardFocus().is_ok_and(|b|!b.as_bool()) || !fresh(){return Err("address changed".into());}
         match cmd {
-            "go back"|"close tab"=>{
-                let keys=crate::win32::key_specs_for_names(if cmd=="go back"{&["Alt","Left"]}else{&["Ctrl","w"]})?;
-                focus(hwnd,pid).ok_or("lost foreground")?;
-                crate::win32::send_key_combo(&keys).map_err(|e|e.message)
-            }
             "scroll up"|"scroll down"=>{
                 let (_,x,y,key)=unique(&|r|r["role"]=="document").ok_or("ambiguous document")?;
                 dispatch(hwnd,pid,&Step::Target(x,y,key.into(),if cmd=="scroll up"{-4}else{4}))
-            }
-            "skip ad"|"pause"|"play"=>{
-                let url=editor::read(address).ok_or("address unavailable")?;
-                let site=url.strip_prefix("https://").unwrap_or(&url).split('/').next();
-                if !matches!(site,Some("www.youtube.com"|"youtube.com"|"m.youtube.com")){return Err("wrong origin".into());}
-                let (row,x,y,key)=unique(&|r|media(r)==Some(cmd)).ok_or("no unique player control")?;
-                editor::checked(hwnd,x,y,key,|e|{
-                    if !fresh() || !e.CurrentName().is_ok_and(|n|row["name"]==n.to_string()){return Err("changed".into());}
-                    *attempted=true;
-                    editor::activate(e,||dispatch(hwnd,pid,&Step::Click(x,y)))
-                })
             }
             _=>Err("unknown command".into())
         }
@@ -201,33 +185,47 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let (tx, rx) = mpsc::sync_channel(1);
     WAKE.set(tx.clone())
         .map_err(|_| "duplicate foreground watcher")?;
-    let last=std::sync::Arc::new(std::sync::Mutex::new(Value::Null));
+    let last=std::sync::Arc::new(std::sync::Mutex::new((Value::Null,None::<super::browser::Player>)));
     let current=last.clone();
+    let requested=std::sync::Arc::new(AtomicBool::new(false));
+    let refresh=requested.clone();
     std::thread::spawn(move || {
+        let _automation=crate::shell_accessibility::stage_automation_session();
         for line in std::io::stdin().lock().lines().map_while(Result::ok){
             let Ok(req)=serde_json::from_str::<Value>(&line) else {continue};
             if req["id"].is_string(){
-                let frame=current.lock().unwrap().clone();
+                let (frame,player)=current.lock().unwrap().clone();
                 let mut attempted=false;
-                let ok=local(&req,&frame,&mut attempted).is_some();
+                let ok=local(&req,&frame,player,&mut attempted).is_some();
                 println!("{}",json!({"id":req["id"],"ok":ok,"uncertain":!ok && attempted}));
             } else if req["prep"]!=true {continue;}
+            if req["refresh"]==true {refresh.store(true,Ordering::Release);}
             RESCAN.store(true,Ordering::Release);
             let _=WAKE.get().unwrap().try_send(());
         }
         std::process::exit(0)
     });
     std::thread::spawn(move || {
+        let _automation=crate::shell_accessibility::stage_automation_session();
         while rx.recv().is_ok() {
-            let next = if RESCAN.swap(false, Ordering::AcqRel) {
+            let forced=requested.swap(false,Ordering::AcqRel);
+            let next = if RESCAN.swap(false, Ordering::AcqRel) || forced {
                 snapshot()
             } else {
-                focus_delta(&last.lock().unwrap().clone()).unwrap_or_else(snapshot)
+                focus_delta(&last.lock().unwrap().0.clone()).unwrap_or_else(snapshot)
             };
             if next["excluded"] == true { continue; }
-            if *last.lock().unwrap() != next {
-                *last.lock().unwrap()=next.clone();
-                println!("{}", next);
+            let player=super::browser::player(&next);
+            let changed={
+                let mut frame=last.lock().unwrap();
+                let changed=frame.0!=next;
+                *frame=(next.clone(),player);
+                changed
+            };
+            if forced || changed {
+                let mut response=next;
+                if forced && response.is_object(){response["refreshed"]=json!(true);}
+                println!("{}",response);
             }
             // A single queued refresh absorbs bursts. No timer wakes an idle watcher.
             std::thread::sleep(Duration::from_millis(60));
