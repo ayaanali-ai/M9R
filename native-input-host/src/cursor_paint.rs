@@ -5,6 +5,24 @@ use windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U;
 
 
 #[test]
+fn cut5_glide_uses_sixty_frame_deadlines() {
+    let state: SharedState = Arc::new(Mutex::new(HashMap::new()));
+    let start = Instant::now();
+    let mut pending = PendingFrame(true);
+    assert!(apply_command_at(&state, r#"{"cmd":"upsert","id":"a","x":50,"y":70}"#, start));
+    assert!(apply_command_at(&state, r#"{"cmd":"upsert","id":"a","x":1700,"y":870,"action":"click"}"#, start));
+    let agents = presentation_snapshot(&state, &mut pending);
+    let mut frames = 0;
+    let mut tick = start;
+    while tick < start + Duration::from_millis(250) && animation_needs_frame(&agents,tick,tick) {
+        frames += 1;
+        tick += FRAME_INTERVAL;
+    }
+    assert_eq!(frames, 15, "a quarter second of the long glide at 60 Hz");
+    assert!((FRAME_INTERVAL * 60).abs_diff(Duration::from_secs(1)) < Duration::from_micros(1));
+}
+
+#[test]
 fn cut5_paints_native_provider_badges_and_target_cues(){
     let (w,h)=(540,380);
     let state: SharedState=Arc::new(Mutex::new(HashMap::new()));

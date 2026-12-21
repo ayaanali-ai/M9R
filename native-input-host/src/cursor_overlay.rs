@@ -848,7 +848,7 @@ pub mod win {
     const CURSOR_FOREGROUND: u32 = 0x8002;
     const CURSOR_DISPLAY_CHANGED: u32 = 0x8003;
     const FRAME_TIMER: usize = 1;
-    const FRAME_INTERVAL: Duration = Duration::from_millis(16);
+    const FRAME_INTERVAL: Duration = Duration::from_nanos(16_666_667);
 
     #[derive(Clone)]
     struct PendingAck {
@@ -868,7 +868,18 @@ pub mod win {
 
     fn arm_frame(hwnd: HWND, armed: &mut Option<Instant>, deadline: Instant) {
         if armed.is_some_and(|current| current <= deadline) { return; }
-        let delay = deadline.saturating_duration_since(Instant::now()).as_millis().saturating_add(1)
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        // WM_TIMER alone can round 16.67 ms to two system ticks. Pace just the
+        // compositor thread to the active frame deadline. The reader stays free.
+        if remaining <= FRAME_INTERVAL {
+            std::thread::sleep(remaining);
+            if unsafe { windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                Some(hwnd), WM_TIMER, WPARAM(FRAME_TIMER), LPARAM(0)) }.is_ok() {
+                *armed = Some(deadline);
+                return;
+            }
+        }
+        let delay = remaining.as_millis().saturating_add(1)
             .clamp(1, u128::from(u32::MAX)) as u32;
         if unsafe { SetTimer(Some(hwnd), FRAME_TIMER, delay, None) } != 0 {
             *armed = Some(deadline);
@@ -1032,6 +1043,7 @@ pub mod win {
                 let _ = TranslateMessage(&message);
                 DispatchMessageW(&message);
                 let now = Instant::now();
+                let tick = armed.unwrap_or(now);
                 match message.message {
                     CURSOR_WAKE => {
                         wake_pending.store(false, Ordering::Release);
@@ -1113,7 +1125,8 @@ pub mod win {
                 }
 
                 if animation_needs_frame(&snapshot, now, last_presented) {
-                    arm_frame(hwnd, &mut armed, now + FRAME_INTERVAL);
+                    let next = tick + FRAME_INTERVAL;
+                    arm_frame(hwnd, &mut armed, if next > now { next } else { now + FRAME_INTERVAL });
                 } else if let Some(deadline) = next_transition(&snapshot, now, last_presented) {
                     arm_frame(hwnd, &mut armed, deadline);
                 }

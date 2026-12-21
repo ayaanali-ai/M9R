@@ -6,6 +6,18 @@ const UPLOAD:&str="ytLockupMetadataViewModelTitle";
 const CHANNEL:&str="channel-link yt-simple-endpoint style-scope ytd-channel-renderer";
 const OWNER:&str="yt-simple-endpoint style-scope ytd-video-owner-renderer";
 
+fn search_box(label:&str,classes:&str)->bool{
+    matches!(label,"Search or ask a question"|"Search") ||
+        classes.split_whitespace().any(|c|c=="ytSearchboxComponentInput")
+}
+fn search_input(client:&IUIAutomation,doc:&IUIAutomationElement)->Option<IUIAutomationElement>{
+    unsafe {
+        let combo=client.CreatePropertyCondition(UIA_ControlTypePropertyId,&VARIANT::from(UIA_ComboBoxControlTypeId.0)).ok()?;
+        let el=doc.FindFirst(TreeScope_Descendants,&combo).ok()?;
+        let classes=el.CurrentClassName().unwrap_or_default().to_string();
+        (search_box("",&classes) || search_box(&name(&el).unwrap_or_default(),"")).then_some(el)
+    }
+}
 fn channel(el:&IUIAutomationElement)->Option<String>{
     let url=value(el)?;
     let handle=url.strip_prefix("https://www.youtube.com/@")?;
@@ -27,11 +39,17 @@ fn document_text(doc:&IUIAutomationElement)->Option<String>{
 }
 fn watch_age(doc:&IUIAutomationElement,title:&str)->Option<String>{
     let text=document_text(doc)?;
+    watch_age_text(&text,title).map(str::to_owned)
+}
+fn watch_age_text<'a>(text:&'a str,title:&str)->Option<&'a str>{
     let after=text.split_once(title)?.1;
     let mut lines=after.lines().map(str::trim).take(50);
-    let views=lines.find(|s|s.ends_with(" views") || s.ends_with(" view"))?;
-    if !views.chars().next()?.is_ascii_digit(){return None;}
-    lines.take(3).find_map(age).map(str::to_owned)
+    let views=lines.find(|s|s.contains(" view"))?;
+    let (count,rest)=views.split_once(" view")?;
+    if !count.starts_with(|c:char|c.is_ascii_digit()) || count.contains(char::is_whitespace){return None;}
+    let rest=rest.strip_prefix('s').unwrap_or(rest);
+    if rest.is_empty(){return lines.take(3).find_map(age);}
+    rest.starts_with(char::is_whitespace).then(||age(rest.trim()))?
 }
 fn stale(age:&str)->bool{
     let number=age.chars().take_while(char::is_ascii_digit).collect::<String>();
@@ -208,7 +226,7 @@ impl Program {
                 }else if latest && videos.is_none() && url==expected {
                     stage="creator channel";
                     if let Some((el,creator))=link(CHANNEL).and_then(|e|Some((e.clone(),channel(&e)?))){
-                        if let Some(search)=find(&client,&doc,UIA_ComboBoxControlTypeId,UIA_NamePropertyId,"Search or ask a question"){
+                        if let Some(search)=search_input(&client,&doc){
                             waypoint::element(&search,"move",0);
                         }
                         waypoint::element(&el,"hover",0);
@@ -285,6 +303,27 @@ fn upload_evidence_is_strict(){
     assert!(stale(age("1 year ago").unwrap()));
     assert!(stale(age("2 months ago").unwrap()));
     assert!(!stale(age("20h ago").unwrap()));
+}
+
+#[test]
+fn cut5_search_move_tracks_the_real_youtube_input() {
+    let classes="ytSearchboxComponentInput ytSearchboxComponentInputTextArea yt-searchbox-input title";
+    assert!(search_box("Search or ask a question",classes));
+    assert!(search_box("Search",classes));
+    assert!(search_box("",classes));
+    assert!(!search_box("Filter","ytSearchboxComponentInputTextArea"));
+}
+
+#[test]
+fn cut5_watch_age_stays_with_the_verified_video() {
+    let title = "Muscle Larping…LMAO";
+    for (metadata,expected) in [("48K views  1d ago","1d ago"),("48K views\n1 day ago","1 day ago"),("1 view  23h ago","23h ago")] {
+        let text = format!("{title}\nStrawberry Park\n{metadata}\nSponsored\n3d ago");
+        assert_eq!(watch_age_text(&text,title),Some(expected));
+    }
+    assert_eq!(watch_age_text("Title\n48K views  2 months ago\n1d ago","Title"),Some("2 months ago"));
+    assert_eq!(watch_age_text("Title\n48K views  Sponsored\n1d ago","Title"),None);
+    assert_eq!(watch_age_text("Other\n48K views  1d ago","Title"),None);
 }
 
 #[test]
