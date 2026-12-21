@@ -777,12 +777,12 @@ export function createTaskDesktopStageService(input: {
     return `${normalizeHandle(identity.handle)}\0${identity.sessionId}`;
   }
 
-  async function spatialCursor(identity: CuaAgentCursorIdentity, x:number, y:number, start:boolean) {
+  async function spatialCursor(identity: CuaAgentCursorIdentity, x:number, y:number, start:boolean,motion?:import('./eyes').Waypoint,taskId='') {
     const key = cursorIdentityKey(identity);
     // Existing tasks own their marker. Standalone overlays use the same cleanup loop.
-    if (!activeAgentCursors.get(key)?.taskId)
-      activeAgentCursors.set(key,{identity, taskId:"", primedAt:Date.now()});
-    return driver.spatialCursor(identity,x,y,start);
+    if (!activeAgentCursors.get(key)?.taskId || (taskId && activeAgentCursors.get(key)?.taskId!==taskId))
+      activeAgentCursors.set(key,{identity, taskId, primedAt:Date.now()});
+    return driver.spatialCursor(identity,x,y,start,motion);
   }
 
   function cursorStageName(identity: CuaAgentCursorIdentity, mode: TaskStageMode = "owner-preview"): string {
@@ -2507,7 +2507,7 @@ export function createTaskDesktopStageService(input: {
       if(!app || (selected && selected.operationReceipt?.status!=="applied"))throw Error("Select one verified foreground window");
       return app;
     },
-    cursor:(identity,x,y)=>spatialCursor(identity,x,y,false),
+    cursor:(identity,x,y,motion,id)=>spatialCursor(identity,x,y,false,motion,id), feedback:input.onCursorEmerged,
     attachment:attachmentForIdentity,
     revision:(window,surface)=>[observedSurfaceRevisions.get(window.stageName)?.get(surface),observedSurfaceMutationRevisions.get(window.stageName)?.get(surface)],
     approve:request=>input.approvals?.()?.requestApproval(request)??Promise.resolve(false),

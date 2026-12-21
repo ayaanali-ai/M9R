@@ -26,8 +26,8 @@ export async function ownerReflex(host:EyesHost,command:string){
   return !!window && (await dispatchLocalReflex(host,window,parsed.data)).hit;
 }
 // Called under the same window lease and mutation transaction as an ordinary plan.
-export async function dispatchLocalReflex(host:EyesHost,target:{pid:number;windowId:string},command:z.infer<typeof localCommand>){
+export async function dispatchLocalReflex(host:EyesHost,target:{pid:number;windowId:string},command:z.infer<typeof localCommand>,present?:import("./eyes").PresentPoint){
   const start=performance.now();
-  const hit=await host.local(command,target);
+  const hit=await host.local(command,target,present);
   return {ok:true,hit,attempted:hit,sent:Number(hit),transport:"win32",dispatchMs:performance.now()-start};
 }

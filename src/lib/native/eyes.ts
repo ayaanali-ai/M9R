@@ -3,6 +3,23 @@ import { localCommand } from "./local-reflexes";
 import { videoQuery } from "./jit-skill-cache";
 
 const point = z.tuple([z.number().int().min(-32768).max(32767),z.number().int().min(-32768).max(32767)]);
+const waypoint=z.object({
+  action:z.enum(["move","hover","click","type","scroll","reflex","idle"]),
+  rect:z.object({x:z.number().int(),y:z.number().int(),width:z.number().int().positive().max(32768),height:z.number().int().positive().max(32768)}).optional(),
+  direction:z.union([z.literal(-1),z.literal(1)]).optional()
+});
+export type Waypoint=z.infer<typeof waypoint>;
+export type PresentPoint=(x:number,y:number,motion:Waypoint)=>void;
+export function presentPoint(raw:unknown,send?:PresentPoint){
+  if(!send || !raw || typeof raw!=="object" || !("point" in raw))return;
+  const xy=point.safeParse(raw.point),event=waypoint.safeParse(raw);
+  if(!xy.success)return;
+  const [x,y]=xy.data;
+  const motion=event.success?event.data:{action:"move" as const};
+  const r=motion.rect;
+  if(r && (x!==r.x+Math.floor(r.width/2) || y!==r.y+Math.floor(r.height/2)))return;
+  try{send(x,y,motion);}catch{/* Presentation cannot interrupt input. */}
+}
 const extent = z.number().int().positive().max(4096);
 const selector=z.object({role:z.string().min(1).max(80),label:z.string().max(160),value:z.string().max(4096).optional()}).strict();
 const semantic=z.union([

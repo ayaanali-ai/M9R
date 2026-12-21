@@ -1295,14 +1295,14 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
     } catch { /* best-effort diagnostic only */ }
   }
 
-  async function updateM9rCursorOverlay(session: AgentCursorSession | string, x: number, y: number, cue?: "edit" | "click", dragSample?: true): Promise<boolean> {
+  async function updateM9rCursorOverlay(session: AgentCursorSession | string, x: number, y: number, cue?: "edit" | "click", dragSample?: true, motion?:import('./eyes').Waypoint): Promise<boolean> {
     const presentation = cursorOverlayPresentations.get(typeof session === "string" ? session : session.session);
     if (!cursorOverlayHost || !presentation) return false;
     if (typeof session !== "string" && cue !== "edit") session.keyboardCue = undefined;
     const startedAt = performance.now();
     let visible = false;
     try {
-      visible = await cursorOverlayHost.upsert({ ...presentation, x, y, ...(cue ? { cue } : {}), ...(dragSample ? { dragSample } : {}) });
+      visible = await cursorOverlayHost.upsert({ ...presentation, x, y, ...motion, ...(cue ? { cue } : {}), ...(dragSample ? { dragSample } : {}) });
       const agent=typeof session==="string"?[...agentSessions.values()].find(a=>a.session===session):session;
       if(visible && agent)deps.onCursorPoint?.(agent.handle,agent.sessionId,[x,y]);
     } catch { /* presentation must never change the input action result */ }
@@ -1470,9 +1470,9 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
   }
 
   // Screen coordinates already measured by the overlay. Never attach or dispatch input.
-  async function spatialCursor(identity: CuaAgentCursorIdentity, x:number, y:number, start:boolean) {
+  async function spatialCursor(identity: CuaAgentCursorIdentity, x:number, y:number, start:boolean,motion?:import('./eyes').Waypoint) {
     const session = agentSessions.get(agentCursorDetails(identity).key) ?? (await ensureAgentSession(identity)).session;
-    return updateM9rCursorOverlay(session,x,y,undefined,start ? undefined : true);
+    return updateM9rCursorOverlay(session,x,y,undefined,start || motion ? undefined : true,motion);
   }
 
   /** Seed the marker at the visible pill when geometry is available. */

@@ -1,4 +1,5 @@
 import { dispatchLocalReflex } from "./local-reflexes";
+import { notchPulse, type CursorEmergence } from "./cursor-notch-spawn";
 import { prepareSkill } from "./jit-skill-cache";
 import { desktopEffect } from "./computer-use-policy";
 import { desktopWindowMutationTarget, type MultiplayerDispatchFence } from "./multiplayer-dispatch-fence";
@@ -15,7 +16,8 @@ export function eyesDispatch(deps:{
  authorize:(token:string,id:string)=>{identity:Identity;task:Task};
  chrome?:(window:Window,v:Reflex,check:()=>void,native:(steps:Reflex["steps"])=>Promise<{ok:boolean;error?:unknown}>)=>Promise<({ok:boolean;error?:string})|undefined>;
  prepare?:(token:string,id:string,v:Reflex)=>Promise<string>;
- cursor?:(identity:Identity,x:number,y:number)=>Promise<unknown>;
+ cursor?:(identity:Identity,x:number,y:number,motion:import("./eyes").Waypoint,taskId:string)=>Promise<unknown>;
+ feedback?:(e:CursorEmergence)=>void;
  attachment:(app:string,identity:Identity)=>Window|undefined;
  revision:(window:Window,surface:string)=>[number|undefined,number|undefined];
  approve:(approval:StageApprovalRequest)=>Promise<boolean>;
@@ -90,6 +92,7 @@ export function eyesDispatch(deps:{
         recheck();
         let live=session, attempted=false;
         const end=Date.now()+v.timeoutMs;
+        const point:import("./eyes").PresentPoint=(x,y,motion)=>{void deps.cursor?.(identity,x,y,motion,id).catch(()=>undefined);};
         const native=async (input:Reflex["steps"])=>{
           live??=host.start(task,window,app,!v.pixel && !v.control);
           const ready=await live.started;
@@ -112,7 +115,7 @@ export function eyesDispatch(deps:{
               }catch(error){return {ok:false,error:String(error),attempted,sent};}
             }
             const part=await live.submit({...v,steps,pixel:sent?undefined:v.pixel,control:sent?undefined:v.control,timeoutMs:Math.max(0,end-Date.now())},id,
-              (x,y)=>{void deps.cursor?.(identity,x,y).catch(()=>undefined);});
+              point);
             attempted ||= part.attempted!==false;
             if(parts.length===1)return part;
             if(!part.ok)return {...part,sent,attempted};
@@ -125,7 +128,8 @@ export function eyesDispatch(deps:{
         try {
           const first=v.steps[0]!;
           if("reflex" in first){
-            reply=await dispatchLocalReflex(host,window,first.reflex);
+            reply=await dispatchLocalReflex(host,window,first.reflex,point);
+            notchPulse(first.reflex,!!reply.hit,deps.feedback);
             if(!reply.hit){
               await tx.abort("Local precondition absent",{status:"refused"});
               return reply;

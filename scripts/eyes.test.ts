@@ -125,9 +125,9 @@ test("Cut 4 refreshes a transient numbered control only on the same foreground H
  }finally{host.close();store.close();removeTestFixtureRoot(root);}
 });
 
-test("Cut 4 ambient owner commands bypass cloud during a pending native plan, steer, pivot and cancel",async()=>{
+test("Cut 5 Notch pulses and Cut 4 ambient owner commands bypass cloud during a pending native plan, steer, pivot and cancel",async()=>{
  const root=createTestFixtureRoot("cut4-ambient-"),store=createLocalStore(root);
- const host=createEyesHost("fixture",store,args=>spawn(process.execPath,["-e",`
+ const host=createEyesHost("fixture",store,()=>spawn(process.execPath,["-e",`
    console.log(JSON.stringify({window:{pid:7,windowId:'22',title:'YouTube',bounds:[0,0,800,600]},controls:[]}));
    require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
      const {id,command}=JSON.parse(line);
@@ -153,10 +153,14 @@ test("Cut 4 ambient owner commands bypass cloud during a pending native plan, st
      while(acks.length===prior && performance.now()-start<150)await new Promise(r=>setTimeout(r,2));
      assert.ok(acks[prior] && performance.now()-start<100);
    }
+   const {fromUiState}=await import("../pill/src/shells/convert");
+   const tags=()=>fromUiState(ui.snapshot() as Parameters<typeof fromUiState>[0]).emergences?.map(e=>e.tag);
+   assert.deepEqual(tags(),["SKIP AD","THEATER"]);
    assert.equal(calls.length,1);assert.deepEqual(canceled,[]);
    live.stop();await running;
    say("No, the latest one");await new Promise(r=>setImmediate(r));
    assert.equal(calls[1]?.intent,"steer");assert.equal(calls[1]?.expectedTaskId,"T1");
+   assert.equal(tags()?.at(-1),"STEER");
    type("also put it in theater mode");await new Promise(r=>setImmediate(r));
    assert.equal(calls[2]?.intent,"steer");assert.equal(calls[2]?.expectedTaskId,"T2");
    assert.deepEqual(canceled,[]);

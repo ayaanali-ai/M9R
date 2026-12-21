@@ -29,6 +29,7 @@ pub(crate) fn write(
         if navigation && !focus_within_foreground(hwnd, element) {
             return Err("address focus refused".into());
         }
+        crate::eyes::waypoint::element(element,"type",0);
         let before = read(element);
         if expected.is_some() && before.as_deref() != expected {
             return Err("field changed".into());

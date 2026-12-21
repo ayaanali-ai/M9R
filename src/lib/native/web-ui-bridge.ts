@@ -1,6 +1,6 @@
 import { createVoiceFloor, voiceResult, type VoiceSnapshot } from "./voice-floor";
 import { workspaceAnnotations, type Cue } from "./workspace-annotations";
-import type { CursorEmergence } from "./cursor-notch-spawn";
+import { notchPulse, type CursorEmergence } from "./cursor-notch-spawn";
 import { ownerWorkflowExecution } from "./owner-workflow";
 
 /**
@@ -212,7 +212,7 @@ export interface UiCollaboration {
 export interface UiState { voice?: VoiceSnapshot; type: "ui-state"; agents: UiAgent[]; thread: UiThreadEntry[]; approvals: UiApproval[]; collaboration?: UiCollaboration; models?: ProviderModelUiState; desktopPill?: true; ownerWorkMode?: OwnerWorkMode; annotations?: Cue[]; emergences?: UiCursorEmergence[] }
 
 /** An agent's cursor just left the notch; `offset` is logical pixels right of the notch's centre. */
-export interface UiCursorEmergence { id: string; agent: string; color: string; offset: number }
+export interface UiCursorEmergence { id: string; agent: string; color: string; offset: number; tag?: string }
 
 export interface UiPageContext { url?: string; title?: string; selection?: string }
 export type UiInbound =
@@ -534,7 +534,6 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
   let deliveredStates = 0;
   let coalescedStates = 0;
   let lastDeliveredFingerprint: string | null = null;
-
   /** Only a value that could plausibly be a credential is remembered for global redaction. Remembering an ordinary
    * number or short word ("20", "2026", "$1,299.00") and replacing it everywhere turned "In 2026" into "In [redacted]26". */
   function looksLikeTypedSecret(value: string): boolean {
@@ -658,12 +657,16 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
     else process.stderr.write(line+"\n");
   },()=>redact(options.activeWindow?.()??"")||undefined,options.localCommand && (async command=>{
     const ok=await options.localCommand!(command);
+    notchPulse(command,ok,cursorEmerged);
     if(!ok && command!=="prep" && command!=="skip ad")system("Could not verify or execute the local command: "+command);
     return ok;
   }));
   const workspace = workspaceAnnotations(now, changed, redact, options.elementRect, options.screen);
   function recentEmergences() { return emergences = emergences.filter((event) => now() - event.at < 2_000); }
-
+  function cursorEmerged({agent,color,offset,tag}:CursorEmergence){
+    emergences=[...recentEmergences(),{id:"emerge-"+randomUUID(),agent,color:"rgb("+color.join(", ")+")",offset,tag,at:now()}].slice(-16);
+    changed(!!tag);
+  }
   function snapshot(): UiState {
     const pending = broker?.pendingApprovals() ?? [];
     const waiting = new Set(pending.map((p) => p.actor));
@@ -721,7 +724,7 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
       ? [...thread, ...workflowAnswers].sort((left, right) => left.at.localeCompare(right.at)).slice(-THREAD_LIMIT) : thread;
     const annotations = workspace.current();
     return { type: "ui-state", voice:floor.snapshot(), ...(annotations.length ? { annotations } : {}), agents, thread: ownerThread.map((e) => ({ ...e })), approvals, collaboration, ...(options.ownerWorkMode ? { ownerWorkMode: options.ownerWorkMode() } : {}), ...(models ? { models } : {}), ...(desktopPill ? { desktopPill: true as const } : {}),
-      ...(recentEmergences().length ? { emergences: recentEmergences().map(({ id, agent, color, offset }) => ({ id, agent, color, offset })) } : {}) };
+      ...(recentEmergences().length ? { emergences: recentEmergences().map(({ id, agent, color, offset, tag }) => ({ id, agent, color, offset, tag })) } : {}) };
   }
 
   /** Bounded identity/content fingerprint used only to suppress no-op UI frames. */
@@ -736,7 +739,7 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
       collaboration: state.collaboration ? [state.collaboration.headline, state.collaboration.activeCount, state.collaboration.overflowCount, state.collaboration.agents.map((agent) => [agent.agentId, agent.state, agent.cursor.mode, agent.cursor.visible, agent.summary ?? ""])] : null,
       models: state.models ? state.models.agents.map((agent) => [agent.handle, agent.provider, agent.generation, agent.availability, agent.currentModel ?? "", agent.currentEffort ?? "", agent.selectedModel ?? "", agent.selectedEffort ?? "", agent.models.map((model) => [model.id, model.label, model.description ?? "", model.efforts?.map((effort) => [effort.id, effort.label]) ?? null])]) : null,
       desktopPill: state.desktopPill === true,
-      annotations: state.annotations,
+      annotations: state.annotations, emergences: state.emergences,
       ownerWorkMode: state.ownerWorkMode,
     });
   }
@@ -1015,7 +1018,7 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
       void Promise.resolve(sessions.deliverOwnerTurn({handle:agent,text:floor.prompt(text,agent),expectedTaskId:taskId,
         voice:!!floor.working(),intent:"steer",requestId:message.requestId??newId()})).then(result=>{
           if(!result.ok)system(result.error,agent);
-          else if(result.taskId)floor.redirected(agent,taskId,result.taskId);
+          else {notchPulse("steer",true,cursorEmerged);if(result.taskId)floor.redirected(agent,taskId,result.taskId);}
         }).catch(()=>system("Failed to deliver the refinement.",agent));
       return;
     }
@@ -1363,10 +1366,7 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
       return () => stateSubscribers.delete(listener);
     },
     roles:workspace.roles, clearAnnotations:workspace.clear, measureAnnotation:workspace.measure, currentAnnotations: workspace.measured, spatial: workspace.spatial, spatialOwner: workspace.spatialOwner, annotate: workspace.annotate,
-    cursorEmerged({ agent, color, offset }: CursorEmergence) {
-      emergences = [...recentEmergences(), { id: `emerge-${randomUUID()}`, agent, color: `rgb(${color.join(", ")})`, offset, at: now() }].slice(-16);
-      changed();
-    },
+    cursorEmerged,
     /** The desktop pill started or stopped; subscribers get the new state at once, and only when it actually changed. */
     setDesktopPill(running: boolean) {
       if (desktopPill === running) return;

@@ -2,7 +2,7 @@ import { Foreground } from "./live-foreground";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
-import { LiveWorld, type Reflex } from "./eyes";
+import { LiveWorld,presentPoint,type PresentPoint, type Reflex } from "./eyes";
 import { isTaskLifecycleActive, type Task } from "./inbox-core";
 import type { LocalStore } from "./local-store";
 
@@ -14,7 +14,7 @@ export function createEyesHost(executable:string,store:LocalStore,
   let current:ReturnType<typeof connect>|undefined;
   const foreground=new Foreground();
   let monitor:ChildProcessWithoutNullStreams|undefined, retry:NodeJS.Timeout|undefined;
-  let closed=false, request:{id:string;finish:(ok?:boolean)=>void}|undefined;
+  let closed=false, request:{id:string;finish:(ok?:boolean,motion?:unknown)=>void}|undefined;
   const refreshed=new Set<()=>void>();
   function resolveControl(id:number,target:{pid:number;windowId:string},editor:boolean,budget:number){
     return foreground.resolve(id,target,editor,()=>new Promise<void>((resolve,reject)=>{
@@ -34,7 +34,7 @@ export function createEyesHost(executable:string,store:LocalStore,
       if(child!==monitor)return;
       try{
         const event=JSON.parse(line);
-        if(event?.id){if(request?.id===event.id)request?.finish(event.uncertain?undefined:event.ok===true);return;}
+        if(event?.id){if(request?.id===event.id)request?.finish(event.uncertain?undefined:event.ok===true,event.waypoint);return;}
         const delta=foreground.update(event);
       if(event?.refreshed)for(const notify of refreshed)notify();
         if(delta)current?.world.publish({foreground:foreground.snapshot()});
@@ -74,7 +74,7 @@ export function createEyesHost(executable:string,store:LocalStore,
     const child=launch(["--eyes",String(target.pid),target.windowId,...(once?["--plan"]:[])]);
     const lines=createInterface({input:child.stdout});
     const room=roomOf(task);
-    let pending:{id:string;task:string;point?:(x:number,y:number)=>void;finish:(reply:Reply)=>void}|undefined;
+    let pending:{id:string;task:string;point?:PresentPoint;finish:(reply:Reply)=>void}|undefined;
     let ended=false;
     let ready!:(result:Reply)=>void;
     const started=new Promise<Reply>(resolve=>{ready=resolve;});
@@ -95,13 +95,13 @@ export function createEyesHost(executable:string,store:LocalStore,
       if(ended)return;
       try{
         const event=JSON.parse(line);
-        if(event.point){pending?.point?.(event.point[0],event.point[1]);return;}
+        if(event.point){presentPoint(event,pending?.point);return;}
         if(event.id){if(event.id===pending?.id)pending?.finish(event);return;}
         if(event.window){clearTimeout(startup);ready({ok:true});}
         world.publish(event);
       }catch{stop();}
     });
-    function submit(v:Reflex,taskId:string,point?:(x:number,y:number)=>void){
+    function submit(v:Reflex,taskId:string,point?:PresentPoint){
       if(ended||pending)throw Error("Capture inactive or reflex already armed");
       const pixel=v.pixel && [...v.pixel.slice(0,4),parseInt(v.pixel[4].slice(1),16)];
       const id=randomUUID();
@@ -111,23 +111,24 @@ export function createEyesHost(executable:string,store:LocalStore,
         child.stdin.write(JSON.stringify({...v,id,pixel})+"\n");
       });
     }
-    return {world,owner:task.id,room,app,target,started,stop,submit,pendingTask:()=>pending?.task};
+    return {world,owner:task.id,room,app,target,started,stop,submit,present:()=>pending?.point,pendingTask:()=>pending?.task};
   }
   return {
     foreground,resolveControl,follow,root:store.root,pendingTask:()=>current?.pendingTask(),
-    async local(command:string,target?:{pid:number;windowId:string}){
+    async local(command:string,target?:{pid:number;windowId:string},present?:PresentPoint){
       const child=monitor;
       if(closed || !child || request || !child.stdin.writable)return false;
       if(command==="prep")return child.stdin.write('{"prep":true}\n');
       if(current?.pendingTask() && !target && !["mute","unmute","pause","play","skip ad","theater_mode","tab_refresh"].includes(command))return false;
       const id=randomUUID(),{window}=foreground.snapshot();
       if(target && (!window || window.pid!==target.pid || BigInt(window.windowId)!==BigInt(target.windowId)))return false;
+      const show=present??(current?.target.windowId===window?.windowId && current?.target.pid===window?.pid?current?.present():undefined);
       return new Promise<boolean>((resolve,reject)=>{
         const timer=setTimeout(()=>{child.kill();request?.finish();},target?500:1500);
-        request={id,finish(ok){
+        request={id,finish(ok,motion){
           clearTimeout(timer);request=undefined;
           if(ok===undefined && target)reject(Error("Local input outcome unknown"));
-          else resolve(!!ok);
+          else {resolve(!!ok);if(ok && motion)queueMicrotask(()=>presentPoint(motion,show));}
         }};
         child.stdin.write(JSON.stringify({command,id,windowId:window?.windowId,pid:window?.pid,until:Date.now()+(target?95:500)})+"\n");
       });

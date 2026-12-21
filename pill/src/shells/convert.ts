@@ -27,7 +27,7 @@ interface UiApproval { id: string; agent?: string; provider?: string; text: stri
 interface UiModelEffort { id?: unknown; label?: unknown }
 interface UiModelOption { id?: unknown; label?: unknown; efforts?: unknown; description?: unknown }
 interface UiModelAgent { handle?: unknown; provider?: unknown; availability?: unknown; models?: unknown; currentModel?: unknown; currentEffort?: unknown; selectedModel?: unknown; selectedEffort?: unknown; status?: unknown }
-export interface UiState { agents?: UiAgent[]; thread?: UiThread[]; approvals?: UiApproval[]; collaboration?: unknown; models?: unknown; desktopPill?: boolean; ownerWorkMode?: unknown; emergences?: Array<{ id: string; color: string; offset: number }> }
+export interface UiState { agents?: UiAgent[]; thread?: UiThread[]; approvals?: UiApproval[]; collaboration?: unknown; models?: unknown; desktopPill?: boolean; ownerWorkMode?: unknown; emergences?: Array<{ id: string; color: string; offset: number; tag?: string }> }
 
 const RUN_STATES = new Set<AgentRunState>(["idle", "starting", "working", "waiting", "blocked", "stopped", "failed", "seen", "unknown", "not_connected"]);
 
@@ -107,7 +107,7 @@ export function fromUiState(message: UiState): PillSnapshot {
   const models = modelState(message.models);
   const emergences = (Array.isArray(message.emergences) ? message.emergences : [])
     .filter((e) => typeof e?.id === "string" && /^rgb\(\d{1,3}, \d{1,3}, \d{1,3}\)$/.test(String(e.color)) && Number.isFinite(e.offset))
-    .map((e) => ({ id: e.id, color: e.color, offset: e.offset }));
+    .map((e) => ({ id: e.id, color: e.color, offset: e.offset, ...(typeof e.tag==='string' && /^[A-Z /]{1,14}$/.test(e.tag)?{tag:e.tag}:{}) }));
   return { agents, collaboration, approvals, thread: replies, ...(message.ownerWorkMode === "working" || message.ownerWorkMode === "agents-free" ? { ownerWorkMode: message.ownerWorkMode } : {}), ...(models ? { models } : {}), ...(message.desktopPill === true ? { desktopPill: true } : {}), ...(emergences.length ? { emergences } : {}) };
 }
 

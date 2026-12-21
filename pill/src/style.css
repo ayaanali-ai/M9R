@@ -161,6 +161,31 @@ body {
   height: 0;
   pointer-events: none;
 }
+#emergence-glow span {
+  position: absolute;
+  top: 4px;
+  left: 0;
+  white-space: nowrap;
+  padding: 3px 9px;
+  border: 1px solid color-mix(in srgb, var(--emerge) 35%, transparent);
+  border-radius: 12px;
+  background: #101314f5;
+  color: var(--emerge);
+  font: 650 10px/13px "Segoe UI", sans-serif;
+  letter-spacing: .12em;
+  opacity: 0;
+  transform: translateX(-50%);
+  animation: notch-response 920ms ease-out;
+}
+@keyframes notch-response {
+  0% { transform: translate(-50%, -4px) scale(.93); }
+  13%, 72% { opacity: 1; transform: translateX(-50%); }
+  100% { transform: translate(-50%, -2px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  #emergence-glow span { animation-name: notch-still; }
+  @keyframes notch-still { 5%, 72% { opacity: 1; } }
+}
 #emergence-glow i {
   position: absolute;
   width: 96px;

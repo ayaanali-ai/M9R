@@ -197,7 +197,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let (frame,player)=current.lock().unwrap().clone();
                 let mut attempted=false;
                 let ok=local(&req,&frame,player,&mut attempted).is_some();
-                println!("{}",json!({"id":req["id"],"ok":ok,"uncertain":!ok && attempted}));
+                println!("{}",json!({"id":req["id"],"ok":ok,"waypoint":super::waypoint::local(),"uncertain":!ok && attempted}));
             } else if req["prep"]!=true {continue;}
             if req["refresh"]==true {refresh.store(true,Ordering::Release);}
             RESCAN.store(true,Ordering::Release);

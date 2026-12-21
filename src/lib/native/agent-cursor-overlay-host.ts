@@ -5,12 +5,12 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { defaultStoreRoot } from "./local-store";
-import { appendCappedLog } from "./capped-log";
+import { appendCappedLog, createCappedLogStream } from "./capped-log";
 import { getRecentBrokerRuntimeHealth, healthAdjustedTimeoutMs, type BrokerRuntimeHealthSnapshot } from "./broker-runtime-health";
 
 type Rgb = readonly [number, number, number];
 
-export interface AgentCursorOverlayPoint {
+export interface AgentCursorOverlayPoint extends Partial<import('./eyes').Waypoint> {
   id: string;
   label: string;
   color: Rgb;
@@ -29,16 +29,12 @@ export interface AgentCursorOverlayHost {
   /** True once the marker is confirmed hidden (or was already not visible). False on a dropped/timed-out ack -- the caller must retry rather than forget the marker. */
   hide(id: string): Promise<boolean>;
   close(): Promise<void>;
-  /** Increments every time the underlying renderer process exits. Callers that cache
-   * "already shown" state per marker must compare this before trusting that cache --
-   * a restart (killed by the sweep, crashed, etc.) resets every marker to not-visible
-   * on the new process, even though nothing here told them so directly. Optional so
-   * test fixtures that never restart a process don't need to implement it. */
+  /** Invalidate marker visibility when the underlying process restarts. */
   generation?(): number;
 }
 
 type OverlayMessage = { event?: unknown; requestId?: unknown; ok?: unknown; markerId?: unknown; cmd?: unknown;
-  nativeApplyMs?: unknown; nativeFrameWaitMs?: unknown; nativePresentMs?: unknown; nativeTotalMs?: unknown };
+  frames?:number; spanMs?:number; nativeApplyMs?: unknown; nativeFrameWaitMs?: unknown; nativePresentMs?: unknown; nativeTotalMs?: unknown };
 type SpawnOverlay = typeof spawn;
 type OverlayChild = ChildProcessByStdio<Writable, Readable, Readable>;
 
@@ -223,6 +219,7 @@ export function createAgentCursorOverlayHost(input: {
   const pathExists = input.pathExists ?? existsSync;
   const recentBrokerHealth = input.recentBrokerHealth ?? getRecentBrokerRuntimeHealth;
   const logPath = debugLogPath(input.logRoot);
+  const frames=createCappedLogStream(logPath);
   function debugLog(event: string, detail: Record<string, unknown> = {}): void {
     appendCappedLog(logPath, `${new Date().toISOString()} ${event} ${JSON.stringify(detail)}`);
   }
@@ -231,10 +228,9 @@ export function createAgentCursorOverlayHost(input: {
   let nextRequestId = 1;
   let closing: Promise<void> | undefined;
   const pending = new Map<number, { resolve: (ok: boolean) => void; timer: NodeJS.Timeout; sentTick: number;
-    owner: OverlayChild; markerId?: string; command?: string }>();
-  const visible = new Set<string>();
+    owner: OverlayChild; markerId?: string; motion:boolean; command?: string }>();
+  const visible = new Set<string>(), possiblyVisible = new Set<string>();
   // A missing ACK leaves presentation uncertain; it does not prove absence.
-  const possiblyVisible = new Set<string>();
   // Bumped on every exit of the active child so callers caching "already shown"
   // state (task-desktop-stage's cursorPresentationTask) can tell a restarted,
   // blank renderer apart from the one they last successfully primed.
@@ -286,7 +282,7 @@ export function createAgentCursorOverlayHost(input: {
     const elapsedMs = performance.now() - request.sentTick;
     const nativeTotalMs = typeof message.nativeTotalMs === "number" && Number.isFinite(message.nativeTotalMs)
       ? message.nativeTotalMs : undefined;
-    if (elapsedMs >= 250 || message.ok !== true) {
+    if (elapsedMs >= (request.motion?600:250) || message.ok !== true) {
       debugLog("ack-slow-or-rejected", { pid: child?.pid, requestId: id, markerId: request.markerId,
         cmd: request.command, elapsedMs: Math.round(elapsedMs), ok: message.ok === true,
         ...(typeof message.nativeApplyMs === "number" ? { nativeApplyMs: message.nativeApplyMs } : {}),
@@ -296,6 +292,7 @@ export function createAgentCursorOverlayHost(input: {
           transportAndHostMs: Math.round(Math.max(0, elapsedMs - nativeTotalMs)) }),
         brokerHealth: recentBrokerHealth() });
     }
+    if(request.motion)frames.write(JSON.stringify({phase:"presentation",id,frames:message.frames,spanMs:message.spanMs})+"\n");
     request.resolve(message.ok === true);
   }
 
@@ -417,7 +414,7 @@ export function createAgentCursorOverlayHost(input: {
         resolve(false);
       }, ackTimeoutMs);
       pending.set(requestId, { resolve, timer, sentTick: deadlineTick - ackTimeoutMs, owner: process,
-        markerId: typeof command.id === "string" ? command.id.slice(0, 80) : undefined,
+        motion:!!command.action, markerId: typeof command.id === "string" ? command.id.slice(0, 80) : undefined,
         command: typeof command.cmd === "string" ? command.cmd.slice(0, 32) : undefined });
       process.stdin.write(line, (error) => {
         if (!error) return;
@@ -445,8 +442,11 @@ export function createAgentCursorOverlayHost(input: {
       // Register before startup awaits so a concurrent close cannot mistake
       // an in-flight initial marker for one that was never requested.
       possiblyVisible.add(point.id);
+      const event=point.action?{agentId:point.id,agentLabel:point.label,action:point.action,x:point.x,y:point.y,rect:point.rect}:undefined;
+      if(event)frames.write(JSON.stringify({phase:"waypoint",...event})+"\n");
       return forMarker(point.id, async () => {
-        const ok = await send({ cmd: "upsert", ...point });
+        const ok = await send({ cmd: "upsert", ...point,...event });
+        if(event)frames.write(JSON.stringify({phase:ok?"rendered":"dropped",...event})+"\n");
         if (ok) visible.add(point.id);
         return ok;
       });

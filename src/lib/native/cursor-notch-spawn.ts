@@ -10,7 +10,19 @@ const SLOT_SPACING = 100;
 const SLOT_ORDER = [0, 1, -1, 0.5, -0.5] as const;
 
 /** A cursor leaving the notch, for the pill's matching glow. `offset` is logical pixels right of the notch's centre. */
-export interface CursorEmergence { agent: string; color: readonly [number, number, number]; offset: number }
+export interface CursorEmergence { agent: string; color: readonly [number, number, number]; offset: number; tag?: string }
+
+export function notchPulse(command:string,ok:boolean,emit?:(e:CursorEmergence)=>void) {
+  const label:Record<string,string>={
+    "skip ad":"SKIP AD",skip_ad:"SKIP AD",theater_mode:"THEATER",play_pause:"PLAY / PAUSE",mute_toggle:"MUTE",
+    play:"PLAY",pause:"PAUSE",mute:"MUTED",unmute:"UNMUTED",nav_back:"BACK","go back":"BACK",nav_forward:"FORWARD",
+    tab_close:"TAB CLOSE","close tab":"TAB CLOSE",tab_refresh:"REFRESH",steer:"STEER",
+  };
+  const tag=label[command];
+  if(!tag || !emit)return;
+  try{emit({agent:"you",offset:0,color:ok?[121,234,199]:[255,186,112],
+    tag:ok?tag:tag==="SKIP AD"?"NO SKIP":"UNAVAILABLE"});}catch{/* Feedback cannot change delivery. */}
+}
 
 /** The bottom edge of a visible, recently reporting pill; undefined means the first real action places the cursor instead. */
 export function readNotchEdge(root: string, now = Date.now()): NotchEdge | undefined {

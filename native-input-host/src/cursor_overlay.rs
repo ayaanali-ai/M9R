@@ -43,7 +43,7 @@ static PRESENTATION_DIRTY: AtomicBool = AtomicBool::new(true);
 pub const MARKER_SIZE: f32 = 30.0;
 const CHIP_OFFSET_SCALE: f32 = MARKER_SIZE / 46.0;
 const MOVE_MIN_MS: f32 = 140.0;
-const MOVE_MAX_MS: f32 = 420.0;
+const MOVE_MAX_MS: f32 = 280.0;
 const MOVE_MS_PER_PIXEL: f32 = 0.20;
 const MOVE_CURVE_MAX_PX: f32 = 32.0;
 const EYE_BLINK_MIN_MS: u64 = 2000;
@@ -58,6 +58,7 @@ const IDLE_FLOAT_PX: f32 = 2.6;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rgb(pub u8, pub u8, pub u8);
+#[path="cursor_motion.rs"] mod motion;
 
 #[derive(Clone, Debug)]
 pub struct AgentState {
@@ -77,6 +78,7 @@ pub struct AgentState {
     pub next_blink_at: Instant,
     pub blink_until: Option<Instant>,
     pub action_cue_at: Option<Instant>,
+    motion: motion::Motion,
     pub last_action_at: Instant,
     /// Windows animation effects are off: the cursor rests exactly on its point.
     pub still: bool,
@@ -244,7 +246,8 @@ pub fn apply_command_at(state: &SharedState, line: &str, now: Instant) -> bool {
                 .unwrap_or(&id)
                 .to_string();
             let dark = darken(color, 0.62);
-            let has_action_cue = matches!(value.get("cue").and_then(Value::as_str), Some("edit" | "click"));
+            let motion=motion::Motion::parse(&value);
+            let has_action_cue = matches!(value.get("cue").and_then(Value::as_str), Some("edit" | "click")) || matches!(motion.action.as_str(),"click"|"type"|"scroll"|"reflex");
             if value.get("prime").and_then(Value::as_bool) == Some(true) && guard.contains_key(&id) {
                 return true;
             }
@@ -274,7 +277,7 @@ pub fn apply_command_at(state: &SharedState, line: &str, now: Instant) -> bool {
                         // The action already happened. Finish the visual approach quickly
                         // without jumping from the position shown on the preceding frame.
                         let settle = Duration::from_millis(85);
-                        if arrival.saturating_duration_since(now) > settle {
+                        if motion.action.is_empty() && arrival.saturating_duration_since(now) > settle {
                             let (x, y) = animated_position(a, now);
                             a.anim_from_x = x;
                             a.anim_from_y = y;
@@ -286,6 +289,7 @@ pub fn apply_command_at(state: &SharedState, line: &str, now: Instant) -> bool {
                         }
                         a.action_cue_at = Some(now.max(arrival));
                     }
+                    a.motion=motion.clone();
                     a.color = color;
                     a.dark = dark;
                     a.label = label.clone();
@@ -309,6 +313,7 @@ pub fn apply_command_at(state: &SharedState, line: &str, now: Instant) -> bool {
                     next_blink_at: now + Duration::from_millis(EYE_BLINK_MIN_MS),
                     blink_until: None,
                     action_cue_at: has_action_cue.then_some(now),
+                    motion,
                     last_action_at: now,
                     still: system_reduces_motion(),
                 });
@@ -341,7 +346,9 @@ pub fn apply_command_at(state: &SharedState, line: &str, now: Instant) -> bool {
             agent.last_action_at = now;
         }
         "hide" => {
-            guard.remove(&id);
+            if let Some(a)=guard.get_mut(&id).filter(|a|!a.motion.action.is_empty()){
+                a.motion.fading.get_or_insert(now);
+            }else{guard.remove(&id);}
         }
         _ => return false,
     }
@@ -497,6 +504,7 @@ pub mod win {
         mouth: ID2D1PathGeometry,
         round: ID2D1StrokeStyle,
         fmt_chip: IDWriteTextFormat,
+        badges: std::cell::OnceCell<ID2D1Bitmap>,
     }
 
     impl Renderer {
@@ -575,7 +583,7 @@ pub mod win {
                 let fmt_chip = fmt(DWRITE_FONT_WEIGHT_SEMI_BOLD, 12.0)?;
                 fmt_chip.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
 
-                Ok(Self { dwrite, rt, dc, flag, highlight, mouth, round, fmt_chip })
+                Ok(Self { badges: Default::default(), dwrite, rt, dc, flag, highlight, mouth, round, fmt_chip })
             }
         }
 
@@ -607,7 +615,10 @@ pub mod win {
             let chip_y = y + CHIP_OFFSET_Y;
             // The 7px Gaussian shadow and its offscreen target are larger than
             // the painted chip. Include their padding and drop offset.
-            bounds = union(bounds, padded(rect(chip_x, chip_y, chip_w, chip_h), 50.0));
+            bounds = union(bounds, padded(rect(chip_x, chip_y, chip_w + 43.0, chip_h), 50.0));
+            if let Some([x,y,w,h])=agent.motion.bounds.filter(|_|matches!(agent.motion.action.as_str(),"click"|"reflex")) {
+                bounds=union(bounds,padded(rect(x,y,w,h),3.0));
+            }
             bounds = union(bounds, padded(label.ink_bounds(chip_x + 10.0, chip_y + (chip_h - label.h) / 2.0)?, 2.0));
             Ok(FrameAgent { agent, label, chip_w, chip_h, bounds })
         }
@@ -678,98 +689,9 @@ pub mod win {
             }
         }
 
-        fn draw_agent(&self, frame: &FrameAgent<'_>, origin: (i32, i32), now: Instant) -> R<()> {
-            unsafe {
-                let rt: &ID2D1RenderTarget = &self.rt;
-                let agent = frame.agent;
-                let (ox, oy) = (agent.x - origin.0 as f32, agent.y - origin.1 as f32);
-                if let Some(start) = agent.action_cue_at.filter(|start| *start <= now) {
-                    let t = (now.saturating_duration_since(start).as_secs_f32() * 1000.0 / ACTION_CUE_MS as f32).min(1.0);
-                    if t < 1.0 {
-                        rt.SetTransform(&Matrix3x2::identity());
-                        let ink = rt.CreateSolidColorBrush(&col(agent.color, 0.65 * (1.0 - t)), None)?;
-                        let radius = 5.0 + 13.0 * t;
-                        rt.DrawEllipse(&D2D1_ELLIPSE { point: v2(ox, oy), radiusX: radius, radiusY: radius },
-                            &ink, 2.0, None::<&ID2D1StrokeStyle>);
-                    }
-                }
-                let s = MARKER_SIZE / 100.0;
-                let base = Matrix3x2::scale(s, s) * Matrix3x2::translation(ox, oy);
-                let under = Matrix3x2::translation(3.0, 6.0) * base;
-
-                // --- marker -------------------------------------------------
-                // drop-shadow(0 6px 10px rgba(0,0,0,.35)) of body + underside.
-                self.shadow((ox, oy, MARKER_SIZE + 4.0, MARKER_SIZE + 6.0), 5.0, (0.0, 6.0), 0.35, |t, shift, b| {
-                    self.fill_flag(t, under * shift, b);
-                    self.fill_flag(t, base * shift, b);
-                    Ok(())
-                })?;
-                let dark = rt.CreateSolidColorBrush(&col(agent.dark, 1.0), None)?;
-                let body = rt.CreateSolidColorBrush(&col(agent.color, 1.0), None)?;
-                self.fill_flag(rt, under, &dark.cast()?);
-                self.fill_flag(rt, base, &body.cast()?);
-                let hl = rt.CreateSolidColorBrush(&col(WHITE, 0.22), None)?;
-                rt.SetTransform(&base);
-                rt.DrawGeometry(&self.highlight, &hl, 5.0, &self.round);
-
-                // --- face, tilted along the marker's diagonal ---------------
-                let white = rt.CreateSolidColorBrush(&col(WHITE, 1.0), None)?;
-                let tilt = Matrix3x2::rotation_around(FACE_TILT_DEG, v2(FACE_PIVOT.0, FACE_PIVOT.1)) * base;
-                let blinking = agent.blink_until.map(|u| now < u).unwrap_or(false);
-                let squash = if blinking { 0.1 } else { 1.0 };
-                rt.SetTransform(&(Matrix3x2::scale_around(1.0, squash, v2(48.0, 45.0)) * tilt));
-                for cx in [39.0, 57.0] {
-                    rt.FillEllipse(&D2D1_ELLIPSE { point: v2(cx, 45.0), radiusX: 3.6, radiusY: 4.8 }, &white);
-                }
-                rt.SetTransform(&tilt);
-                rt.DrawGeometry(&self.mouth, &white, 4.0, &self.round);
-                rt.SetTransform(&Matrix3x2::identity());
-
-                // --- label chip ---------------------------------------------
-                let chip_x = ox + CHIP_OFFSET_X;
-                let chip_y = oy + CHIP_OFFSET_Y;
-                let label = &frame.label;
-                let (chip_w, chip_h) = (frame.chip_w, frame.chip_h);
-                let chip = rrect(chip_x, chip_y, chip_w, chip_h, chip_h / 2.0);
-                self.shadow((chip_x, chip_y, chip_w, chip_h), 7.0, (0.0, 6.0), 0.25, |t, shift, b| {
-                    t.SetTransform(&shift);
-                    t.FillRoundedRectangle(&chip, b);
-                    Ok(())
-                })?;
-                rt.SetTransform(&Matrix3x2::identity());
-                // No backdrop blur is possible on a layered window (we never
-                // see the desktop pixels), so a darker panel base under the
-                // 30% agent tint stands in for the frosted look and keeps
-                // white text legible on any background.
-                let chip_base = rt.CreateSolidColorBrush(&col(PANEL, 0.55), None)?;
-                let chip_tint = rt.CreateSolidColorBrush(&col(agent.color, 0.34), None)?;
-                let chip_edge = rt.CreateSolidColorBrush(&col(agent.color, 0.75), None)?;
-                rt.FillRoundedRectangle(&chip, &chip_base);
-                rt.FillRoundedRectangle(&chip, &chip_tint);
-                let edge = rrect(chip_x + 0.5, chip_y + 0.5, chip_w - 1.0, chip_h - 1.0, (chip_h - 1.0) / 2.0);
-                rt.DrawRoundedRectangle(&edge, &chip_edge, 1.0, None::<&ID2D1StrokeStyle>);
-                rt.DrawTextLayout(v2(chip_x + 10.0, chip_y + (chip_h - label.h) / 2.0), &label.layout, &white, D2D1_DRAW_TEXT_OPTIONS_NONE);
-
-                // --- working dots -------------------------------------------
-                if let Some(elapsed) = now.checked_duration_since(thinking_start(agent)) {
-                    let start_x = chip_x + chip_w + 10.0;
-                    let y = chip_y + chip_h / 2.0;
-                    for index in 0..3 {
-                        let phase = elapsed.as_secs_f32() * 5.0 - index as f32 * 0.9;
-                        let opacity = 0.52 + phase.cos() * 0.26;
-                        let dot = D2D1_ELLIPSE {
-                            point: v2(start_x + index as f32 * 7.0, y), radiusX: 2.5, radiusY: 2.5,
-                        };
-                        rt.FillEllipse(&dot, &rt.CreateSolidColorBrush(&col(agent.color, opacity), None)?);
-                        rt.DrawEllipse(&dot, &rt.CreateSolidColorBrush(&col(PANEL, opacity), None)?, 0.7, None::<&ID2D1StrokeStyle>);
-                    }
-                }
-                Ok(())
-            }
-        }
 
     }
-
+    include!("cursor_paint.rs");
     pub(crate) struct DibBuffer {
         hbitmap: HBITMAP,
         hdc: HDC,
@@ -935,6 +857,7 @@ pub mod win {
         command: String,
         queued_at: Instant,
         applied_at: Instant,
+        frames:u32, first:Option<Instant>,
     }
 
     #[derive(Default)]
@@ -953,7 +876,9 @@ pub mod win {
     }
 
     fn advance_animations(agents: &mut HashMap<String, AgentState>, now: Instant) -> bool {
-        let mut changed = false;
+        let count=agents.len();
+        agents.retain(|_,agent|agent.motion.alpha(now)>0.0);
+        let mut changed=count!=agents.len();
         for agent in agents.values_mut() {
             if let Some(until) = agent.blink_until {
                 if now >= until {
@@ -976,7 +901,7 @@ pub mod win {
                 && last_presented < agent.anim_start + Duration::from_secs_f32(agent.anim_duration_ms / 1000.0);
             let cue = agent.action_cue_at.is_some_and(|start|
                 now >= start && last_presented < start + Duration::from_millis(ACTION_CUE_MS));
-            moving || cue
+            moving || cue || agent.awaiting_frame(now)
                 || now >= thinking_frame_at(agent, last_presented)
         })
     }
@@ -1077,7 +1002,7 @@ pub mod win {
                         let ok = requests.outstanding < 256 && apply_command(&reader_state, line.trim());
                         if let Some(request_id) = request_id.filter(|_| ok) {
                             requests.queued.push(PendingAck { request_id, marker_id: marker_id.clone(), command: command.clone(),
-                                queued_at, applied_at: Instant::now() });
+                                frames:0,first:None,queued_at, applied_at: Instant::now() });
                             requests.outstanding += 1;
                         }
                         ok
@@ -1147,8 +1072,8 @@ pub mod win {
                     position_frame(&mut snapshot, now);
                     if !snapshot.is_empty() { refresh_z_order(hwnd, &mut last_foreground); }
                     let presented = compose_live_frame(&mut renderer, &mut dib, screen, &snapshot, now)
-                        .and_then(|bounds| present(hwnd, dib.as_ref().unwrap(), bounds));
-                    if let Err(error) = presented {
+                        .and_then(|bounds| present(hwnd, dib.as_ref().unwrap(), bounds).map(|_|bounds));
+                    if let Err(error) = &presented {
                         eprintln!("[cursor_overlay] frame not presented: {error}");
                         // Keep this snapshot's ACKs pending across render or
                         // compositor failure, and let the reader keep queuing.
@@ -1156,18 +1081,26 @@ pub mod win {
                         continue;
                     }
 
+                    let frame_bounds=presented.unwrap();
                     last_presented = now;
                     let frame_presented_at = Instant::now();
                     markers_presented = !snapshot.is_empty();
                     pending_frame.presented();
+                    for r in &mut frame_requests {r.frames+=1;r.first.get_or_insert(frame_presented_at);}
+                    let (waiting,ready):(Vec<_>,Vec<_>)=frame_requests.drain(..).partition(|r|
+                        snapshot.get(&r.marker_id).is_some_and(|a|a.awaiting_frame(now)));
+                    frame_requests=waiting;
                     {
                         let mut requests = pending_acks.lock().unwrap_or_else(|p| p.into_inner());
-                        requests.outstanding -= frame_requests.len();
+                        requests.outstanding -= ready.len();
                     }
-                    for request in frame_requests.drain(..) {
+                    for request in ready {
                         let elapsed_ms = |from: Instant, to: Instant| to.saturating_duration_since(from).as_secs_f64() * 1000.0;
-                        protocol_line(&output, serde_json::json!({ "event": "ack", "requestId": request.request_id, "ok": true,
+                        let painted=snapshot.get(&request.marker_id).is_none_or(|agent|
+                            waypoint_ink(dib.as_ref().unwrap(),frame_bounds,agent));
+                        protocol_line(&output, serde_json::json!({ "event": "ack", "requestId": request.request_id, "ok": painted,
                             "markerId": request.marker_id, "cmd": request.command,
+                            "frames":request.frames,"spanMs":elapsed_ms(request.first.unwrap(),frame_presented_at),
                             "nativeApplyMs": elapsed_ms(request.queued_at, request.applied_at),
                             "nativeFrameWaitMs": elapsed_ms(request.applied_at, frame_started_at),
                             "nativePresentMs": elapsed_ms(frame_started_at, frame_presented_at),
@@ -1320,7 +1253,7 @@ pub mod win {
                 color: claude, dark: darken(claude, 0.62),
                 label: "Claude Code".to_string(),
                 next_blink_at: now + Duration::from_secs(5), blink_until: None,
-                action_cue_at: None,
+                action_cue_at: None, motion:Default::default(),
                 last_action_at: now,
                 still: true,
             },
@@ -1335,7 +1268,7 @@ pub mod win {
                 color: codex, dark: darken(codex, 0.62),
                 label: "Codex".to_string(),
                 next_blink_at: now + Duration::from_secs(5), blink_until: None,
-                action_cue_at: None,
+                action_cue_at: None, motion:Default::default(),
                 last_action_at: now,
                 still: true,
             },
@@ -1350,7 +1283,7 @@ pub mod win {
                 color: open, dark: darken(open, 0.62),
                 label: "OpenCode".to_string(),
                 next_blink_at: now + Duration::from_secs(5), blink_until: Some(now + Duration::from_secs(5)),
-                action_cue_at: None,
+                action_cue_at: None, motion:Default::default(),
                 last_action_at: now,
                 still: true,
             },
@@ -1512,7 +1445,7 @@ mod movement_tests {
 
         let guard = state.lock().unwrap();
         let agent = &guard["a"];
-        assert_eq!(agent.anim_duration_ms, 340.0);
+        assert_eq!(agent.anim_duration_ms, 280.0);
         assert!(
             agent.anim_control_y.abs() > 1.0,
             "long movement should use a shallow arc"
@@ -1523,7 +1456,7 @@ mod movement_tests {
             middle.1.abs() > 0.0,
             "movement should follow an eased arc instead of teleporting"
         );
-        assert_eq!(animated_position(agent, t1 + Duration::from_millis(341)), (1000.0, 0.0));
+        assert_eq!(animated_position(agent, t1 + Duration::from_millis(281)), (1000.0, 0.0));
     }
 
     #[test]
@@ -1608,7 +1541,25 @@ mod movement_tests {
             assert!(frame.needed(false));
         }
     }
-
+    #[test]
+    fn cut5_independent_waypoints_clamp_arrive_then_fade(){
+        let state: SharedState=Arc::new(Mutex::new(HashMap::new()));
+        let now=Instant::now();
+        upsert(&state,"codex",10.0,60.0,now);
+        upsert(&state,"claude",90.0,90.0,now);
+        assert!(apply_command_at(&state,r#"{"cmd":"upsert","id":"codex","agentId":"codex","action":"type","x":1410,"y":60,"rect":{"x":1360,"y":40,"width":100,"height":40}}"#,now));
+        let a=state.lock().unwrap()["codex"].clone();
+        assert!((140.0..=280.0).contains(&a.anim_duration_ms));
+        let half=animated_position(&a,now+Duration::from_millis(140));
+        assert!(half.0>710.0 && half.0<1410.0 && half.1!=60.0);
+        assert_eq!(animated_position(&a,now+Duration::from_millis(281)),(1410.0,60.0));
+        assert!(a.action_cue_at.is_some());
+        let done=now+Duration::from_millis(500);
+        assert!(apply_command_at(&state,r#"{"cmd":"hide","id":"codex"}"#,done));
+        let g=state.lock().unwrap();
+        assert!(g.contains_key("codex"));
+        assert_eq!(g["claude"].target_x,90.0);
+    }
     #[test]
     fn failed_animation_frame_remains_pending_after_animation_ends() {
         let mut frame = PendingFrame(false);

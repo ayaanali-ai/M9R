@@ -75,10 +75,9 @@ pub(super) fn resolve(
             return Err("control disabled or protected".into());
         }
         if s.get("verify").is_some() || s.get("waitFor").is_some() {
+            if s.get("verify").is_some(){super::waypoint::verified(&e["rect"]);}
             return Ok(None);
         }
-        // A partial scan can still identify a unique visible match. Dispatch
-        // rechecks its runtime ID at the hit point before issuing input.
         if !matches!(tree["status"].as_str(), Some("complete" | "partial")) && nav.is_none() {
             return Err("control scope unavailable".into());
         }

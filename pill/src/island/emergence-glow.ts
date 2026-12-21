@@ -31,6 +31,14 @@ export class EmergenceGlow {
       spot.style.setProperty("--emerge", event.color);
       this.el.append(spot);
       setTimeout(() => spot.remove(), EMERGE_MS + 50);
+      if (event.tag) {
+        this.el.querySelector("span")?.remove();
+        const tag = document.createElement("span");
+        tag.textContent = event.tag;
+        tag.style.setProperty("--emerge", event.color);
+        this.el.append(tag);
+        tag.addEventListener("animationend", () => tag.remove(), { once: true });
+      }
     }
     this.seen = new Set(current.map((event) => event.id));
   }

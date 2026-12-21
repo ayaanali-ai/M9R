@@ -21,9 +21,12 @@ fn age(text:&str)->Option<&str>{
     number.parse::<u32>().ok()?;
     matches!(unit,"s"|"m"|"h"|"d"|"w"|"y"|"second"|"seconds"|"minute"|"minutes"|"hour"|"hours"|"day"|"days"|"week"|"weeks"|"month"|"months"|"year"|"years").then_some(text.trim())
 }
+fn document_text(doc:&IUIAutomationElement)->Option<String>{
+    unsafe{Some(doc.GetCurrentPattern(UIA_TextPatternId).ok()?.cast::<IUIAutomationTextPattern>().ok()?
+        .DocumentRange().ok()?.GetText(4096).ok()?.to_string())}
+}
 fn watch_age(doc:&IUIAutomationElement,title:&str)->Option<String>{
-    let text=unsafe{doc.GetCurrentPattern(UIA_TextPatternId).ok()?.cast::<IUIAutomationTextPattern>().ok()?
-        .DocumentRange().ok()?.GetText(4096).ok()?.to_string()};
+    let text=document_text(doc)?;
     let after=text.split_once(title)?.1;
     let mut lines=after.lines().map(str::trim).take(50);
     let views=lines.find(|s|s.ends_with(" views") || s.ends_with(" view"))?;
@@ -68,7 +71,73 @@ fn matches_title(label:&str,title:&str)->bool{
             matches!(s.trim_end_matches(','),"second"|"seconds"|"minute"|"minutes"|"hour"|"hours")
         }))
 }
+fn latest_name(label:&str)->bool{
+    matches!(label.trim().to_ascii_lowercase().as_str(),"latest"|"latest, selected"|"latest selected"|"latest videos"|"newest"|"newest uploads"|"most recent")
+}
+fn selected(chip:&IUIAutomationElement)->Option<bool>{
+    unsafe{
+        if let Some(active)=selection(chip).and_then(|p|p.CurrentIsSelected().ok()){
+            return Some(active.as_bool());
+        }
+        if let Ok(state)=chip.GetCurrentPattern(UIA_TogglePatternId).and_then(|p|p.cast::<IUIAutomationTogglePattern>()).and_then(|p|p.CurrentToggleState()){
+            return Some(state==ToggleState_On);
+        }
+        let aria=chip.CurrentAriaProperties().ok()?.to_string();
+        aria.split(';').find_map(|field|match field.trim(){
+            "pressed=true"|"selected=true"=>Some(true),
+            "pressed=false"|"selected=false"=>Some(false),
+            _=>None
+        })
+    }
+}
+fn age_seconds(text:&str)->Option<u64>{
+    let input=age(text)?.strip_suffix(" ago")?;
+    let (n,unit)=input.split_at(input.find(|c:char| !c.is_ascii_digit())?);
+    let factor=match unit.trim(){
+        "s"|"second"|"seconds"=>1,"m"|"minute"|"minutes"=>60,
+        "h"|"hour"|"hours"=>3600,"d"|"day"|"days"=>86400,"w"|"week"|"weeks"=>604800,
+        "month"|"months"=>2592000,_=>31536000
+    };
+    Some(n.parse::<u64>().ok()?*factor)
+}
+// The UIA text provider groups title, views, age and More actions in grid order.
+// Never skip a regular card whose age is missing or stale.
+fn first_upload(grid:&str,selected:Option<bool>)->Option<(&str,&str)>{
+    if selected==Some(false){return None;}
+    let mut first=None;
+    let mut ages=Vec::new();
+    for block in grid.split("More actions").take(8){
+        let lines:Vec<_>=block.lines().map(str::trim).filter(|s|!s.is_empty() && *s!="\u{fffc}").collect();
+        if lines.iter().any(|l|matches!(*l,"Pinned"|"Pinned by creator"|"LIVE"|"Upcoming"|"Premiere"|"Shorts remix")){continue;}
+        let Some(index)=lines.iter().position(|l|age(l).is_some()) else{
+            if first.is_some(){break;}
+            return None
+        };
+        let title=*lines.get(index.checked_sub(2)?)?;
+        let published=lines[index];
+        if !lines[index-1].starts_with(|c:char|c.is_ascii_digit()) && lines[index-1]!="No views"{return None;}
+        let seconds=age_seconds(published)?;
+        if ages.last().is_some_and(|a|*a>seconds){return None;}
+        first.get_or_insert((title,published));
+        ages.push(seconds);
+        if ages.len()==3 {break;}
+    }
+    let (_,published)=first?;
+    if stale(published) || (selected.is_none() && (ages.len()<3 || ages[0]>=ages[1])) {return None;}
+    first
+}
 
+fn upload_link(client:&IUIAutomation,doc:&IUIAutomationElement,title:&str)->Option<IUIAutomationElement>{
+    let matching=|e:&IUIAutomationElement|name(e).is_some_and(|s|matches_title(&s,title)) && value(e).is_some_and(|v|video_id(&v).is_some());
+    let first=find(client,doc,UIA_HyperlinkControlTypeId,UIA_ClassNamePropertyId,UPLOAD)?;
+    if matching(&first){return Some(first);}
+    // A pinned card or live stream can precede the first regular upload.
+    unsafe{
+        let cond=client.CreatePropertyCondition(UIA_ClassNamePropertyId,&VARIANT::from(UPLOAD)).ok()?;
+        let links=doc.FindAll(TreeScope_Descendants,&cond).ok()?;
+        (1..links.Length().ok()?.min(8)).filter_map(|i|links.GetElement(i).ok()).find(matching)
+    }
+}
 impl Program {
     pub(super) fn watch(&self,expected:&str,step:&Value,details:&mut Value)->Result<(),String>{
         let client=crate::shell_accessibility::create_non_focusing_automation().map_err(|e|plan_error("YouTube UIA",e))?;
@@ -113,12 +182,14 @@ impl Program {
                                 if theater && !wide && !changed_mode {
                                     if let Some(control)=button("Theater mode (t)") {
                                         self.ready()?;
+                                        waypoint::element(&control,"click",0);
                                         invoke(&control)?;
                                         changed_mode=true;
                                     }
                                 }
-                                if (!theater || wide) && button("Pause (k)").is_some() && value(&doc).as_deref()==Some(&url){
+                                if let Some(player)=button("Pause (k)").filter(|_|(!theater || wide) && value(&doc).as_deref()==Some(&url)){
                                     self.ready()?;
+                                    waypoint::element(&player,"hover",0);
                                     details["watchUrl"]=json!(url);
                                     details["title"]=json!(title);
                                     details["expectedTitle"]=json!(title);
@@ -136,7 +207,11 @@ impl Program {
                     }
                 }else if latest && videos.is_none() && url==expected {
                     stage="creator channel";
-                    if let Some(creator)=link(CHANNEL).and_then(|e|channel(&e)){
+                    if let Some((el,creator))=link(CHANNEL).and_then(|e|Some((e.clone(),channel(&e)?))){
+                        if let Some(search)=find(&client,&doc,UIA_ComboBoxControlTypeId,UIA_NamePropertyId,"Search or ask a question"){
+                            waypoint::element(&search,"move",0);
+                        }
+                        waypoint::element(&el,"hover",0);
                         let page=format!("{creator}/videos");
                         self.ready()?;
                         navigate_omnibox(self.hwnd,self.pid,&page,self.epoch)?;
@@ -146,24 +221,40 @@ impl Program {
                     }
                 }else if !step.is_null() && (if latest {videos.as_deref()==Some(url.as_str())}else{url==expected}) {
                     let candidate=if latest {
-                        let chip=find(&client,&doc,UIA_TabItemControlTypeId,UIA_NamePropertyId,"Latest");
-                        let choice=chip.as_ref().and_then(selection);
-                        let active=choice.as_ref().and_then(|p|unsafe{p.CurrentIsSelected().ok()}).map(|b|b.as_bool());
-                        if let (Some(false),Some(item))=(active,choice) {
-                            if !selected_latest {
-                                self.ready()?;
-                                unsafe{item.Select()}.map_err(|e|plan_error("select Latest",e))?;
-                                selected_latest=true;
-                            }
+                        let chip=find(&client,&doc,UIA_TabItemControlTypeId,UIA_NamePropertyId,"Latest")
+                            .or_else(||find(&client,&doc,UIA_ButtonControlTypeId,UIA_NamePropertyId,"Latest"))
+                            .or_else(||[UIA_ButtonControlTypeId,UIA_RadioButtonControlTypeId,UIA_TabItemControlTypeId].into_iter()
+                                .find_map(|ty|find(&client,&doc,ty,UIA_ClassNamePropertyId,"ytChipShapeButtonReset")
+                                    .filter(|el|name(el).is_some_and(|s|latest_name(&s)))));
+                        let active=chip.as_ref().and_then(selected);
+                        if active==Some(false) && !selected_latest {
+                            self.ready()?;
+                            let item=chip.as_ref().unwrap();
+                            waypoint::element(item,"click",0);
+                            if let Some(choice)=selection(item){
+                                unsafe{choice.Select()}.map_err(|e|plan_error("select Latest",e))?;
+                            }else{invoke(item)?;}
+                            selected_latest=true;
                         }
-                        if active==Some(true) {
-                            let query=step["creator"].as_str().unwrap_or_default();
-                            let handle=url.trim_end_matches("/videos").trim_start_matches(HOME);
-                            if creator_matches(query,&name(&doc).unwrap_or_default()) || creator_matches(query,handle){
-                                stage="latest upload";
-                                link(UPLOAD).map(|el|(el,url.trim_end_matches("/videos").to_string()))
-                            }else{stage="matching channel name";None}
-                        }else{None}
+                        let query=step["creator"].as_str().unwrap_or_default();
+                        let channel_url=url.trim_end_matches("/videos");
+                        let handle=channel_url.trim_start_matches(HOME);
+                        if !creator_matches(query,&name(&doc).unwrap_or_default()) && !creator_matches(query,handle){
+                            stage="matching channel name";None
+                        }else{
+                            stage="ordered uploads";
+                            document_text(&doc).and_then(|grid|{
+                                let (title,age)=first_upload(&grid,active)?;
+                                let el=upload_link(&client,&doc,title)?;
+                                if let Some(tab)=find(&client,&doc,UIA_TabItemControlTypeId,UIA_NamePropertyId,"Videos"){
+                                    waypoint::element(&tab,"move",0);
+                                }
+                                if let Some(chip)=&chip {waypoint::element(chip,"hover",0);}
+                                details["listingAge"]=json!(age);
+                                details["latestSource"]=json!(if active==Some(true){"selected"}else{"ordered-grid"});
+                                Some((el,channel_url.to_string()))
+                            })
+                        }
                     }else{
                         link(RESULT).and_then(|el|Some((el.clone(),result_channel(&client,&el)?)))
                     };
@@ -173,6 +264,7 @@ impl Program {
                         let label=name(&el).filter(|v|!v.is_empty()).ok_or("missing video title")?;
                         if value(&doc).as_deref()!=Some(&url) || value(&el).as_deref()!=Some(&href){return Err("listing changed".into());}
                         self.ready()?;
+                        waypoint::video(self.hwnd,&client,&el);
                         invoke(&el)?;
                         details["resultsMs"]=json!(start.elapsed().as_millis());
                         picked=Some((id.to_string(),label,creator));
@@ -193,4 +285,20 @@ fn upload_evidence_is_strict(){
     assert!(stale(age("1 year ago").unwrap()));
     assert!(stale(age("2 months ago").unwrap()));
     assert!(!stale(age("20h ago").unwrap()));
+}
+
+#[test]
+fn cut5_latest_grid_and_variants(){
+    let grid="Latest\nPopular\nOldest\n\u{fffc}\nPinned\nArchive\n85K\n2y ago\nMore actions\nMuscle Larping…LMAO\n46K\n22h ago\nMore actions\nSecond\n14K\n3d ago\nMore actions\nThird\n75K\n5d ago\nMore actions";
+    assert!(latest_name("Latest, selected"));
+    assert!(latest_name("Newest uploads"));
+    assert!(!latest_name("Latest news"));
+    for state in [Some(true),None] {
+        assert_eq!(first_upload(grid,state),Some(("Muscle Larping…LMAO","22h ago")));
+    }
+    assert!(first_upload(grid,Some(false)).is_none());
+    assert!(first_upload(&grid.replace("22h ago","2 months ago"),Some(true)).is_none());
+    assert!(first_upload(&grid.replace("22h ago","6d ago"),None).is_none());
+    assert!(first_upload(&grid.replace("22h ago",""),Some(true)).is_none());
+    assert!(first_upload(&grid.replace("22h ago","6d ago"),Some(true)).is_none());
 }

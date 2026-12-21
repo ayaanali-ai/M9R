@@ -48,7 +48,7 @@ export interface PillSnapshot {
   ownerWorkMode?: "working" | "agents-free";
   agents: Array<{ handle: string; provider: Provider; state: AgentRunState; activity: string[]; task?: string; activeTaskId?: string; problem?: string }>;
   /** Agent cursors that just left the notch; offset is logical pixels from its centre. */
-  emergences?: Array<{ id: string; color: string; offset: number }>;
+  emergences?: Array<{ id: string; color: string; offset: number; tag?: string }>;
   /** Optional structured collaboration layer; older hosts may omit it. */
   collaboration?: PillCollaboration;
   /** Live provider-reported model choices; omitted when the host has no model surface. */

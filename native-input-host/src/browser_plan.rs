@@ -71,6 +71,7 @@ impl Player {
     let action=unsafe{button.GetCurrentPattern(UIA_InvokePatternId).ok()?.cast::<IUIAutomationInvokePattern>().ok()?};
     focus(hwnd,pid)?;
     if !fresh(){return None;}
+    waypoint::element(&button,"reflex",0);
     *attempted=true;
     unsafe{action.Invoke()}.ok()
  }
@@ -115,8 +116,8 @@ impl Program {
         self.ready()?;
         if let Some(action)=action {
             match &action {
-                Step::Target(x,y,..)|Step::Navigate(x,y,..)|Step::Type(x,y,..)|Step::Click(x,y)|Step::Move(x,y)
-                    =>println!("{}",json!({"point":[x,y]})),
+                Step::Click(x,y)=>waypoint::direct(*x,*y,"click"),
+                Step::Move(x,y)=>waypoint::direct(*x,*y,"move"),
                 Step::BrowserAddress(_) =>return Err("not a browser window".into()),
                 _=>()
             }

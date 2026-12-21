@@ -320,6 +320,7 @@ fn focus(hwnd: HWND, pid: u32) -> Option<usize> {
 mod plan;
 #[path="browser_plan.rs"]
 mod browser;
+#[path="waypoint.rs"] pub(crate) mod waypoint;
 fn navigate_omnibox(hwnd: HWND, pid: u32, url: &str, epoch: u64) -> Result<(), String> {
     let ready=|| focus(hwnd,pid).is_some() && crate::win32::physical_input_epoch().ok()==Some(epoch);
     let chord=|keys:&[&str]| {
@@ -327,6 +328,7 @@ fn navigate_omnibox(hwnd: HWND, pid: u32, url: &str, epoch: u64) -> Result<(), S
         crate::win32::send_key_combo(&crate::win32::key_specs_for_names(keys)?).map_err(|e|e.message)
     };
     chord(&["Ctrl","L"])?;
+    waypoint::omnibox();
     if !ready(){return Err("navigation interrupted after Ctrl+L".into());}
     crate::win32::send_unicode_text(&format!("{url} "),0,ready).map_err(|e|e.message)?;
     chord(&["Enter"])
@@ -337,6 +339,7 @@ fn dispatch(hwnd: HWND, pid: u32, step: &Step) -> Result<(), String> {
     match *step {
         Step::Resolve(_) | Step::BrowserAddress(_) => Err("unresolved step".into()),
         Step::Target(x,y,ref key,lines) => crate::shell_accessibility::editor::checked(hwnd,x,y,key,|element| {
+            waypoint::element(element,if lines==0{"click"}else{"scroll"},lines);
             if lines==0 {crate::shell_accessibility::editor::activate(element,||dispatch(hwnd,pid,&Step::Click(x,y)))}
             else {crate::win32::post_scroll_to_window(hwnd.0 as _,pid,x,y,-lines,false).map_err(|e|e.message)}
         }),
@@ -456,9 +459,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     if crate::native_screenshot::owner_capture_mode(hwnd) != 0 { return Err("The Notch is private to the owner.".into()); }
     let (wake, rx) = mpsc::sync_channel(1);
     let once=std::env::args().nth(4).as_deref()==Some("--plan");
-    // A one-shot semantic plan reads UIA on demand and never subscribes to pixels.
     let mut capture=if once {None} else {Some(capture::Capture::new(hwnd,wake.clone())?)};
     crate::win32::start_physical_input_monitor()?;
+    waypoint::start();
     let (commands, cmd) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines().map_while(Result::ok) {
@@ -556,10 +559,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         Ok(())
                     })
                 };
-                println!(
-                    "{}",
-                    json!({"id":v["id"],"ok":result.is_ok(),"error":result.err(),"sent":sent,"transport":"win32","watchUrl":details["watchUrl"],"timings":details,"attempted":attempted,"triggerAt":if matched&&!expired{Some(at)}else{None},"latencyUs":tick.elapsed().as_micros(),"waitMs":start.elapsed().as_millis()})
-                );
+                waypoint::complete(json!({"id":v["id"],"ok":result.is_ok(),"error":result.err(),"sent":sent,"transport":"win32","watchUrl":details["watchUrl"],"timings":details,"attempted":attempted,"triggerAt":if matched&&!expired{Some(at)}else{None},"latencyUs":tick.elapsed().as_micros(),"waitMs":start.elapsed().as_millis()}));
                 pending = None;
             }
         }
