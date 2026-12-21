@@ -285,7 +285,7 @@ async function fixture(control = false, resolveStageAppForTest?: (root: string, 
     cleanup: () => { store.close(); rmSync(root, { recursive: true, force: true }); } };
 }
 
-test("explicit app handle is required and becomes stale after attachment revision or process generation changes", async () => {
+test("T1131 reselecting the same HWND preserves its handle until process generation changes", async () => {
   const f = await fixture(true);
   const window = { pid: 123, windowId: "456", title: "Example", width: 640, height: 480,
     processGeneration: "0000000000000001" };
@@ -301,8 +301,8 @@ test("explicit app handle is required and becomes stale after attachment revisio
 
     const second = await attach();
     assert.ok(second.appWindowHandle);
-    assert.notEqual(first.appWindowHandle, second.appWindowHandle);
-    await assert.rejects(inspect(first.appWindowHandle), /pass its current appWindowHandle/);
+    assert.equal(first.appWindowHandle, second.appWindowHandle);
+    assert.equal((await inspect(first.appWindowHandle) as {windowState:string}).windowState,"visible");
     f.setVisibleWindows([{ ...window, processGeneration: "0000000000000002" }]);
     await assert.rejects(inspect(second.appWindowHandle), /process|generation|stale/i);
   } finally {
@@ -1018,7 +1018,7 @@ test("app launches use the task project cwd and never inherit Windows System32",
   assert.equal(stageAppLaunchCwd(undefined, { env: {}, fallback: home, isDirectory }), home);
 });
 
-test("blocked clicks and transient retries have a shared stage budget across operation IDs", async () => {
+test("T1131 independent operations return the actual driver reason without a retry budget", async () => {
   const f = await fixture(true);
   try {
     await f.service.prepare(f.identity.token, f.task.id, "owner-preview");
@@ -1030,16 +1030,9 @@ test("blocked clicks and transient retries have a shared stage budget across ope
     const click = (x: number, id: string) => f.service.act(f.identity.token, f.task.id,
       { kind: "click", x, y: 10 }, "owner-preview", id);
     await assert.rejects(click(10,"one"), DesktopInputNotDispatchedError);
-    await assert.rejects(click(10,"new-id"), /recovery budget/i);
-    assert.equal(calls.length, 1);
-    await assert.rejects(click(11,"busy"), DesktopInputNotDispatchedError);
-    await assert.rejects(click(11,"retry"), /recovery budget/i);
-    await assert.rejects(click(11,"again"), /recovery budget/i);
-    assert.equal(calls.length, 3);
-    assert.ok(await f.service.act(f.identity.token, f.task.id, {kind:"capture",view:"desktop"}, "owner-preview"));
-    await f.service.act(f.identity.token, f.task.id, {kind:"cursor",x:40,y:40}, "owner-preview");
-    await assert.rejects(click(10,"after-cursor"), /recovery budget/i);
-    assert.equal(calls.length, 3, "a cosmetic cursor move cannot reset a blocked click");
+    for(const id of ["new-id","busy","retry","again"]) await assert.rejects(click(10,id), (e:unknown)=>
+      e instanceof DesktopInputNotDispatchedError && e.code==="foreground-lease");
+    assert.equal(calls.length,5);
   } finally { await f.service.close(); f.cleanup(); }
 });
 
@@ -1400,6 +1393,16 @@ async function moneyFixture(label: string | undefined, verdict: boolean, manualR
     cleanup: () => { store.close(); rmSync(root, { recursive: true, force: true }); } };
 }
 
+test("T1131 a denied Submit, Delete or Pay control cannot dispatch",async()=>{
+  for(const label of ["Submit","Delete account","Pay now"]){
+    const f=await moneyFixture(label,false);
+    try{
+      const {appWindowHandle}=await f.service.prepare(f.identity.token,f.task.id,"background",{bindForeground:true});
+      await assert.rejects(f.service.act(f.identity.token,f.task.id,{kind:"click",view:"app",x:10,y:10},"background",undefined,undefined,undefined,appWindowHandle),/did not approve/);
+      assert.equal(f.seen.length,1);assert.equal(f.clicks.length,0);
+    }finally{f.cleanup();}
+  }
+});
 test("a money-like stage click waits for the owner and never executes on deny", async () => {
   const f = await moneyFixture("Pay $49 now", false);
   try {
@@ -2047,7 +2050,10 @@ test("T1064 app observe releases the physical refusal and permits a fresh stage 
     } as never});
     const tools=(server as unknown as {_registeredTools:Record<string,{handler(args:unknown,extra:unknown):Promise<{isError?:boolean;content:{text:string}[]}>}>})._registeredTools;
     const args={token:f.identity.token,taskId:f.task.id,mode:"owner-preview",appWindowHandle:attached.appWindowHandle};
-    const edit=(operationId:string)=>tools.m9r_stage_action!.handler({...args,operationId,action:{kind:"type",view:"app",text:"x"}},{});
+    const edit=async(operationId:string)=>{
+      try{await f.service.act(args.token,args.taskId,{kind:"type",view:"app",text:"x"},"owner-preview",operationId,undefined,undefined,args.appWindowHandle);return {isError:false};}
+      catch(error){return {isError:true,error:String(error)};}
+    };
     const prior=await f.mutationFence!.begin({agent:"codex",provider:"codex",sessionId:"old",operationId:"prior",target:desktopMutationTarget()});
     assert.ok(prior.ok&&!prior.duplicate);
     await prior.transaction.abort("lost",{status:"uncertain"});

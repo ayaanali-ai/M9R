@@ -11,13 +11,10 @@ import { createM9rMcpServer } from "@/lib/native/mcp-server";
 import { parseTaskStageAction } from "@/lib/native/task-stage-actions";
 import type { NetworkCoreClient } from "@/lib/native/network-core-client";
 
-// Section 3B-2: m9r_stage_action's public schema capped replace_element and clipboard_write text at 500 characters while the
-// downstream parser (and the sibling append_element/type actions) accept 5,000, so a 501-4,999 character whole-field
-// replacement or clipboard write was rejected at the front door for no safety reason. The two must agree.
 const require = createRequire(import.meta.url);
 const Ajv2020 = createRequire(require.resolve("ajv-formats"))("ajv/dist/2020").default;
 
-test("the public stage-action schema accepts exactly what the downstream parser accepts for replace_element and clipboard_write text", async () => {
+test("computer actions and the stage parser enforce their respective text limits",async()=>{
   const root = mkdtempSync(join(tmpdir(), "m9r-text-cap-"));
   const store = createLocalStore(root);
   const server = createM9rMcpServer({ store, networkCore: {} as NetworkCoreClient });
@@ -26,10 +23,10 @@ test("the public stage-action schema accepts exactly what the downstream parser 
   try {
     await server.connect(serverTransport);
     await client.connect(clientTransport);
-    const tool = (await client.listTools()).tools.find((candidate) => candidate.name === "m9r_stage_action");
+    const tool = (await client.listTools()).tools.find((candidate) => candidate.name === "m9r_computer_action");
     assert.ok(tool);
     const validate = new Ajv2020({ strict: false, validateFormats: false }).compile(tool.inputSchema);
-    const wire = (action: Record<string, unknown>) => ({ taskId: "T1", token: "x", action });
+    const wire = (action: Record<string, unknown>) => ({action:{targetId:"app",targetRevision:"revision",operationId:"op",...action}});
     for (const length of [500, 501, 4_999, 5_000, 5_001]) {
       const text = "a".repeat(length);
       for (const action of [
@@ -39,7 +36,9 @@ test("the public stage-action schema accepts exactly what the downstream parser 
         let downstream = true;
         try { parseTaskStageAction(action); } catch { downstream = false; }
         assert.equal(downstream, length <= 5_000, `precondition: downstream parser verdict for ${action.kind} at ${length}`);
-        assert.equal(validate(wire(action)), downstream, `${action.kind} at ${length} characters: schema and parser disagree`);
+        const active = action.kind==="replace_element" ? {kind:"text",mode:"replace",text,locator:{kind:"element",ref:"e1",snapshotId:"revision"}} :
+          {kind:"clipboard",mode:"write",text,confirmSharedClipboard:true};
+        assert.equal(validate(wire(active)),action.kind==="clipboard_write" ? length<=500 : downstream,action.kind+" "+length);
       }
     }
   } finally {

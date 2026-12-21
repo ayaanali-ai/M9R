@@ -1,4 +1,4 @@
-import { classifyWebActionRisk } from "./risk-core";
+import { desktopEffect } from "./computer-use-policy";
 import { desktopWindowMutationTarget, type MultiplayerDispatchFence } from "./multiplayer-dispatch-fence";
 import type { MultiplayerRuntime } from "./multiplayer-runtime";
 import type { StageApprovalRequest } from "./web-broker-core";
@@ -49,15 +49,16 @@ export function eyesDispatch(deps:{
   const step=start?"Share live window changes and UI controls with this task’s agents":(once?"Observe and send targeted input ":"Send targeted input ")+JSON.stringify(v,(k,x)=>k==="text" ? "[text length "+x.length+"]" : x);
   const {controls,window:front}=host.foreground.snapshot();
   const visible=front?.pid===window.pid && BigInt(front.windowId)===BigInt(window.windowId) ? controls : [];
-  const risk=start ? "desktop" : v.steps.flatMap(s=>{
-    if("elementId" in s)return visible.filter(c=>c.id===s.elementId).map(c=>c.name);
-    if("key" in s && ["Enter","Space"].includes(s.key))return visible.filter(c=>c.focus).map(c=>c.name);
-    if(!("click" in s))return [];
-    if(!Array.isArray(s.click))return [s.click.label];
-    const [x,y]=s.click;
-    return visible.filter(({rect:r})=>x>=r.x && x<r.x+r.width && y>=r.y && y<r.y+r.height).map(c=>c.name);
-  }).map(targetLabel=>classifyWebActionRisk({action:"click",targetLabel}).category)
-    .find(category=>category==="money" || category==="destroy" || category==="outside");
+  const risk=start ? "desktop" : v.steps.map(s=>{
+    if("click" in s && !Array.isArray(s.click))return desktopEffect(s.click);
+    return visible.filter(c=>{
+      if("elementId" in s)return c.id===s.elementId;
+      if("key" in s)return c.focus && ["Enter","Space"].includes(s.key);
+      if(!("click" in s) || !Array.isArray(s.click))return false;
+      const [x,y]=s.click,r=c.rect;
+      return x>=r.x && x<r.x+r.width && y>=r.y && y<r.y+r.height;
+    }).map(hit=>desktopEffect({label:hit.name,role:hit.role})).find(Boolean);
+  }).find(Boolean);
   if(risk && !await deps.approve({taskId:id,agent:identity.handle,provider:identity.provider,sessionId:identity.sessionId,
     action:start?"capture":"input",risk,targetLabel:"Window "+window.windowId+" PID "+window.pid,step,timeoutMs:40000}))
     throw Error("Owner did not approve");
@@ -98,10 +99,11 @@ export function eyesDispatch(deps:{
             const s=steps[0]!;
             if("elementId" in s){
               try{
-                const {key,name}=host.foreground.control(s.elementId,window,!!s.text);
-                if(name!==visible.find(c=>c.id===s.elementId)?.name && classifyWebActionRisk({action:"click",targetLabel:name}).risky)
+                const {key,name,role,rect}=host.foreground.control(s.elementId,window,!!s.text);
+                const before=visible.find(c=>c.id===s.elementId);
+                if((name!==before?.name || role!==before.role) && desktopEffect({label:name,role}))
                   throw Error("Approval target changed");
-                const click=host.foreground.center(s.elementId,window);
+                const click:[number,number]=[Math.floor(rect.x+rect.width/2),Math.floor(rect.y+rect.height/2)];
                 const bound=s.text?{click,text:s.text,runtime:key}:key.startsWith("[")?{click,runtime:key}:{click};
                 steps=[bound];
               }catch(error){return {ok:false,error:String(error),attempted,sent};}

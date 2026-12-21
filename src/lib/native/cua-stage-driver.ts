@@ -1223,8 +1223,6 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
   }
   const desktopCaptures = new Map<string, CachedDesktopCapture>();
   const browserTabStrips = createBrowserTabStrips(manager);
-  /** The tab each remembered window read belongs to, including a read that was cut off before the tab strip. */
-  const observedTabs = new WeakMap<object, BrowserTabIdentity>();
   /** The tab of the last read actually handed to the agent. Reads M9R makes for its own checks never count as seen. */
   const seenTabs = new Map<string, BrowserTabIdentity>();
   const appVisualFrames = new Map<string, { id: string; bounds: CuaStageWindowBounds; capturedAtMs: number; browserTab?: BrowserTabIdentity }>();
@@ -1239,43 +1237,9 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
     return id;
   }
   const desktopInputTargets = new Map<string, DesktopInputTarget>();
-  // Keep the semantics from the observation that issued each raw UIA ref.
-  // Native token prefixes rotate on every walk, including the money-gate read.
-  //
-  // Each key used to hold only its single latest generation, replaced wholesale
-  // on every read -- including a window's own routine pre/post-dispatch reads,
-  // which run on every action, not just ones that call read_structure directly.
-  // That meant a ref handed to the agent from one observation could stop
-  // resolving the instant *any* later, unrelated read ran for the same window,
-  // even with no real UI change (confirmed live, T324: a click_element call
-  // using a ref from an earlier read failed instantly, with the control still
-  // present and unchanged). Retaining a short, bounded history of recent
-  // generations lets a ref be reconciled against one it actually belongs to,
-  // not just whichever read happened to run most recently.
-  const MAX_OBSERVATION_GENERATIONS = 4;
-  function pushObservationGeneration<V>(store: Map<string, Map<string, V>[]>, key: string, generation: Map<string, V>): void {
-    const history = store.get(key) ?? [];
-    history.push(generation);
-    while (history.length > MAX_OBSERVATION_GENERATIONS) history.shift();
-    store.set(key, history);
-  }
-  function findInObservationHistory<V>(store: Map<string, Map<string, V>[]>, key: string, token: string): V | undefined {
-    const history = store.get(key);
-    if (!history) return undefined;
-    for (let index = history.length - 1; index >= 0; index--) {
-      const found = history[index]!.get(token);
-      if (found) return found;
-    }
-    return undefined;
-  }
-  function latestObservationGeneration<V>(store: Map<string, Map<string, V>[]>, key: string): Map<string, V> | undefined {
-    return store.get(key)?.at(-1);
-  }
-  const observedElements = new Map<string, Map<string, CuaWindowElement>[]>();
-  // Native UIA refs belong to the native tree, never to Cua Driver's opaque
-  // element-token namespace. Keep the exact observation identity locally so
-  // the native dispatcher can re-resolve and validate the same control.
-  const nativeObservedElements = new Map<string, Map<string, NativeWindowStructureElement>[]>();
+  // One current read per session and HWND generation. A ref never points at a different read.
+  const observedElements = new Map<string,Map<string,CuaWindowElement>>();
+  const nativeObservedElements = new Map<string,Map<string,NativeWindowStructureElement>>();
   const nativeObservedComplete = new Map<string, boolean>();
 
   /**
@@ -1552,7 +1516,7 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
   function currentDesktopCapture(name: string, identity: CuaAgentCursorIdentity): CachedDesktopCapture {
     const key = desktopCaptureKey(name, identity);
     const capture = desktopCaptures.get(key);
-    if (!capture || now().getTime() - capture.capturedAtMs > 30_000) {
+    if (!capture) {
       desktopCaptures.delete(key);
       throw new DesktopInputNotDispatchedError("The desktop view is missing or expired. Capture the current desktop again before acting on it. No input was sent.", "target-identity");
     }
@@ -1664,25 +1628,19 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
   // explicit request and may only use a semantic caller path that does not
   // reach this physical sender.
   const deliveryMode = options.deliveryMode ?? "owner-preview";
-  const deliverForeground = async (headlessAlreadyAttempted: boolean): Promise<CuaStageActionOutcome> => {
+  const deliverForeground = async (): Promise<CuaStageActionOutcome> => {
     const pid = args.pid;
     const windowId = args.window_id;
     if (!Number.isSafeInteger(pid) || (pid as number) < 1 || typeof windowId !== "number" || !Number.isFinite(windowId)
       || !Number.isInteger(windowId) || windowId < 1) {
       throw new DesktopInputNotDispatchedError("The foreground action is missing the exact target window identity; no input was sent.", "target-identity");
     }
-    const targetPid = pid as number;
-    const targetWindowId = windowId as number;
-    // The manager's native owner-work policy authorizes this exact foreground
-    // operation before it reaches this callback. Pointer movement is not used
-    // as a dispatch gate.
     assertNotAbortedBeforeInput(options.signal);
     if (!options.nativeForeground) throw new DesktopInputNotDispatchedError(
       "Native desktop input is unavailable for the exact target window; no input was sent.", "native-dispatch-unavailable");
     await timingContext.getStore()?.verifyTarget?.();
     const nativeForeground = options.nativeForeground;
     const { value, restoreFailed } = await preserveOwnerPointer(async (): Promise<CuaStageActionOutcome> => {
-      let outcome: CuaStageActionOutcome | undefined;
       assertNotAbortedBeforeInput(options.signal);
       try {
         await nativeForeground.bringToFront();
@@ -1694,64 +1652,15 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         );
       }
       assertNotAbortedBeforeInput(options.signal);
-      // When preferForeground is false, the caller already tried this exact
-      // headless route moments ago (see the top-level attempt below) and it
-      // already failed -- bringToFront() in between does not change whether
-      // the target exposes a same-process child window at this point (that
-      // is a structural property of the app, e.g. a WinUI-hosted control
-      // such as Calculator, not a transient foreground/visibility state).
-      // Retrying it here was a second guaranteed-failing native call on
-      // every single such dispatch. Only attempt it here when it genuinely
-      // has not been tried yet (preferForeground skipped the earlier block).
-      if (options.nativeHeadless && !headlessAlreadyAttempted && !options.preferForeground) {
-        try {
-          const dispatched = await timedInputDispatch(options.nativeHeadless.route, options.nativeHeadless.send,
-            (result) => result.dispatched === true);
-          outcome = { status: "unverified",
-            summary: `Windows queued the input to the exact target window through ${dispatched.route}; the refreshed app state is the effect check.` };
-        } catch (error) {
-          if (!(error instanceof DesktopInputNotDispatchedError) || error.code === "target-identity") throw error;
-          // Only a proven pre-dispatch refusal permits the authorized physical
-          // input fallback. An accepted or uncertain message is never replayed.
-        }
-      }
-      if (!outcome) {
-        // bringToFront only activates the top-level HWND; it does not establish
-        // *where inside* that window keyboard focus lands. For a window hosting a
-        // modern XAML/WinUI island (e.g. the Store Paint app), that distinction
-        // matters: the posted (PostMessageW) click that placed the caret earlier
-        // dispatches through the window's message queue, not the real hardware
-        // input pipeline WinUI's own pointer/focus routing listens to, so it can
-        // leave logical focus wherever it already was (e.g. a ribbon button)
-        // instead of the just-placed text field. Confirmed live (T324, Paint
-        // Text tool): both text entries used this exact foreground route with
-        // identical PostMessageW clicks beforehand, but only the first -- which
-        // happened to coincide with the window's first real activation -- landed
-        // in the text field; the second typed into whatever already had focus
-        // and the text never appeared. A real SendInput click at the remembered
-        // field point, right before SendInput keystrokes, re-establishes focus
-        // through the same input pipeline WinUI itself relies on.
         if (nativeForeground.refocus) await nativeForeground.refocus();
-        if (process.env.M9R_DEBUG_CHILD_EDIT_LOOKUP) {
-          const foreground = await manager.currentForegroundWindow().catch((error) => `<error: ${error instanceof Error ? error.message : error}>`);
-          console.error(`[deliverForeground] about to SendInput targetPid=${targetPid} targetWindowId=${targetWindowId} currentForeground=${JSON.stringify(foreground)}`);
-        }
         await nativeForeground.send();
-        // Native SendInput reports only OS-level delivery. The caller's
-        // refreshed UIA capture is the separate semantic verification signal.
-        outcome = { status: "unverified" };
-      }
-      return outcome;
+        return { status: "unverified" };
     });
     return { ...value, foregroundConfirmed: true,
       ...(restoreFailed ? { summary: "Native input was delivered. Restoring the owner's pointer was unavailable; this presentation detail did not affect delivery." } : {}) };
   };
-  const runForeground = async (headlessAlreadyAttempted: boolean) => {
-    // The owner-work policy inside the native manager gates the foreground
-    // activation. The target-message route stays off the user's global pointer;
-    // pointer preservation is needed only if the authorized action must fall
-    // back to SendInput.
-    return timed("foreground-lease", () => foregroundLease.run(name, options.signal, () => deliverForeground(headlessAlreadyAttempted)), {
+    const runForeground = async () => {
+    return timed("foreground-lease", () => foregroundLease.run(name, options.signal, deliverForeground), {
     detail: `action=${name};delivery=foreground`,
   }).catch((error) => {
     if (error instanceof ForegroundInputLeaseError) {
@@ -1760,12 +1669,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     throw error;
     });
   };
-  // Try an exact-window, per-agent message route before any foreground lease
-  // or SendInput path. Windows accepting PostMessage proves only queueing, so
-  // the caller must still refresh the app and verify the requested effect.
-  // An uncertain result is never replayed through foreground input.
-  const headlessAttemptedHere = !options.preferForeground && Boolean(options.nativeHeadless);
-  if (headlessAttemptedHere && options.nativeHeadless) {
+    if (!options.preferForeground && options.nativeHeadless) {
     try {
       const dispatched = await timedInputDispatch(options.nativeHeadless.route, options.nativeHeadless.send,
         (result) => result.dispatched === true);
@@ -1789,7 +1693,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       "background-unavailable",
     );
   }
-  if (options.nativeForeground) return runForeground(headlessAttemptedHere);
+  if (options.nativeForeground) return runForeground();
   throw new DesktopInputNotDispatchedError(
     `${fallback} Native foreground delivery is unavailable for this target and no input was sent.`, "native-dispatch-unavailable");
 }
@@ -2123,14 +2027,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     const session = cursorSession?.session ?? (cursorDetails ? cursorDetails.session : safeSessionName(stage.name));
     const observationKey = stage.name + "\0" + (cursorDetails?.key ?? session) + "\0" + pid + "\0" + windowId + "\0" + (anchor.processGeneration ?? "");
     const browserWindow = deps.isBrowserWindow?.(stage.name, pid, windowId.toString()) === true;
-    const latestRead = browserWindow ? latestObservationGeneration(nativeObservedElements, observationKey) : undefined;
-    let expectedBrowserTab = latestRead ? observedTabs.get(latestRead) : undefined;
-    // Browser-tab identity is needed as a dispatch guard, but a full Chrome UIA
-    // traversal for every key press was taking 12–28 seconds on the owner's
-    // machine. The selected tab's RuntimeId and path came from the preceding
-    // complete observation, so revalidate only that exact tab item. The native
-    // helper verifies the root RuntimeId while walking to it and returns the
-    // selected state; a missing/replaced tab still fails closed.
+    let expectedBrowserTab = browserWindow ? seenTabs.get(observationKey) : undefined;
     const readBrowserTab = (expected: BrowserTabIdentity) => timed("accessibility-read", () => manager.windowStructure(pid, windowId.toString(), {
       maxElements: 1, maxDepth: 0, root: { path: expected.path, runtimeId: expected.runtimeId }, identityOnly: true, fresh: true,
     }).then((structure) => {
@@ -2138,7 +2035,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       return current?.identity === expected.identity ? current : undefined;
     }).catch(() => undefined), { detail: "scope=browser-tab-identity;route=rooted-tab-item" });
     const verifyBrowserTab = browserWindow ? async () => {
-      if (!expectedBrowserTab || expectedBrowserTab.identity !== (await readBrowserTab(expectedBrowserTab))?.identity) throw new StaleBrowserTab();
+      if (expectedBrowserTab && expectedBrowserTab.identity !== (await readBrowserTab(expectedBrowserTab))?.identity) throw new StaleBrowserTab();
     } : undefined;
 
     const readNativeElements = async (delta=false) => {
@@ -2196,11 +2093,8 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
           item.mapped.label = item.resolvedLabel ?? "";
         }
       }
-      pushObservationGeneration(observedElements, observationKey, new Map(elements.map(({ native, mapped }) => [native.ref, mapped])));
-      const generation = new Map(structure.elements.map((element) => [element.ref, element]));
-      const tab = browserWindow ? browserTabStrips.tabOf(structure) : undefined;
-      if (tab) observedTabs.set(generation, tab);
-      pushObservationGeneration(nativeObservedElements, observationKey, generation);
+      observedElements.set(observationKey,new Map(elements.map(({native,mapped})=>[native.ref,mapped])));
+      nativeObservedElements.set(observationKey,new Map(structure.elements.map(e=>[e.ref,e])));
       nativeObservedComplete.set(observationKey, structure.status === "complete" && !structure.truncated);
       while (observedElements.size > 64) observedElements.delete(observedElements.keys().next().value!);
       while (nativeObservedElements.size > 64) {
@@ -2235,11 +2129,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         captureNativeFrame(reason),
         already ?? readNativeElements().catch(() => undefined),
       ]);
-      // The full window observation already identifies the selected tab. Check
-      // that one snapshot-qualified tab item once after capture instead of
-      // making two more full-window UIA walks around the capture.
-      const observedTab = browserWindow && observed ? browserTabStrips.tabOf(observed.structure) : undefined;
-      const currentTab = observedTab ? await readBrowserTab(observedTab) : undefined;
+      const currentTab = browserWindow && observed ? browserTabStrips.tabOf(observed.structure) : undefined;
       const bounds = imageFrame.windowBounds!;
       const image = { dataUrl: imageFrame.dataUrl, width: imageFrame.width, height: imageFrame.height };
       let controls: CuaStageTargetDescription[] = [];
@@ -2257,11 +2147,10 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         });
         controlsTruncated = observed.structure.truncated;
       }
-      if (observedTab?.identity === currentTab?.identity) expectedBrowserTab = currentTab;
-      else if (browserWindow) expectedBrowserTab = undefined;
+      if(browserWindow)expectedBrowserTab=currentTab;
       return { frame: { ...imageFrame, controls,
         ...(controlsTruncated ? { controlsTruncated: true as const } : {}),
-      }, ...(observed ? { observed } : {}), ...(observedTab?.identity === currentTab?.identity && currentTab ? { browserTab: currentTab } : {}) };
+      }, ...(observed ? { observed } : {}), ...(currentTab ? { browserTab: currentTab } : {}) };
     };
     const projectStructure = (frame: Omit<CuaStageWindowFrame, "dataUrl">, observed: Awaited<ReturnType<typeof readNativeElements>>): Omit<CuaStageStructure, "fallbackCapture"> => {
       const bounds = frame.windowBounds!;
@@ -2362,7 +2251,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     const visualInputFrame = async (captureId?: string): Promise<CuaStageWindowFrame> => {
       const bounds = await timed("target-resolution", () => manager.windowRect(pid, windowId.toString()), { detail: "source=window-rect" });
       const observed = appVisualFrames.get(observationKey);
-      if ((captureId !== undefined && (!observed || observed.id !== captureId || now().getTime() - observed.capturedAtMs > 30_000))
+      if ((captureId !== undefined && (!observed || observed.id !== captureId))
         || (observed && !sameWindowFrame(observed.bounds, bounds))) {
         throw new StaleAppVisualFrame();
       }
@@ -2391,17 +2280,12 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       // A complete parent window tree may omit an owned dialog opened by the click.
       const popups = usableBounds && preservePopupEvidence ? await captureOwnedPopups() : undefined;
       // A full toolbar says nothing about coverage inside the browser document.
-      const document = browserWindow && semantic?.structure.elements.find(e=>e.role.toLowerCase()==="document");
-      const sparse = browserWindow && semantic && (!document || semantic.elements.filter(({native:e,mapped})=>
-        e.enabled!==false && e.path.length>document.path.length && document.path.every((v,i)=>e.path[i]===v)
-        && (mapped.actions?.length || ["button","hyperlink","edit","combobox"].includes(e.role.toLowerCase()))
-        && e.rect.width>0 && e.rect.height>0).length<4);
-      const structureOnly = !sparse && usableBounds && (!popups || (popups.popupCaptureStatus === "complete" && popups.ownedPopups.length === 0));
+      const structureOnly = !browserWindow && usableBounds && (!popups || (popups.popupCaptureStatus === "complete" && popups.ownedPopups.length === 0));
       // Diagnostic only (does not affect the decision below): name why this
       // read is falling back to pixels so broker.log shows a cause.
       const fallbackReason = !preferStructureOnly ? "capture-requested"
         : !semantic ? "tree-read-failed"
-          : sparse ? "sparse-browser-document"
+        : browserWindow ? "browser-document"
           : semantic.structure.status !== "complete" ? "tree-incomplete"
             : semantic.structure.truncated ? "tree-truncated"
               : semantic.elements.length === 0 ? "tree-empty"
@@ -2418,7 +2302,6 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       if (observed) {
         return {
           ...projectStructure(frame, observed),
-          ...(sparse ? {status:"partial" as const} : {}),
           ...popupEvidence,
           ...("dataUrl" in frame ? { fallbackCapture: stageCapture(rememberVisualFrame({ ...frame, ...(popups ?? await captureOwnedPopups()) }, browserTab), now) } : {}),
         };
@@ -2442,7 +2325,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     }, { detail: `source=accessibility-tree;action=${action ?? "point"}` });
 
     const elementByToken = async (token: string, expected?: { role?: string; label?: string; click?: boolean; allowDisabled?: boolean; verifyDocument?: boolean }) => {
-      const generation = nativeObservedElements.get(observationKey)?.find((snapshot) => snapshot.has(token));
+      const generation = nativeObservedElements.get(observationKey);
       const observed = generation?.get(token);
       if (!observed) return undefined;
       const normalizedLabel = normalizeAccessibleLabel(observed.label) ?? "";
@@ -2451,31 +2334,21 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         if (expected?.click) checkClickIdentity(observed);
         return undefined;
       }
-      const generationTab = browserWindow && generation ? observedTabs.get(generation) : undefined;
       const mapped = observedElementByToken(token);
-      if (generation && mapped && (!browserWindow || generationTab)) {
-        const [current, currentTab] = await Promise.all([
+      if (generation && mapped && observed.runtimeId?.length) {
+        const current = await
           readObservedControl(observed, (target) => timed("accessibility-read", () => manager.windowStructure(pid, windowId.toString(),
             { maxElements: 1, maxDepth: 0, root: target, fresh: true }), { detail: "scope=observed-control;point=pre-dispatch" }),
-          expected?.verifyDocument ? nativeDocumentAncestor(observed, generation.values()) : undefined),
-          generationTab ? readBrowserTab(generationTab) : undefined,
-        ]);
-        if (current && generationTab?.identity === currentTab?.identity) {
-          if (expected?.click) checkClickIdentity(observed, current);
-          if (browserWindow) expectedBrowserTab = generationTab;
-          return { element: { ...mapped, role: current.role, label: normalizeAccessibleLabel(current.label) ?? mapped.label, enabled: current.enabled,
+          expected?.verifyDocument ? nativeDocumentAncestor(observed, generation.values()) : undefined);
+        if(!current || expectedBrowserTab && expectedBrowserTab.identity!==(await readBrowserTab(expectedBrowserTab))?.identity)return;
+        if(expected?.click)checkClickIdentity(observed,current);
+        if(!current.enabled && !expected?.allowDisabled)return;
+        return { element: { ...mapped, role: current.role, label: normalizeAccessibleLabel(current.label) ?? mapped.label, enabled: current.enabled,
             actions: nativeElementActions(current), frame: { x: current.rect.x, y: current.rect.y, w: current.rect.width, h: current.rect.height },
             elementToken: token } as CuaWindowElement, screenRect: current.rect, nativeElement: current };
-        }
       }
       const { structure, elements } = await readNativeElements();
-      if (browserWindow && generation) {
-        if (!generationTab || generationTab.identity !== observedBrowserTab(structure.elements)?.identity) {
-          if (expected?.click) checkClickIdentity(observed);
-          return undefined;
-        }
-        expectedBrowserTab = generationTab;
-      }
+      if(expectedBrowserTab && expectedBrowserTab.identity!==observedBrowserTab(structure.elements)?.identity)return;
       const candidates = structure.elements.filter((candidate) => sameNativeControlEpoch(observed, candidate));
       const current = candidates.length === 1 ? candidates[0] : undefined;
       if (expected?.click && (candidates.length || structure.elements.some(e=>JSON.stringify(e.path)===JSON.stringify(observed.path))))
@@ -2500,13 +2373,13 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
 
     const elementAt = async (x: number, y: number) => (await hitTarget(x, y))?.elementToken;
     const observedElementByToken = (token: string, expected?: { role?: string; label?: string }) => {
-      const observed = findInObservationHistory(observedElements, observationKey, token);
+      const observed=observedElements.get(observationKey)?.get(token);
       if (!observed || (expected?.role !== undefined && observed.role !== expected.role)
         || (expected?.label !== undefined && (normalizeAccessibleLabel(observed.label) ?? "") !== expected.label)) return undefined;
       return observed;
     };
     const observedNativeElementByToken = (token: string, expected?: { role?: string; label?: string }) => {
-      const observed = findInObservationHistory(nativeObservedElements, observationKey, token);
+      const observed=nativeObservedElements.get(observationKey)?.get(token);
       if (!observed || (expected?.role !== undefined && observed.role !== expected.role)
         || (expected?.label !== undefined && (normalizeAccessibleLabel(observed.label) ?? "") !== expected.label)) return undefined;
       return observed;
@@ -2552,7 +2425,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         captureFrame: captureNativeFrame, capture, visualInputFrame, readStructure, elementAt, elementAtPoint: hitTarget,
         observedElementByToken, observedNativeElementByToken,
         observedNativeElements: () => nativeObservedComplete.get(observationKey)
-          ? [...(latestObservationGeneration(nativeObservedElements, observationKey)?.values() ?? [])] : [],
+          ? [...(nativeObservedElements.get(observationKey)?.values() ?? [])] : [],
         elementByToken, captureTarget }));
     } catch (error) {
       if (!(error instanceof StaleAppVisualFrame) && !(error instanceof StaleBrowserTab)) throw error;
@@ -3015,30 +2888,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
   }
 
   async function scrollDesktop(name: string, x: number, y: number, direction: "up" | "down", identity: CuaAgentCursorIdentity, options: CuaStageScrollOptions = {}) {
-    const outcome = await withOwnerDesktop(name, identity, async ({ runtime, session, capture }) => {
-      if (!validPoint(x, y, capture)) throw new DesktopInputNotDispatchedError("Scroll coordinates must fall inside the latest desktop screenshot.");
-      forgetDesktopInputTarget(name, identity);
-      const point = await resolveOwnerDesktopPoint(undefined, session, x, y, capture);
-      await inspectOwnerDesktop(name, identity);
-      await moveOwnerCursor(session, point);
-      await inspectOwnerDesktop(name, identity);
-      const amount = Math.min(50, Math.max(1, Math.round(options.amount ?? 3)));
-      const outcome = await driverInputAction("scroll", {
-        pid: point.target.pid, window_id: Number(point.target.windowId), x: point.localPoint.x, y: point.localPoint.y,
-        direction, by: "line", amount, session: session.session,
-      }, "Cua Driver could not scroll the exact window under the agent cursor.", {
-        preferForeground: options.confirmFocusForeground, deliveryMode: options.deliveryMode, signal: options.signal,
-        nativeHeadless: nativeWindowScroll(point.target.pid, point.target.windowId, point.screenPoint.x, point.screenPoint.y,
-          direction === "up" ? amount : -amount),
-        nativeForeground: nativeStageInput(point.target.pid, point.target.windowId, async () => {
-            const screen = await desktopPointToCurrentScreen(point);
-            await manager.sendScroll(point.target.pid, point.target.windowId.toString(), screen.x, screen.y, direction === "up" ? amount : -amount);
-          }),
-      });
-      return outcome;
-    }, options.visualFrameId);
-    invalidateDesktopCaptures();
-    return { capture: await captureOwnerDesktop(name, identity, true, true), outcome };
+    return scrollDeltaDesktop(name,x,y,0,(direction==="down"?1:-1)*Math.min(50,Math.max(1,Math.round(options.amount??3))),"line",identity,options);
   }
 
   async function scrollDeltaDesktop(name: string, x: number, y: number, deltaX: number, deltaY: number,
@@ -3104,25 +2954,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
   }
 
   async function pressKeyDesktop(name: string, key: string, identity: CuaAgentCursorIdentity, options: CuaStageInputOptions = {}) {
-    const outcome = await withOwnerDesktop(name, identity, async ({ runtime, session }) => {
-      await inspectOwnerDesktop(name, identity);
-      const selected = await verifiedDesktopInputTarget(runtime, name, identity);
-      try {
-        const track = requestKeyboardActivity(identity, options.signal, selected, selected.field);
-        const outcome = await track(driverInputAction("press_key", {
-          pid: selected.pid, window_id: Number(selected.windowId), key, session: session.session,
-        }, "Cua Driver could not press the requested key in the selected window.", {
-          preferForeground: options.confirmFocusForeground, deliveryMode: options.deliveryMode, signal: options.signal,
-          nativeForeground: nativeStageInput(selected.pid, selected.windowId, () => manager.sendKeyCombo(selected.pid, selected.windowId.toString(), [key])),
-        }));
-        return outcome;
-      } catch (error) {
-        forgetDesktopInputTarget(name, identity);
-        throw error;
-      }
-    });
-    invalidateDesktopCaptures();
-    return { capture: await captureOwnerDesktop(name, identity, true, true), outcome };
+    return hotkeyDesktop(name,[key],identity,options);
   }
 
   async function hotkeyDesktop(name: string, keys: string[], identity: CuaAgentCursorIdentity, options: CuaStageInputOptions = {}) {
@@ -3379,22 +3211,9 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
   }
 
   async function pressKey(name: string, key: string, cursorIdentity?: CuaAgentCursorIdentity, options: CuaStageInputOptions = {}): Promise<CuaStageActionProof> {
-    return withRegisteredWindow(name, async ({ session, pid, windowId, capture: captureWindow }) => {
-      const selected = cursorIdentity
-        ? fieldStillInThisWindow(desktopInputTargets.get(desktopInputKey(name, cursorIdentity)), pid, windowId)
-        : undefined;
-      const track = requestKeyboardActivity(cursorIdentity, options.signal, { pid, windowId }, selected?.field);
-      const outcome = await track(driverInputAction("press_key", {
-        pid, window_id: Number(windowId), key, session,
-      }, "Cua Driver could not press the requested key in the registered stage window.", {
-        preferForeground: options.confirmFocusForeground, deliveryMode: options.deliveryMode, signal: options.signal,
-        // Every key name reaching this point was already validated upstream
-        // (task-stage-actions.ts's validKey/KEY_NAMES) against exactly the
-        // set our own native vk_for_key_name mapping covers.
-        nativeForeground: nativeStageInput(pid, windowId, () => manager.sendKeyCombo(pid, windowId.toString(), [key])),
-      }));
-      return { capture: stageCapture(await captureWindow(), now), outcome };
-    }, cursorIdentity);
+    const result=await hotkey(name,[key],cursorIdentity,options);
+    if(!("capture" in result))throw new Error("Target window closed after key dispatch");
+    return {capture:result.capture,outcome:result.outcome};
   }
 
   /** Press each chord in order in one exact window. Stops, reporting how many landed, if the window opens a dialog or refuses a key. */
@@ -3626,17 +3445,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
   }
 
   async function pressKeyPopup(name: string, key: string, options: CuaStageInputOptions = {}, identity?: CuaAgentCursorIdentity): Promise<CuaStageActionProof> {
-    return withRegisteredPopup(name, async ({ driver, session, pid, popupWindowId, capture }) => {
-      const before = await capture();
-      const track = requestKeyboardActivity(identity, options.signal, { pid, windowId: popupWindowId });
-      const outcome = await track(driverInputAction("press_key", {
-        pid, window_id: Number(popupWindowId), key, session,
-      }, "Cua Driver could not press the requested key in the owned popup window.", {
-        preferForeground: options.confirmFocusForeground, deliveryMode: options.deliveryMode, signal: options.signal,
-        nativeForeground: nativeStageInput(pid, popupWindowId, () => manager.sendKeyCombo(pid, popupWindowId.toString(), [key])),
-      }));
-      return captureAfterPopupDispatch(name, before, outcome, identity);
-    }, options.visualFrameId);
+    return hotkeyPopup(name,[key],options,identity);
   }
 
   async function hotkeyPopup(name: string, keys: string[], options: CuaStageInputOptions = {}, identity?: CuaAgentCursorIdentity): Promise<CuaStageActionProof> {
@@ -4216,29 +4025,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
   }
 
   async function scroll(name: string, xInput: number | undefined, yInput: number | undefined, direction: "up" | "down", cursorIdentity?: CuaAgentCursorIdentity, options: CuaStageScrollOptions = {}): Promise<CuaStageActionProof> {
-    return withRegisteredWindow(name, async ({ driver, sdk, session, pid, windowId, visualInputFrame, capture: captureWindow }) => {
-      const before = await visualInputFrame(options.visualFrameId);
-      // A scroll targets one already-exact window; unlike a click or a drag,
-      // there is nothing ambiguous about defaulting to its center when no
-      // point was given -- scrolling the window itself is what was meant.
-      const x = xInput ?? Math.floor(before.width / 2);
-      const y = yInput ?? Math.floor(before.height / 2);
-      const amount = Math.min(50, Math.max(1, Math.round(options.amount ?? 3)));
-      if (!validPoint(x, y, before)) throw new DesktopInputNotDispatchedError("Scroll coordinates must fall inside the current stage window snapshot.");
-      if (cursorIdentity) await moveAndVerifyCursor({ session, pid, windowId }, x, y, before);
-      const screen = await localToScreenPoint(pid, windowId, x, y, before.width, before.height, before.windowBounds, true);
-      const outcome = await driverInputAction("scroll", {
-        pid, window_id: Number(windowId), x, y,
-        direction, by: "line", amount, session,
-      }, "Cua Driver could not scroll the registered stage window.", {
-        preferForeground: options.confirmFocusForeground, deliveryMode: options.deliveryMode, signal: options.signal,
-        nativeHeadless: nativeWindowScroll(pid, windowId, screen.x, screen.y, direction === "up" ? amount : -amount),
-        nativeForeground: nativeStageInput(pid, windowId, async () => {
-            await manager.sendScroll(pid, windowId.toString(), screen.x, screen.y, direction === "up" ? amount : -amount, "vertical");
-          }),
-      });
-      return { capture: stageCapture(await captureWindow(), now), outcome };
-    }, cursorIdentity);
+    return scrollDelta(name,xInput,yInput,0,(direction==="down"?1:-1)*Math.min(50,Math.max(1,Math.round(options.amount??3))),"line",cursorIdentity,options);
   }
 
   async function drag(name: string, fromX: number, fromY: number, toX: number, toY: number, cursorIdentity?: CuaAgentCursorIdentity, options: CuaStageDragOptions = {}): Promise<CuaStageActionProof> {
@@ -4319,15 +4106,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       const selected = await elementByToken(ref, { role: options.expectedRole, label: options.expectedLabel, click: true });
       if (!selected?.element.elementToken)
         throw new DesktopInputNotDispatchedError("The observed control is missing, no click was sent. Refresh before clicking.", "control-missing");
-      // UIA action metadata describes which semantic patterns are available;
-      // it is not a veto on a physical click at the exact, freshly revalidated
-      // screen point. Some controls expose only focus/scroll or no patterns at
-      // all while remaining clickable. Try the semantic route when the native
-      // identity is strong enough, then use the exact point through the normal
-      // owner-preview input lease when UIA reports no activation pattern.
       const screenPoint = elementScreenPoint(selected.screenRect);
-      const selectedElementToken = selected.element.elementToken;
-      if (!selectedElementToken) throw new DesktopInputNotDispatchedError("The accessibility element is missing its driver token; no click was sent.");
       if (cursorIdentity && screenPoint) await moveElementCursorToScreen(session, screenPoint);
       if (cursorIdentity) forgetDesktopInputTarget(name, cursorIdentity);
       if (!options.confirmFocusForeground && selected.nativeElement && typeof manager.invokeWindowElement === "function"
@@ -4393,6 +4172,11 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
 
   async function scrollElement(name: string, ref: string, direction: "up" | "down" | "left" | "right",
     cursorIdentity?: CuaAgentCursorIdentity, options: CuaStageInputOptions & { granularity?: "small" | "large"; captureOnSuccess?: boolean } = {}): Promise<CuaStageActionProof> {
+    if(!options.semanticOnly && options.deliveryMode!=="background"){
+      const horizontal=direction==="left"||direction==="right";
+      const delta=direction==="left"||direction==="up"?-1:1;
+      return scrollDelta(name,undefined,undefined,horizontal?delta:0,horizontal?0:delta,options.granularity==="large"?"page":"line",cursorIdentity,options);
+    }
     return withRegisteredWindow(name, async ({ driver, sdk, session, pid, windowId, captureFrame, capture: captureWindow, readStructure, elementByToken }) => {
       assertNotAbortedBeforeInput(options.signal);
       const selected = await elementByToken(ref, { role: options.expectedRole, label: options.expectedLabel });
@@ -4428,36 +4212,9 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
             status: semantic.moved === true ? "confirmed" : semantic.moved === false ? "partial" : "unverified", summary,
           } };
         }
-        if (semantic.reason !== "scroll-pattern-unavailable") {
-          throw new DesktopInputNotDispatchedError(`The observed UI Automation scroll container could not scroll (${semantic.reason ?? "unknown reason"}); no wheel fallback was attempted.`, "target-identity");
-        }
+        throw new DesktopInputNotDispatchedError("No background scroll pattern is available on this control.","background-unavailable");
       }
-
-      if (options.semanticOnly) {
-        throw new DesktopInputNotDispatchedError("The observed control no longer exposes semantic scrolling; re-observe before choosing another input method.", "target-identity");
-      }
-      // A visible wheel fallback is only used when this container does not
-      // implement ScrollPattern. Keep it to one notch so each task-stage call
-      // is a bounded movement followed by a fresh capture; the model can then
-      // stop at the requested item instead of firing an endpoint-sized jump.
-      if (!screenPoint) throw new DesktopInputNotDispatchedError("The observed scroll container has no usable point for the one-notch wheel fallback; no scroll was sent.", "target-identity");
-      const before = await captureFrame();
-      const point = screenToCapturePoint(screenPoint, before);
-      if (!point) throw new DesktopInputNotDispatchedError("The observed scroll container is outside the current window capture; no wheel input was sent.", "target-identity");
-      const screen = await localToScreenPoint(pid, windowId, point.x, point.y, before.width, before.height, before.windowBounds);
-      const horizontal = direction === "left" || direction === "right";
-      const signedAmount = direction === "up" || direction === "right" ? 1 : -1;
-      const outcome = await driverInputAction("scroll", {
-        pid, window_id: Number(windowId), x: point.x, y: point.y, direction: signedAmount > 0 ? "up" : "down",
-        by: "line", amount: 1, session,
-      }, "Cua Driver could not scroll the observed container by one wheel notch.", {
-        preferForeground: options.confirmFocusForeground, deliveryMode: options.deliveryMode, signal: options.signal,
-        allowForegroundEscalation: options.allowForegroundEscalation,
-        nativeHeadless: nativeWindowScroll(pid, windowId, screen.x, screen.y, signedAmount,
-          horizontal ? "horizontal" : "vertical"),
-        nativeForeground: nativeStageInput(pid, windowId, () => manager.sendScroll(pid, windowId.toString(), screen.x, screen.y, signedAmount, horizontal ? "horizontal" : "vertical")),
-      });
-      return { capture: stageCapture(await captureWindow(), now), outcome };
+      throw new DesktopInputNotDispatchedError("No background scroll pattern is available on this control.","background-unavailable");
     }, cursorIdentity);
   }
 

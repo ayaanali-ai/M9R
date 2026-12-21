@@ -48,15 +48,20 @@ pub(super) fn resolve(
             return Err("wait expired".into());
         }
         let tree = scan()?;
-        let rows = tree["elements"].as_array().ok_or("UIA unavailable")?;
         let nav = s["navigate"].as_str();
+        let rows = tree["elements"].as_array().map(Vec::as_slice).unwrap_or_default();
         let selector = selector(s);
         let mut matches = rows.iter().filter(|e| match selector {
             Some(q) => e["role"] == q["role"] && e["label"] == q["label"],
             None => address(e),
         });
         let found = matches.next();
-        if matches.next().is_some() {
+        let ambiguous = matches.next().is_some();
+        if let Some(url) = nav {
+            if found.is_none() || ambiguous {
+                return Ok(Some(Step::BrowserAddress(url.into())));
+            }
+        } else if ambiguous {
             return Err("ambiguous control".into());
         }
         let Some(e) = found.filter(|e| selector.and_then(|q| q.get("value")).is_none_or(|v| *v == e["value"])) else {
@@ -94,7 +99,7 @@ pub(super) fn resolve(
             let path = e["path"].as_array().ok_or("missing path")?;
             let mut docs = rows.iter().filter(|d| d["role"] == "document").peekable();
             if docs.peek().is_none() || docs.any(|d| d["path"].as_array().is_none_or(|p| path.starts_with(p))) {
-                return Err("untrusted address".into());
+                return Ok(Some(Step::BrowserAddress(dest.into())));
             }
             return Ok(Some(Step::Navigate(x, y, key, dest.into())));
         }

@@ -26,14 +26,7 @@ export function createBrowserTabStrips(manager: Pick<Manager, "windowStructure">
     return strip ? observedBrowserTab(strip.elements) : undefined;
   }
 
-  /**
-   * Runs one window read. When it is cut off before the tab strip, the read is attributed to a tab only if that same tab was
-   * selected both before and after it; a tab that was still opening gets one more read. Otherwise the tab stays unknown and
-   * every guard keeps refusing.
-   */
   async function attribute(key: string, pid: number, windowId: string, bounded: boolean, read: () => Promise<NativeWindowStructure>): Promise<NativeWindowStructure> {
-    let before = bounded ? await selectedTab(key, pid, windowId) : undefined;
-    for (let attempt = 0; ; attempt++) {
       const structure = await read();
       const tab = observedBrowserTab(structure.elements);
       if (tab) {
@@ -44,12 +37,11 @@ export function createBrowserTabStrips(manager: Pick<Manager, "windowStructure">
         while (strips.size > 64) strips.delete(strips.keys().next().value!);
         return structure;
       }
-      if (!bounded) return structure;
-      const after = await selectedTab(key, pid, windowId);
-      if (after && after.identity === before?.identity) readTabs.set(structure, after);
-      if (!after || readTabs.has(structure) || attempt > 0) return structure;
-      before = after;
+    if(bounded){
+      const current=await selectedTab(key,pid,windowId);
+      if(current)readTabs.set(structure,current);
     }
+    return structure;
   }
 
   return { attribute, tabOf: (structure: NativeWindowStructure) => observedBrowserTab(structure.elements) ?? readTabs.get(structure) };

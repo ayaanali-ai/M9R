@@ -39,17 +39,12 @@ import { pushCloudNote } from "./cloud-memory";
 import { gitRead, readGovernedFile } from "../bridge/governed-agent-tools";
 import { prepareTaskStageNotice } from "./task-stage-notice";
 import { registerComputerUseTools } from "./computer-use-mcp";
-import { KEY_NAME_PATTERN } from "./key-names";
 import { bindMcpTimingTask, correlateStageTiming, traceMcpCall } from "./computer-use-latency";
 import { createWorkflowPreferenceLedger } from "./workflow-preferences";
 import { createObservationModalityLedger } from "./observation-modality-ledger";
 import { createMemoryLog, type MemoryScope } from "./memory-log";
 import { createRelationshipLog, type RelationshipKind } from "./relationship-log";
 import type { MultiplayerA2ASendInput } from "./multiplayer-runtime";
-import { shouldDeliverStageImage } from "./stage-image-delivery";
-import { CLICK_POINTS_LIMITS } from "./shared-window-input";
-import { normalizeStageActionWire } from "./action-wire-aliases";
-import { compactStageReply, stageActionTree } from "./stage-action-evidence";
 
 import type { ManagedDesktop } from "./managed-mcp-store";
 
@@ -243,7 +238,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
   const shownPeerMessages = new Set<string>();
   const shownWorkingContexts = new Map<string, string>();
   const conversationBoundaries = new Set(["m9r_computer_observe", "m9r_computer_action", "m9r_computer_program",
-    "m9r_stage_prepare", "m9r_stage_app", "m9r_stage_action", "m9r_team_message",
+    "m9r_stage_prepare", "m9r_stage_app", "m9r_team_message",
     "m9r_agents", "m9r_task_state", "m9r_task_update", "m9r_claim_work", "m9r_note"]);
   server.afterTool = async (name, args, result) => {
     if (!conversationBoundaries.has(name) || result.isError || deps.connectionSessionId?.startsWith('web-')) return result;
@@ -800,7 +795,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
   // The provider-neutral computer-use surface is registered on the same authenticated
   // MCP server as the legacy tools. It owns observation/action routing; the existing
   // web broker and owner-launched desktop stage remain its only dispatch backends.
-  const computerUseTools = registerComputerUseTools(server, {
+  registerComputerUseTools(server, {
     numberedObservations: true,
     store: deps.store,
     recordStageTiming: (taskId, event) => deps.store.recordStageTiming(taskId, correlateStageTiming(event)),
@@ -808,10 +803,6 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
     requireIdentity,
     identityToken: async (identity) => credentialForIdentity(identity),
     resolveTaskId,
-    ownerTaskGoal: (taskId) => {
-      const task = desktopTask(taskId);
-      return task?.origin === "human_typed" && task.from === "you" ? task.goal : undefined;
-    },
     resolveWorkIdentity: (taskId) => {
       const context = desktopTask(taskId)?.logicalContext;
       return { workId: context?.workId ?? taskId, planRevision: context?.planRevision ?? 0 };
@@ -974,129 +965,6 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
   });
 
   // Only unbound, manual-token compatibility clients may use the raw stage contract.
-  if (!connectionConfigured) server.registerTool("m9r_stage_action", {
-    description: spatialRoute + " For intentional Codex desktop drags without a window, set confirmFocusForeground:true. Capture, inspect, or control this task's desktop. An app-view answer carries the refreshed numbered control list and the new target: use those numbers as ref here, or as locator.ref in m9r_computer_action, instead of observing again first. For app and popup views, pass the appWindowHandle and mode returned by m9r_stage_app or an explicit foreground attachment. Set action.view to app or desktop to explicitly choose screenshot coordinates. Use view=popup to capture or act on the selected app's currently owned modal dialog (including its own UIA labels and coordinates); use that dialog's popup-local coordinates for clicks and replace-mode typing. Use read_structure with view=app for the selected window or view=desktop for one bounded composite of visible windows and controls; the same desktop capture remains the visual fallback for taskbar, Start, and shell-owned controls. Desktop structure includes screenshot-local rect bounds for coordinate input and absolute screenRect bounds for moving or sizing windows, including windows on monitors left of or above the primary monitor. Desktop icons, taskbar apps, Start, windows, and controls are supported. For long lists, inspect read_structure first; if a visible UIA element advertises actions.scroll, use scroll_element on that exact ref with small increments, inspect the updated scroll position and visible items after each step, and stop when the requested item is found. Use a large increment only when the task calls for a broad jump. Do not repeatedly jump between the top and bottom or traverse an already checked range without new evidence. Otherwise use ordinary scroll/scroll_delta as the visible fallback. In owner-preview, prefer current tree actions (click_element, replace_element, scroll_element): supported semantic UIA and WM_CHAR routes run in the background first. Use physical clicks or keys only when the tree cannot express the action or keyboard semantics are required. Those foreground actions may request approval in I'm Working; approval applies to the same task and target until owner input, mode, task, or session changes. M9R restores the owner's context after a foreground operation and yields when the owner interacts. In Agents Free, foreground input does not prompt. Explicit background mode never falls back to physical input or activates a window. M9R never creates or switches a Windows Task View desktop. Supports capture, structure read, cursor move, left/double/middle/right click, type, scroll, drag, key press, hotkeys, exact-window focus, window_frame (exact pixel bounds; the result reports the actual native frame), snap (dock the selected window left/right/top/bottom/maximize against its monitor's real taskbar-excluded work area), the owner's display brightness, output audio, media, and microphone controls, and a generic save_as action. The Save As dialog must already be open before save_as: open it first with Ctrl+Shift+S or File > Save As. For save_as, pass one absolute destination path; M9R separates parent folder and filename, optionally creates the explicitly requested parent folders, resolves the current app-owned Save As dialog, and confirms only an explicitly authorized replacement of that exact file. Its result proves exact-path persistence only; reopen and inspect the saved output for content correctness. window_status reports the selected window's state and current absolute outer-frame bounds when it is not minimized. Use window_frame or snap to resize or place the existing selected window; these actions do not launch another app instance. It never guesses by clicking the taskbar. If an observation is missing or expired, M9R returns a fresh capture with no input dispatched; inspect that capture and retry the intended action against its current coordinates. System controls use fixed native operations and accept their documented actions and levels. Mutating inputs carry a durable one-shot receipt: if the receipt says already_applied, in_progress, or uncertain, do not repeat the action; capture and inspect first. Capture before coordinate input and use the current coordinates, unless the immediately preceding result (this call's own prior response, or the m9r_stage_app/m9r_stage_prepare result that handed you this window) already reported fresh structure or a screenshot for this exact view -- reuse that evidence instead of re-capturing. Before a type action, confirm the field is empty or already holds exactly what you expect -- never type into a field that may still hold your own prior, unconfirmed attempt (an earlier type whose outcome you did not verify, or one you suspect landed wrong) -- but skip this check when the immediately preceding result already told you the field's current value (e.g. a fresh launch handed you an empty/known-value field, or your own last action's confirmation already reported what the field now holds). Retyping on top of unverified existing content duplicates or interleaves it instead of fixing it (confirmed live: this produced visibly garbled text). When the field's state isn't already known from the preceding result, capture/inspect it first; if it already has unexpected content, clear it (select-all then type, or start a fresh document/note) rather than typing again on top of it. Money-like clicks wait for owner approval. Each action's own result reports what changed (e.g. a control's new value or focus) when that can be determined from data already gathered for the action -- trust that over issuing a separate verification read, and only re-inspect when the result itself says the effect is unconfirmed.",
-    inputSchema: { ...AUTH_FIELD, taskId: z.string().regex(/^T[0-9]{1,12}$/).optional().describe("Omit to use this session's current pending task."), mode: z.enum(["background", "owner-preview"]).optional(), operationId: z.string().regex(/^[a-zA-Z0-9._:-]{1,128}$/).optional().describe("Stable ID for one intended input. Reuse this ID when reconciling a lost response; never generate a new ID to retry an uncertain action."), appWindowHandle: z.string().uuid().optional().describe("Required for app and popup actions."), annotation: annotationSchema.optional().describe("Owner-preview cue: text and/or rect in physical pixels relative to the app or desktop screen. Use {clear:true} to dismiss. Use m9r_spatial_overlay for standalone visuals."), includeScreenshot: z.boolean().optional().describe("Semantic UIA actions default to structured post-action evidence without screenshot delivery; pixel/coordinate actions retain visual evidence. Set true when pixels are needed. Errors and incomplete-structure recovery images are still returned."), action: z.preprocess(normalizeStageActionWire, z.discriminatedUnion("kind", [
-      z.object({ view: z.enum(["desktop", "app", "popup"]).optional(), kind: z.literal("capture") }).strict(),
-      z.object({ view: z.enum(["desktop", "app"]), kind: z.literal("read_structure") }).strict(),
-      z.object({ view: z.enum(["desktop", "app", "popup"]).optional(), kind: z.literal("click"), x: z.number().int().min(0).max(16383), y: z.number().int().min(0).max(16383), confirmFocusForeground: z.boolean().optional() }).strict(),
-      z.object({ view: z.literal("app"), kind: z.literal("click_points"), points: z.array(z.object({ x: z.number().int().min(0).max(16383), y: z.number().int().min(0).max(16383) }).strict()).min(1).max(CLICK_POINTS_LIMITS.maxPoints),
-        intervalMs: z.number().int().min(CLICK_POINTS_LIMITS.minIntervalMs).max(CLICK_POINTS_LIMITS.maxIntervalMs).optional() }).strict()
-        .describe("Click up to 64 points of one app window in order, in one call: canvas grids, note or pixel grids, any run of plain left clicks whose positions you already know from the latest screenshot. Always use this instead of one click call per point. Waits 120 ms between clicks by default, never takes the foreground, and looks at the window once after the last click (add includeScreenshot: true to see a canvas). batchOutcome says how many points were clicked; if it stopped early, look again and continue from the next point only."),
-      z.object({ view: z.enum(["desktop", "app"]).optional(), kind: z.literal("cursor"), x: z.number().int().min(0).max(16383), y: z.number().int().min(0).max(16383), confirmFocusForeground: z.boolean().optional() }).strict(),
-      z.object({ view: z.enum(["desktop", "app", "popup"]).optional(), kind: z.enum(["double_click", "middle_click", "right_click"]), x: z.number().int().min(0).max(16383), y: z.number().int().min(0).max(16383), confirmFocusForeground: z.boolean().optional() }).strict(),
-      z.object({ view: z.enum(["desktop", "app", "popup"]).optional(), kind: z.literal("type"), text: z.string().min(1).max(5_000), mode: z.enum(["insert", "replace"]).optional(), x: z.number().int().min(0).max(16383).optional(), y: z.number().int().min(0).max(16383).optional(), expectedRole: z.string().max(160).optional(), expectedLabel: z.string().max(160).optional(), confirmFocusForeground: z.boolean().optional() }).strict(),
-      // x/y are optional for the selected app's own window -- it has only
-      // one exact target, so an omitted point defaults to its center; a
-      // desktop-wide scroll still needs one, enforced downstream where the
-      // view is actually known. amount (wheel notches) defaults to 3.
-      z.object({ view: z.enum(["desktop", "app"]).optional(), kind: z.literal("scroll"), x: z.number().int().min(0).max(16383).optional(), y: z.number().int().min(0).max(16383).optional(), direction: z.enum(["up", "down"]), amount: z.number().int().min(1).max(50).optional(), confirmFocusForeground: z.boolean().optional() }).strict(),
-      // x/y optional for the same reason as scroll: a single already-exact
-      // window needs no point, only a desktop-wide scroll does (enforced
-      // downstream where the view is actually known).
-      z.object({ view: z.enum(["desktop", "app"]).optional(), kind: z.literal("scroll_delta"), x: z.number().int().min(0).max(16383).optional(), y: z.number().int().min(0).max(16383).optional(), deltaX: z.number().int().min(-16383).max(16383), deltaY: z.number().int().min(-16383).max(16383), unit: z.enum(["pixel", "line", "page"]), confirmFocusForeground: z.boolean().optional() }).strict(),
-      z.object({ view: z.enum(["desktop", "app"]).optional(), kind: z.literal("drag"), fromX: z.number().int().min(0).max(16383), fromY: z.number().int().min(0).max(16383), toX: z.number().int().min(0).max(16383), toY: z.number().int().min(0).max(16383), durationMs: z.number().int().min(1).max(10_000).optional(), confirmFocusForeground: z.boolean().optional() }).strict(),
-      // key-names.ts is the same list the broker checks, so a key valid here is valid downstream.
-      z.object({ view: z.enum(["desktop", "app", "popup"]).optional(), kind: z.literal("press_key"), key: z.string().min(1).max(20).regex(KEY_NAME_PATTERN), modifiers: z.array(z.enum(["Control", "Ctrl", "Alt", "Shift", "Meta", "Win"])).max(3).optional(), confirmFocusForeground: z.boolean().optional() }).strict()
-        .describe("Send one physical keyboard key to the exact selected window. Use only when the app tree cannot express the requested action or keyboard semantics are required; prefer click_element for exposed buttons and type/replace_element for accessible text fields. Never call this repeatedly to send a sequence (digits, an expression, a word) one character at a time -- use the type action instead to send the whole string in a single dispatch; each separate press_key call pays its own full foreground acquisition, so typing \"123*456\" as seven press_key calls is far slower than one type call and is never the right choice when type can express it. In I'm Working, this can require a foreground approval."),
-      z.object({ view: z.enum(["desktop", "app", "popup"]).optional(), kind: z.literal("hotkey"), keys: z.array(z.string().min(1).max(20)).min(1).max(4), confirmFocusForeground: z.boolean().optional() }).strict(),
-      z.object({ view: z.literal("app"), kind: z.literal("click_element"), ref: z.string().min(1).max(512), snapshotId: z.string().max(512).optional().describe("Not needed here -- this ref is already re-resolved by stable identity, not by snapshot generation. Accepted and ignored so passing the ref/snapshotId pair from an observation tool's locator does not fail this call."), expectedRole: z.string().max(160).optional().describe("The element's role from the read_structure call this ref came from. Strongly recommended: lets the system confirm it is still the exact same control before clicking, since the underlying ref can become ambiguous if the page/window structure changed in between."), expectedLabel: z.string().max(160).optional().describe("The element's label from that same read_structure call, for the same confirmation."), confirmFocusForeground: z.boolean().optional() }).strict()
-        .describe("Prefer this for one freshly observed actionable control. M9R re-resolves the exact element and tries its native UI Automation action first; owner-preview may ask before a physical fallback if no semantic activation is supported."),
-      z.object({ view: z.literal("app"), kind: z.literal("scroll_element"), ref: z.string().min(1).max(512), snapshotId: z.string().max(512).optional().describe("Not needed here -- accepted and ignored; see click_element."), direction: z.enum(["up", "down", "left", "right"]), granularity: z.enum(["small", "large"]).optional(), expectedRole: z.string().max(160).optional(), expectedLabel: z.string().max(160).optional(), confirmFocusForeground: z.boolean().optional() }).strict(),
-      z.object({ view: z.literal("app"), kind: z.literal("read_value"), ref: z.string().min(1).max(512), snapshotId: z.string().max(512).optional().describe("Not needed here -- accepted and ignored; see click_element."), maxChars: z.number().int().min(1).max(4096).optional(), expectedRole: z.string().max(160).optional(), expectedLabel: z.string().max(160).optional() }).strict()
-        .describe("Read one freshly re-resolved, exact, non-password UI Automation value. This does not change the control, move the pointer, or take focus; it is not available for password or non-ValuePattern controls."),
-      z.object({ view: z.literal("app"), kind: z.literal("replace_element"), ref: z.string().min(1).max(512), snapshotId: z.string().max(512).optional().describe("Not needed here -- accepted and ignored; see click_element."), text: z.string().min(1).max(5_000), expectedRole: z.string().max(160).optional().describe("The element's role from the read_structure call this ref came from, for the same confirmation as click_element."), expectedLabel: z.string().max(160).optional() }).strict(),
-      z.object({ view: z.literal("app"), kind: z.literal("append_element"), ref: z.string().min(1).max(512), snapshotId: z.string().max(512).optional().describe("Not needed here -- accepted and ignored; see click_element."), text: z.string().min(1).max(5000), separator: z.enum(["none", "newline"]).optional().describe("Use newline to append as a new line while preserving the field's current newline style. This is the default. Use none to append directly."), expectedRole: z.string().max(160).optional(), expectedLabel: z.string().max(160).optional() }).strict()
-        .describe("Append to an exact accessible text field without replacing its existing contents. M9R reads the current complete value, appends the requested text, sets the value in background through UI Automation, and verifies the full resulting value. It refuses before writing if the field cannot be read completely or safely updated; no keyboard or focus fallback is used."),
-      z.object({ view: z.literal("app"), kind: z.literal("window_frame"), x: z.number().int().min(-16383).max(16383), y: z.number().int().min(-16383).max(16383), width: z.number().int().min(1).max(16383), height: z.number().int().min(1).max(16383) }).strict(),
-      // Docks the selected window to a side/corner of its own monitor's real
-      // usable work area (taskbar already excluded), read fresh from the
-      // native host -- not a plain drag, which can miss Windows' exact
-      // edge-pixel trigger and just reposition the window at its original
-      // size, ending up hanging over the taskbar.
-      z.object({ view: z.literal("app"), kind: z.literal("snap"), position: z.enum(["left", "right", "top", "bottom", "maximize"]), confirmFocusForeground: z.boolean().optional() }).strict(),
-      z.object({ view: z.literal("app"), kind: z.literal("window_status") }).strict(),
-      z.object({ kind: z.literal("stop") }).strict(),
-      z.object({ kind: z.literal("window_state"), view: z.literal("app"), state: z.enum(["minimized", "maximized", "restored"]) }).strict(),
-      z.object({ view: z.literal("app"), kind: z.literal("focus"), confirmFocusForeground: z.boolean().optional() }).strict(),
-      z.object({ kind: z.literal("system_control"), control: z.enum(["display_brightness", "output_audio", "media", "microphone"]), action: z.enum(["get", "set", "increase", "decrease", "mute", "unmute", "play_pause", "next", "previous"]), value: z.number().int().min(0).max(100).optional(), step: z.number().int().min(1).max(50).optional() }).strict().superRefine((action, context) => {
-        const allowed = action.control === "media" ? ["play_pause", "next", "previous"]
-          : action.control === "display_brightness" ? ["get", "set", "increase", "decrease"]
-            : ["get", "set", "increase", "decrease", "mute", "unmute"];
-        if (!allowed.includes(action.action)) context.addIssue({ code: "custom", path: ["action"], message: `That action is not supported for ${action.control}.` });
-        if (action.action === "set" && action.value === undefined) context.addIssue({ code: "custom", path: ["value"], message: "Set requires a level from 0 to 100." });
-        if (action.action !== "set" && action.value !== undefined) context.addIssue({ code: "custom", path: ["value"], message: "Only set accepts an explicit level." });
-        if (["increase", "decrease"].includes(action.action)) {
-          // The native helper defaults an omitted step to 10.
-        } else if (action.step !== undefined) context.addIssue({ code: "custom", path: ["step"], message: "Only increase and decrease accept a step." });
-      }),
-      z.object({ view: z.literal("app"), kind: z.literal("invoke_menu"), path: z.array(z.string().trim().min(1).max(160)).min(1).max(16) }).strict(),
-      z.object({ view: z.literal("app"), kind: z.literal("clipboard_read"), includeText: z.boolean(), confirmSharedClipboard: z.boolean().optional() }).strict(),
-      z.object({ view: z.literal("app"), kind: z.literal("clipboard_write"), text: z.string().min(1).max(5_000).optional(), imagePath: z.string().max(1024).optional(), filePath: z.string().max(1024).optional(), confirmSharedClipboard: z.literal(true) }).strict(),
-      z.object({ view: z.literal("app"), kind: z.literal("save_as"), path: z.string().min(1).max(32760).describe("Absolute destination file path; destinationPath is accepted as another name for it."), createParentDirectories: z.boolean().optional().describe("Create the explicitly requested parent folders when they do not exist."), replaceExisting: z.boolean().optional().describe("Set true only when the user authorized replacing this exact destination file.") }).strict(),
-  ])).nonoptional() },
-  }, async ({ token, taskId: requestedTaskId, mode, action, annotation, includeScreenshot, appWindowHandle, operationId: requestedOperationId }, extra) => {
-    const { identity, token: authToken } = await authenticate(token);
-    const taskId = resolveTaskId(identity, requestedTaskId);
-    if (identity.provider === "codex" && action.kind === "drag" && !appWindowHandle && action.view !== "app" && !action.confirmFocusForeground)
-      return {isError:true, content:[{type:"text" as const,text:spatialRoute+" Confirm foreground input explicitly for a real desktop drag."}]};
-    const operationId = requestedOperationId ?? createHash("sha256").update(`${operationNamespace}\0${String(extra.requestId)}`).digest("hex");
-    const reference = "ref" in action
-      ? computerUseTools.resolveStageReference(identity, taskId, mode, action.view, action.ref, action.kind,
-        { role: action.expectedRole, label: action.expectedLabel }, appWindowHandle)
-      : undefined;
-    const translatedAction = reference?.point ? { kind: "click" as const, view: "app" as const, ...reference.point,
-      ...(reference.visualFrameId ? { visualFrameId: reference.visualFrameId } : {}),
-      ...("confirmFocusForeground" in action && action.confirmFocusForeground ? { confirmFocusForeground: true } : {}) }
-      : reference?.ref ? { ...action, ref: reference.ref } : action;
-    const semanticAction = translatedAction.kind === "click_element" || translatedAction.kind === "replace_element"
-      || translatedAction.kind === "append_element" || translatedAction.kind === "scroll_element";
-    const dispatchAction = translatedAction.kind === "press_key" && translatedAction.modifiers?.length
-      ? { kind: "hotkey" as const, keys: [...translatedAction.modifiers.map(key => key === "Control" ? "Ctrl" : key === "Meta" ? "Win" : key), translatedAction.key],
-          ...(translatedAction.view ? { view: translatedAction.view } : {}), ...(translatedAction.confirmFocusForeground ? { confirmFocusForeground: true } : {}) }
-      : translatedAction.kind === "press_key" ? (({ modifiers, ...keyAction }) => keyAction)(translatedAction)
-      : translatedAction.kind === "read_structure" && translatedAction.view === "app" && includeScreenshot !== true
-        ? { ...translatedAction, preferStructureOnly: true, preservePopupEvidence: true }
-      : semanticAction ? { ...translatedAction, ...(includeScreenshot === true ? { captureOnSuccess: true } : {}) }
-      : translatedAction;
-    const response = deps.web?.taskStageAction
-      ? await deps.web.taskStageAction(authToken, taskId, annotation ? { ...dispatchAction, annotation } : dispatchAction, mode ?? reference?.mode, operationId,
-        reference?.mutationRevision, undefined, appWindowHandle)
-      : { ok: false, error: "The owner-launched stage broker is unavailable." };
-    const result = response.result as { capture?: { dataUrl?: string; ownedPopups?: Array<{ dataUrl?: string }> };
-      fallbackCapture?: { dataUrl?: string; ownedPopups?: Array<{ dataUrl?: string }> }; mutationRevision?: number;
-      outcome?: { status?: string; valueConfirmed?: boolean } } | undefined;
-    const recovery = response.recovery as { kind?: string; capture?: { dataUrl?: string; ownedPopups?: Array<{ dataUrl?: string }> } } | undefined;
-    const capture = result?.capture ?? result?.fallbackCapture ?? (recovery?.kind === "capture_refreshed" ? recovery.capture : undefined);
-    const verifiedEdit = result?.outcome?.status === "confirmed"
-      && (dispatchAction.kind === "append_element" || (dispatchAction.kind === "replace_element" && result.outcome.valueConfirmed === true));
-    const captureHasRecoveryImage = capture?.dataUrl?.startsWith("data:image/png;base64,") === true;
-    const deliverScreenshot = shouldDeliverStageImage({ ok: response.ok && !(dispatchAction.kind === "drag" && result?.outcome?.status === "unverified"), includeScreenshot, semanticAction, actionKind: dispatchAction.kind,
-      verifiedEdit, captureHasRecoveryImage,
-      structureStatus: (capture as { structure?: { status?: string } } | undefined)?.structure?.status });
-    const tree = appWindowHandle && (("view" in dispatchAction ? dispatchAction.view : undefined) ?? "app") === "app" ? stageActionTree(response, deliverScreenshot) : undefined;
-    // The action receipt stays authoritative: if the list cannot be built, the original answer goes out unchanged.
-    const observed = tree && appWindowHandle ? await computerUseTools.observeStageResult({ token: authToken, identity, taskId, mode: mode ?? reference?.mode, appWindowHandle, operationId,
-      capture: tree, mutationRevision: result?.mutationRevision, mutating: !["capture", "read_structure", "read_value", "window_status"].includes(dispatchAction.kind) }).catch(() => undefined) : undefined;
-    const answer = observed ? compactStageReply(response, observed) : response;
-    const content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }> = [
-      { type: "text", text: JSON.stringify(!deliverScreenshot
-        ? { ...answer, imageDelivery: { status: "not-requested" } } : answer, (key, value) => key === "dataUrl" || key === "captureId" ? undefined : value) },
-    ];
-    if (deliverScreenshot && capture?.dataUrl?.startsWith("data:image/png;base64,")) content.push({ type: "image", data: capture.dataUrl.slice("data:image/png;base64,".length), mimeType: "image/png" });
-    for (const popup of deliverScreenshot ? capture?.ownedPopups ?? [] : []) if (popup.dataUrl?.startsWith("data:image/png;base64,")) {
-      content.push({ type: "image", data: popup.dataUrl.slice("data:image/png;base64,".length), mimeType: "image/png" });
-    }
-    const deliveredImages = content.filter((block): block is { type: "image"; data: string; mimeType: string } => block.type === "image");
-    const deliveredBase64Bytes = deliveredImages.reduce((total, block) => total + block.data.length, 0);
-    const deliveryAt = new Date().toISOString();
-    deps.store.recordStageTiming(taskId, correlateStageTiming({ phase: "image-delivery", startedAt: deliveryAt, endedAt: deliveryAt,
-      durationMs: 0, status: "ok", detail: "parent=stage-action;reason=provider-response",
-      images: { count: deliveredImages.length, decodedBytes: deliveredImages.reduce((total, block) => total + Buffer.byteLength(block.data, "base64"), 0),
-        base64Bytes: deliveredBase64Bytes, omitted: 0 } }));
-    return { content, isError: !response.ok };
-  });
-
   server.registerTool("m9r_stage_prepare", {
     description: "Bind an unfinished owner-authorized or approved task to the desktop the owner is currently viewing; a direct task from the owner needs no extra approval. Mode defaults to owner-preview. Preparation never creates, switches, moves, or closes Windows desktops or windows. Pass mode \"background\" only when the task explicitly requests headless UI Automation; physical keyboard or pointer actions are not dispatched in that mode. Use the same mode on subsequent observations; preparation itself does not prove an action succeeded.",
     inputSchema: { ...AUTH_FIELD, taskId: z.string().regex(/^T[0-9]{1,12}$/).optional().describe("Omit to use this session's current pending task."), mode: z.enum(["background", "owner-preview"]).default("owner-preview"), bindForeground: z.boolean().optional().describe("Attach the exact visible foreground window and return an appWindowHandle without activating it.") },

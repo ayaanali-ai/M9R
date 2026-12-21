@@ -53,7 +53,7 @@ function fixtureInvokeNative(elementsRef: { current: ReturnType<typeof oneElemen
   };
 }
 
-test("shadow mode always serves a real fetch, and records a clean comparison when nothing changed", () => withRoot(async (root) => {
+test("T1131 default UIA coalesces only in-flight reads without saving a shadow tree", () => withRoot(async (root) => {
   const calls: string[] = [];
   const elementsRef = { current: [oneElement()] };
   const manager = createWindowsDesktopStageManager({ platform: "win32", root, terminal: true, env: {}, invokeNative: fixtureInvokeNative(elementsRef, calls) });
@@ -64,22 +64,7 @@ test("shadow mode always serves a real fetch, and records a clean comparison whe
   assert.equal(calls.filter((op) => op === "inspectWindowStructure").length, 2, "shadow mode (default) never skips the real native fetch");
   const stats = manager.uiTreeCacheStats();
   assert.equal(stats.trusted, false);
-  assert.equal(stats.shadowCompared, 1, "the second call has a prior entry to shadow-compare against");
-  assert.equal(stats.shadowMismatches, 0, "identical content (ignoring the snapshot-qualified ref) must not be flagged as a mismatch");
-}));
-
-test("shadow mode flags a real mismatch when the window's content actually changed between reads", () => withRoot(async (root) => {
-  const calls: string[] = [];
-  const elementsRef = { current: [oneElement({ label: "Loading" })] };
-  const manager = createWindowsDesktopStageManager({ platform: "win32", root, terminal: true, env: {}, invokeNative: fixtureInvokeNative(elementsRef, calls) });
-
-  await manager.windowStructure(4321, "0x99");
-  elementsRef.current = [oneElement({ label: "Done" })];
-  await manager.windowStructure(4321, "0x99");
-
-  const stats = manager.uiTreeCacheStats();
-  assert.equal(stats.shadowCompared, 1);
-  assert.equal(stats.shadowMismatches, 1);
+  assert.equal(stats.cachedWindows,0);
 }));
 
 test("concurrent reads of the identical window and bounds coalesce into one native round trip", () => withRoot(async (root) => {

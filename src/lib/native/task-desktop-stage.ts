@@ -14,7 +14,6 @@ import { isTaskLifecycleActive, normalizeHandle, type StageTimingPhase } from ".
 import type { LocalStore } from "./local-store";
 import { createStageQueue, pointerRegionId, sharedWindowUse } from "./shared-window-input";
 import { persistFinalReceipt } from "./receipt-persistence";
-import { stageRecoveryBudget } from "./computer-use-recovery";
 import { createWindowsDesktopStageManager, type WindowsStageDependencies } from "./windows-desktop-stage";
 import { createCuaStageDriver, type CuaAgentCursorIdentity } from "./cua-stage-driver";
 import { eyesDispatch } from "./eyes-dispatch";
@@ -498,7 +497,6 @@ export function createTaskDesktopStageService(input: {
   const activeInputs = new Map<string, { controller: AbortController; taskId: string; ownerKey: string }>();
   const inputStreams = createAgentInputStreams();
   const stoppedTaskInputs = new Set<string>();
-  const recovery = stageRecoveryBudget();
   const listVisibleWindows = async (options: { includeMinimized?: boolean } = {}) => {
     try {
       const native = await manager.listVisibleWindows(options);
@@ -679,11 +677,14 @@ export function createTaskDesktopStageService(input: {
   }
   function issueAppWindowHandle(name: string, identity: InputStreamIdentity & { provider?: string }, mode: TaskStageMode,
     launchReceipt?: { taskId: string; operationId: string }): string | undefined {
-    // The UUID is the attachment revision. Each successful selection invalidates
-    // the previous revision even when it resolves to the same Windows window.
-    retireAttachment(name);
     const anchor = manager.list().find((item) => item.name === name)?.anchor;
     if (!anchor?.processGeneration) return undefined;
+    const prior=attachmentForIdentity(appAttachmentByStage.get(name) ?? "",identity);
+    if(prior && prior.mode===mode && prior.pid===anchor.pid && prior.windowId===anchor.windowId && prior.processGeneration===anchor.processGeneration){
+      if(launchReceipt)prior.launchReceipt=launchReceipt;
+      return prior.handle;
+    }
+    retireAttachment(name);
     const handle = randomUUID();
     appAttachments.set(handle, { handle, scope: cursorStageName(identity, mode), stageName: name, mode, provider: identity.provider,
       pid: anchor.pid, windowId: anchor.windowId,
@@ -1186,7 +1187,6 @@ export function createTaskDesktopStageService(input: {
     };
     assertProgramDeadline();
     if (action.kind === "stop") {
-      recovery.end(taskId);
       const startedMs = Date.now();
       stoppedTaskInputs.add(`${stageName}\0${taskId}`);
       ownerWorkPolicy.revokeTask({ agent: streamIdentity.handle, provider: streamIdentity.provider ?? streamIdentity.handle,
@@ -1217,10 +1217,6 @@ export function createTaskDesktopStageService(input: {
       await input.store.pauseTask(taskId);
       return { stopped: active.length > 0, paused: true, cancellationRequested: false };
     }
-    const recoveryScope = [taskId, cursorIdentityKey(streamIdentity), authorized.task.delivery?.attempts, queueName].join("\0");
-    const recoveryKey = ["capture", "read_structure", "read_value", "window_status"].includes(action.kind) ? undefined
-      : createHash("sha256").update(JSON.stringify({ ...action, view: action.view ?? (attachment ? "app" : "desktop"),
-        observationParent: undefined, observationReason: undefined, captureOnSuccess: undefined, visualFrameId: undefined })).digest("hex");
     let dispatchStarted = false;
     const run = async () => {
       const { identity, task } = authorize(token, taskId, mode);
@@ -1320,10 +1316,10 @@ export function createTaskDesktopStageService(input: {
       const approvalLifetime = { assertReadyForInput, streamSignal, programDeadlineAt };
       let approvalGated = false;
       if (action.kind === "click" || action.kind === "double_click" || action.kind === "right_click" || action.kind === "middle_click") {
-        approvalGated = await moneyGate(taskId, name, identity, { x: action.x, y: action.y, visualFrameId: action.visualFrameId }, effectiveAction.view === "app" ? "background" : mode, approvalLifetime,
+        approvalGated = await clickGate(taskId, name, identity, { x: action.x, y: action.y, visualFrameId: action.visualFrameId }, effectiveAction.view === "app" ? "background" : mode, approvalLifetime,
           effectiveAction.view === "popup");
       } else if (action.kind === "click_element") {
-        approvalGated = await timedStagePhase(taskId, "approval-gate", operationId, () => moneyGate(taskId, name, identity, { ref: action.ref, expectedRole: action.expectedRole, expectedLabel: action.expectedLabel }, effectiveAction.view === "app" ? "background" : mode, approvalLifetime, false, inspected), "purpose=element-approval");
+        approvalGated = await timedStagePhase(taskId, "approval-gate", operationId, () => clickGate(taskId, name, identity, { ref: action.ref, expectedRole: action.expectedRole, expectedLabel: action.expectedLabel }, effectiveAction.view === "app" ? "background" : mode, approvalLifetime, false, inspected), "purpose=element-approval");
       }
       // The approval wait above can outlast a revocation: recheck before anything executes.
       assertReadyForInput();
@@ -1655,9 +1651,7 @@ export function createTaskDesktopStageService(input: {
       try {
         assertProgramDeadline();
         streamSignal?.throwIfAborted();
-        // Moving the virtual pointer is neither new evidence nor progress on a refused action.
-        if (action.kind === "cursor") return await run();
-        return await recovery.run(recoveryScope, recoveryKey, streamSignal, run);
+        return await run();
       }
       catch (error) {
         if (!dispatchStarted && !(error instanceof StageInputNotDispatchedError) && !(error instanceof DesktopInputNotDispatchedError)) {
@@ -1674,13 +1668,7 @@ export function createTaskDesktopStageService(input: {
     return outcome;
   }
 
-  /**
-   * Money carve-out: a click whose target looks like it moves or commits money always waits for the
-   * owner, no matter what standing approvals exist. Anything else proceeds to the normal action path.
-   * The signal is the control's readable label. A control with no label (icons, thumbnails, canvases)
-   * carries no money signal, so it is not held; holding every one stalled ordinary media and app work.
-   */
-  async function moneyGate(taskId: string, name: string, identity: { handle: string; sessionId: string; provider: string },
+  async function clickGate(taskId: string, name: string, identity: { handle: string; sessionId: string; provider: string },
     clickTarget: { x: number; y: number; visualFrameId?: string } | { ref: string; expectedRole?: string; expectedLabel?: string }, mode: TaskStageMode,
     lifetime: { assertReadyForInput: () => void; streamSignal?: AbortSignal; programDeadlineAt?: number },
     popupTargeted = false, inspected?: Awaited<ReturnType<typeof manager.inspectStage>>): Promise<boolean> {
@@ -1701,7 +1689,7 @@ export function createTaskDesktopStageService(input: {
     const gate = stageClickNeedsApproval(described);
     if (!gate.hold) return false;
     const approvals = input.approvals?.();
-    const target = gate.label ? `“${gate.label}”` : "the unlabeled control in the exact current visual observation";
+    const target = `“${gate.label}”`;
     if (!approvals) throw new DesktopInputNotDispatchedError(`This click targets ${target}, which requires owner review, and this broker has no owner approval route attached; no input was sent.`, "foreground-approval");
     const { assertReadyForInput, streamSignal, programDeadlineAt } = lifetime;
     assertReadyForInput();
@@ -1728,7 +1716,7 @@ export function createTaskDesktopStageService(input: {
         provider: identity.provider,
         sessionId: identity.sessionId,
         step: `Clicking ${target} on the stage`,
-        ...(gate.label ? { targetLabel: gate.label } : {}),
+        targetLabel: gate.label, risk:gate.risk,
         // Resolve a slow owner decision before the MCP transport times out.
         timeoutMs: 55_000,
         signal: waiting.signal,
@@ -2371,7 +2359,6 @@ export function createTaskDesktopStageService(input: {
    * this can never race the 250ms poll's own pass over the same entries.
    */
   function reapEndedTaskCursorsNow(taskId: string): void {
-    recovery.end(taskId);
     const entries = Array.from(activeAgentCursors.entries()).filter(([, active]) => active.taskId === taskId);
     if (entries.length === 0) return;
     const run = async () => {

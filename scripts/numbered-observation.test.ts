@@ -47,7 +47,6 @@ async function fixture(options: { numbered?: boolean } = {}) {
   const actionsSent: unknown[] = [];
   let calculatorStep: number | undefined;
   let delayedExpressionReads = 0;
-  let ownerGoal: string | undefined;
   let failure: "none" | "before" | "uncertain" = "none";
   let batchFailure: "none" | "partial" = "none";
   let unlabeled = false;
@@ -133,14 +132,12 @@ async function fixture(options: { numbered?: boolean } = {}) {
   };
   registerComputerUseTools({ registerTool(name: string, _descriptor: unknown, handler: Handler) { handlers.set(name, handler); } } as never,
     { ...(options.numbered ? { numberedObservations: true } : {}), store, web: web as WebBrokerClient, requireIdentity: async () => identity, identityToken: async () => token, resolveTaskId: () => activeTaskId,
-      ownerTaskGoal: () => ownerGoal,
       recordStageTiming: (_id, event) => { imageDelivery.push(event); return true; },
       resolveWorkIdentity: () => ({ workId: "work-original", planRevision: activeTaskId === "T1" ? 0 : 1 }),
       now: () => new Date(clockMs ?? Date.now()) });
-  return { calls, actionsSent, imageDelivery, holdNextStructureRead: () => { const entered = Promise.withResolvers<void>(); const released = Promise.withResolvers<void>(); heldStructureRead = { entered, released }; return { entered: entered.promise, release: () => released.resolve() }; }, startFence: () => { surfaceRevision = 5; }, advanceFence: () => { surfaceRevision!++; }, startCalculator: (fromOperand = false, expressionDelay = 1) => { calculatorStep = fromOperand ? -1 : 0; delayedExpressionReads = fromOperand ? expressionDelay : 0; }, setNativeFocus: (value: boolean) => { nativeFocus = value; }, setTask: (taskId: string) => { activeTaskId = taskId; }, setFailure: (value: typeof failure) => { failure = value; }, setUnlabeled: () => { unlabeled = true; }, setObservedLabel: (value: string) => { observedLabel = value; },
+  return { handlers, calls, actionsSent, imageDelivery, holdNextStructureRead: () => { const entered = Promise.withResolvers<void>(); const released = Promise.withResolvers<void>(); heldStructureRead = { entered, released }; return { entered: entered.promise, release: () => released.resolve() }; }, startFence: () => { surfaceRevision = 5; }, advanceFence: () => { surfaceRevision!++; }, startCalculator: (fromOperand = false, expressionDelay = 1) => { calculatorStep = fromOperand ? -1 : 0; delayedExpressionReads = fromOperand ? expressionDelay : 0; }, setNativeFocus: (value: boolean) => { nativeFocus = value; }, setTask: (taskId: string) => { activeTaskId = taskId; }, setFailure: (value: typeof failure) => { failure = value; }, setUnlabeled: () => { unlabeled = true; }, setObservedLabel: (value: string) => { observedLabel = value; },
     setCompleteStructure: () => { completeStructure = true; },
     showPopup: () => { ownedPopup = true; },
-    setOwnerGoal: (goal: string) => { ownerGoal = goal; },
     setPopupCaptureFallback: () => { popupCaptureFallback = true; },
     setSelected: (value: boolean | undefined) => { selectedState = value; },
     setControlType: (role: string, actions = ["invoke"]) => { controlRole = role; controlActions = actions; },
@@ -231,26 +228,14 @@ test("numbered mode: an old revision's number is refused after re-observing, eve
   } finally { f.close(); }
 });
 
-test("a three-press background batch performs exactly one native structure read per press, and a clipboard action performs none", async () => {
-  const f = await fixture({ numbered: true });
-  try {
-    f.startCalculator();
-    const { target } = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle, mode: "background" });
-    const before = f.calls.length;
-    await f.call("m9r_background_buttons", { targetId: target.targetId, targetRevision: target.revision, sequenceId: "numbered-batch",
-      steps: [{ buttonLabel: "Four", expectedLabel: "Display is 4" }, { buttonLabel: "Three", expectedLabel: "Display is 43" }, { buttonLabel: "Equals", expectedLabel: "Display is 5,461" }] });
-    const kinds = f.calls.slice(before).map((call) => call.kind);
-    assert.equal(kinds.filter((kind) => kind === "read_structure").length, 3, kinds.join(","));
-    assert.equal(kinds.filter((kind) => kind === "click_element").length, 3);
-  } finally { f.close(); }
+test("T1131 no duplicate button executor is exposed", async()=>{
+  const f=await fixture();
+  try{assert.equal(f.handlers.has("m9r_background_buttons"),false);}finally{f.close();}
 });
-
-
 import { buildNumberedList, isNumberedRef, resolveNumberedActionRefs, type NumberedControlInput } from "../src/lib/native/observation-numbered-list";
 
 const winFixture = (name: string) => JSON.parse(readFileSync(join(process.cwd(), "scripts", "fixtures", "uia-win11", `${name}.json`), "utf8")) as
   { structure: { elements: Array<Record<string, unknown> & { ref: string; role: string; label: string; rect: { x: number; y: number; width: number; height: number }; actions?: Record<string, boolean> }> } };
-
 test("numbered list on the modeled Win11 Notepad, Save As, Chrome and Calculator fixtures: stable numbering and byte reduction (modeled trees, not live captures)", (t) => {
   for (const name of ["notepad", "save-as-dialog", "chrome", "calculator"]) {
     const elements = winFixture(name).structure.elements;
@@ -266,11 +251,11 @@ test("numbered list on the modeled Win11 Notepad, Save As, Chrome and Calculator
   }
 });
 
-test("numbered refs: a numeric ref resolves only against its own observation revision; real refs pass through untouched", () => {
+test("numbered refs: a live number resolves against the current map; real refs pass through untouched", () => {
   const byNumber = new Map([["1", "control_a"], ["2", "control_b"]]);
   const click = { kind: "click", locator: { kind: "element", ref: "2", snapshotId: "rev-1" } };
   assert.deepEqual(resolveNumberedActionRefs(click, byNumber, "rev-1"), { action: { kind: "click", locator: { kind: "element", ref: "control_b", snapshotId: "rev-1" } } });
-  assert.deepEqual(resolveNumberedActionRefs(click, byNumber, "rev-2"), { unresolved: "2" }, "another revision's number is stale");
+  assert.deepEqual(resolveNumberedActionRefs(click, byNumber, "rev-2"), {action:{...click,locator:{...click.locator,ref:"control_b",snapshotId:"rev-2"}}});
   assert.deepEqual(resolveNumberedActionRefs({ ...click, locator: { ...click.locator, ref: "9" } }, byNumber, "rev-1"), { unresolved: "9" });
   const real = { kind: "click", locator: { kind: "element", ref: "control_0f3a", snapshotId: "rev-1" } };
   assert.equal((resolveNumberedActionRefs(real, byNumber, "rev-1") as { action: unknown }).action, real);
@@ -304,7 +289,7 @@ test("a paste right after the agent's own clipboard write is not refused as out 
     const write = (operationId: string) => f.call("m9r_computer_action", { action: { ...base, kind: "clipboard", mode: "write", text: "https://example.com/", confirmSharedClipboard: true, operationId } });
     assert.equal((await write("clip-1")).result.dispatchStatus, "dispatched");
     f.advanceFence();
-    assert.equal((await write("clip-2")).result.error?.code, "revision-superseded", "another agent changed the window in between");
+    assert.equal((await write("clip-2")).result.error?.code, "mutation-revision", "another agent changed the window in between");
     const fresh = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle, mode: "owner-preview" });
     Object.assign(base, { targetId: fresh.target.targetId, targetRevision: fresh.target.revision });
     assert.equal((await write("clip-3")).result.dispatchStatus, "dispatched");

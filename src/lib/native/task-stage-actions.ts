@@ -3,7 +3,7 @@ import type { WindowsSystemControlRequest } from "./windows-desktop-stage";
 import { requestedActionDelivery, selectActionDelivery } from "./multiplayer-action-policy";
 import { DesktopInputNotDispatchedError } from "./desktop-input-errors";
 import { StageInputNotDispatchedError } from "./stage-errors";
-import { classifyWebActionRisk } from "./risk-core";
+import { desktopEffect } from "./computer-use-policy";
 import { isActivationKey } from "./computer-use-contract";
 import { canonicalKeyName, isKeyName } from "./key-names";
 import { validClickPoints } from "./shared-window-input";
@@ -463,17 +463,9 @@ export async function runTaskStageAction(driver: ReturnType<typeof createCuaStag
   }
 }
 
-/**
- * Money carve-out for stage clicks. The owner pre-approves everything else an agent may do on its
- * registered window, but a click that looks like it moves or commits money always waits for the owner.
- * Same label patterns as the web broker's click gate. The label is the money signal; a control without
- * one (an icon, thumbnail or canvas) carries none, so it is not held.
- */
-export function stageClickNeedsApproval(target: CuaStageTargetDescription | undefined): { hold: boolean; label?: string } {
-  const label = target?.label?.trim() || undefined;
-  if (!label) return { hold: false };
-  const risk = classifyWebActionRisk({ action: "click", targetLabel: label });
-  return { hold: risk.risky && risk.category === "money", label };
+export function stageClickNeedsApproval(target?: CuaStageTargetDescription) {
+  const risk=desktopEffect(target);
+  return {hold:Boolean(risk),risk,label:target?.label?.trim()};
 }
 
 /** Missing native acknowledgement is never proof that the canvas stayed unchanged. */

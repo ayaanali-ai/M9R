@@ -39,7 +39,7 @@ test("retired extension browser routes fail explicitly while native desktop tool
 test("stage app guidance distinguishes selection and require-existing from background launch", () => {
   const server = readFileSync(resolve("src/lib/native/mcp-server.ts"), "utf8");
   const start = server.indexOf('server.registerTool("m9r_stage_app"');
-  const end = server.indexOf('server.registerTool("m9r_stage_action"', start);
+  const end = server.indexOf('server.registerTool("m9r_stage_prepare"', start);
   assert.ok(start >= 0 && end > start, "stage app tool registration is present");
   const stageAppTool = server.slice(start, end);
   assert.match(stageAppTool, /operation=select[^.]+without launching/);
@@ -48,10 +48,10 @@ test("stage app guidance distinguishes selection and require-existing from backg
   assert.match(stageAppTool, /existingTargetIntent=require-existing[^.]+forbids starting a process/);
 });
 
-test("semantic append is exposed as a verified background-safe text operation", () => {
+test("semantic append remains verified and background-safe in the broker only", () => {
   const server = readFileSync(resolve("src/lib/native/mcp-server.ts"), "utf8");
   const actions = readFileSync(resolve("src/lib/native/task-stage-actions.ts"), "utf8");
-  assert.match(server, /kind: z\.literal\("append_element"\)[\s\S]*Append to an exact accessible text field[\s\S]*verifies the full resulting value/);
+  assert.doesNotMatch(server,/registerTool\("m9r_stage_action"/);
   assert.match(actions, /case "append_element"[\s\S]*input\.text\.replace[\s\S]*backgroundSafe: true/);
-  assert.match(server, /Use newline to append as a new line while preserving the field's current newline style/);
+  assert.match(driverSource,/async function appendElement[\s\S]*composeAppendedValue\(priorValue, text, separator\)[\s\S]*after.value === nextValue/);
 });

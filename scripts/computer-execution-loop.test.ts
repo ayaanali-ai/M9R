@@ -32,7 +32,6 @@ async function fixture() {
   const actionsSent: unknown[] = [];
   let calculatorStep: number | undefined;
   let delayedExpressionReads = 0;
-  let ownerGoal: string | undefined;
   let failure: "none" | "before" | "uncertain" = "none";
   let batchFailure: "none" | "partial" = "none";
   let unlabeled = false;
@@ -84,7 +83,7 @@ async function fixture() {
             { ref: "uia:5", label: label ?? "Display is 127", role: "Text" },
           ] } };
       }
-      if (action.kind === "read_structure") return { ok: true, result: { status: unlabeled || completeStructure ? "complete" : "partial",
+      if (action.kind === "read_structure") return { ok: true, result: { browserWindow:browserAddress, status: unlabeled || completeStructure ? "complete" : "partial",
         windowRef: "fixture-window", capturedAt: new Date().toISOString(),
         ...(structureCoverage ? { coverage: structureCoverage } : {}),
         ...(structureScreenRect ? { screenRect: structureScreenRect } : {}),
@@ -110,14 +109,12 @@ async function fixture() {
   };
   registerComputerUseTools({ registerTool(name: string, _descriptor: unknown, handler: Handler) { handlers.set(name, handler); } } as never,
     { store, web: web as WebBrokerClient, requireIdentity: async () => identity, identityToken: async () => token, resolveTaskId: () => activeTaskId,
-      ownerTaskGoal: () => ownerGoal,
       recordStageTiming: (_id, event) => { imageDelivery.push(event); return true; },
       resolveWorkIdentity: () => ({ workId: "work-original", planRevision: activeTaskId === "T1" ? 0 : 1 }),
       now: () => new Date(clockMs ?? Date.now()) });
   return { markAddress:()=>{browserAddress=true;}, calls, actionsSent, imageDelivery, holdNextStructureRead: () => { const entered = Promise.withResolvers<void>(); const released = Promise.withResolvers<void>(); heldStructureRead = { entered, released }; return { entered: entered.promise, release: () => released.resolve() }; }, startCalculator: (fromOperand = false, expressionDelay = 1) => { calculatorStep = fromOperand ? -1 : 0; delayedExpressionReads = fromOperand ? expressionDelay : 0; }, setNativeFocus: (value: boolean) => { nativeFocus = value; }, setTask: (taskId: string) => { activeTaskId = taskId; }, setFailure: (value: typeof failure) => { failure = value; }, setUnlabeled: () => { unlabeled = true; }, setObservedLabel: (value: string) => { observedLabel = value; },
     setCompleteStructure: () => { completeStructure = true; },
     showPopup: () => { ownedPopup = true; },
-    setOwnerGoal: (goal: string) => { ownerGoal = goal; },
     setPopupCaptureFallback: () => { popupCaptureFallback = true; },
     setSelected: (value: boolean | undefined) => { selectedState = value; },
     setControlType: (role: string, actions = ["invoke"]) => { controlRole = role; controlActions = actions; },
@@ -174,20 +171,6 @@ test("computer observations label UIA/OCR text and pixels as untrusted evidence"
   } finally { f.close(); }
 });
 
-test("the broker blocks an injected Submit button despite model-provided intent", async () => {
-  const f = await fixture(); try {
-    f.setObservedLabel("Submit");
-    f.setOwnerGoal("Play the video and report its title");
-    const observed = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
-    const result = await f.call("m9r_computer_action", { action: {
-      ...click(observed.target, "injected-submit", observed.observation.controls[0]!.ref),
-      intent: { mode: "submit", allowAdvance: true, allowSubmit: true },
-    } });
-    assert.equal(result.result.dispatchStatus, "not-dispatched");
-    assert.match(result.result.error?.message ?? "", /owner's task did not explicitly request/);
-    assert.equal(f.calls.filter(call => call.kind === "click_element").length, 0);
-  } finally { f.close(); }
-});
 
 test("isolated-browser tools remain unregistered even if the retired opt-in variable is set", async () => {
   const temp = resolve(".test-tmp"); mkdirSync(temp, { recursive: true });
@@ -304,20 +287,15 @@ test("post-action pixel captures are paired with a fresh accessibility structure
   } finally { f.close(); }
 });
 
-test("a stale element reference rebases only to the same unique enabled control in the same window", async () => {
+test("a retired opaque ref never guesses a replacement by label",async()=>{
   const f = await fixture(); try {
     const observed = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
     const refreshed = await f.call("m9r_computer_action", { action: { kind: "observe", operationId: "stable-control-refresh",
       targetId: observed.target.targetId, targetRevision: observed.target.revision } });
     assert.notEqual(refreshed.target.revision, observed.target.revision);
     const result = await f.call("m9r_computer_action", { action: click(observed.target, "stable-control-rebase", observed.observation.controls[0]!.ref) });
-    assert.equal(result.result.dispatchStatus, "dispatched");
-    assert.equal(result.result.error, undefined);
-    const dispatchedClick = [...f.actionsSent].reverse().find((entry) => (entry as { kind?: string }).kind === "click_element") as { ref?: string } | undefined;
-    assert.equal(dispatchedClick?.ref, "uia:2",
-      "dispatch must use the current native locator resolved from stable identity");
-    assert.notEqual(result.target.revision, observed.target.revision,
-      "the action response should carry a fresh post-dispatch observation revision");
+    assert.equal(result.result.dispatchStatus,"not-dispatched");
+    assert.equal(f.actionsSent.some(a=>(a as {kind:string}).kind==="click_element"),false);
   } finally { f.close(); }
 });
 
@@ -338,15 +316,15 @@ test("a button that remains enabled after dispatch allows the next action using 
   } finally { f.close(); }
 });
 
-test("a button click still requires review if the control becomes disabled", async () => {
+test("T1131 a click that disables a button does not lock the next operation", async () => {
   const f = await fixture(); try {
     const observed = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });
     f.disableControl();
     const result = await f.call("m9r_computer_action", { action: click(observed.target, "button-review-disabled", observed.observation.controls[0]!.ref) });
     assert.equal(result.result.dispatchStatus, "dispatched");
-    assert.equal(result.result.error?.code, "post-action-review-required");
-    assert.equal(Reflect.get(result,"recovery")?.reason,"control-changed");
-    assert.equal(Reflect.get(result,"review")?.revision,result.target.revision);
+    assert.equal(result.result.error,undefined);
+    const next=await f.call("m9r_computer_action",{action:{kind:"key",key:"Escape",operationId:"escape",targetId:result.target.targetId,targetRevision:result.target.revision}});
+    assert.equal(next.result.dispatchStatus,"dispatched");
   } finally { f.close(); }
 });
 
@@ -395,18 +373,18 @@ test("ordinary text field and toggle clicks continue from a fresh non-contradict
   }
 });
 
-test("repeating a stale handle gets one observation and no blind click", async () => {
+test("repeating a stale handle returns the same typed refusal without a blind click",async()=>{
   const f = await fixture(); try {
     const observed = await f.call("m9r_computer_observe", { target:"app-window", appWindowHandle });
     const stale = { ...observed.target, revision: "never-issued" };
     const first = await f.call("m9r_computer_action", { action: click(stale,"first-stale") });
-    assert.ok(first.observation);
+    assert.equal(first.result.dispatchStatus,"not-dispatched");
     const calls = f.calls.length;
     const repeated = await f.call("m9r_computer_action", { action: click(stale,"second-stale") });
     assert.equal(f.calls.length, calls);
     assert.equal(f.calls.some(call => call.kind === "click_element"), false);
     assert.equal(Reflect.get(first,"recovery")?.decision, "re_observe_and_replan");
-    assert.equal(Reflect.get(repeated,"recovery")?.decision, "fail_fast_and_report");
+    assert.equal(Reflect.get(repeated,"recovery")?.decision, "re_observe_and_replan");
   } finally { f.close(); }
 });
 
@@ -665,80 +643,6 @@ test("desktop text-then-Enter batches require a selected exact app target and ne
   } finally { f.close(); }
 });
 
-test("background button sequence continues from the applied Calculator operator", async () => {
-  const f = await fixture();
-  try {
-    f.startCalculator();
-    const { target } = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle, mode: "background" });
-    const input = { targetId: target.targetId, targetRevision: target.revision, sequenceId: "continue-multiplication",
-      steps: [
-        { buttonLabel: "Four", expectedLabel: "Display is 4" },
-        { buttonLabel: "Three", expectedLabel: "Display is 43" },
-        { buttonLabel: "Equals", expectedLabel: "Display is 5,461" },
-      ] };
-    const result = await f.call("m9r_background_buttons", input);
-    const sequence = (result as unknown as { sequence: { completed: number; total: number; status: string; stepChanges: Array<{ revision: string; axDiff: { status: string } }> } }).sequence;
-    assert.equal(sequence.completed, 3);
-    assert.equal(sequence.total, 3);
-    assert.equal(sequence.status, "verified");
-    assert.equal(sequence.stepChanges.length, 3);
-    assert.ok(sequence.stepChanges.every(step => step.revision && step.axDiff?.status), "each batched action includes its compact AX change summary and fresh revision");
-    assert.equal(f.calls.filter(call => call.kind === "click_element").length, 3);
-    await f.call("m9r_background_buttons", input);
-    assert.equal(f.calls.filter(call => call.kind === "click_element").length, 3);
-  } finally { f.close(); }
-});
-test("background button refusal identifies the incompatible mode and forbids blind retry", async () => {
-  const f = await fixture();
-  try {
-    const { target } = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle, mode: "owner-preview" });
-    const result = await f.call("m9r_background_buttons", { targetId: target.targetId, targetRevision: target.revision,
-      sequenceId: "wrong-mode", steps: [{ buttonLabel: "One", expectedLabel: "Display is 1" }] });
-    const reason = (result as unknown as { sequence: { reason: string; completed: number } }).sequence;
-    assert.equal(reason.completed, 0);
-    assert.match(reason.reason, /not in background mode/i);
-    assert.match(reason.reason, /Do not retry/i);
-    assert.equal(f.calls.some((call) => call.kind === "click_element"), false);
-  } finally { f.close(); }
-});
-test("background sequence preserves exact checks when available without invoking buttons twice", async () => {
-  const f = await fixture();
-  try {
-    f.startCalculator(true);
-    const { target } = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle, mode: "background" });
-    const result = await f.call("m9r_background_buttons", {
-      targetId: target.targetId, targetRevision: target.revision, sequenceId: "full-multiply",
-      steps: [
-        { buttonLabel: "Multiply by", expectedLabel: "127 ×" },
-        { buttonLabel: "Four", expectedLabel: "Display is 4" },
-        { buttonLabel: "Three", expectedLabel: "Display is 43" },
-        { buttonLabel: "Equals", expectedLabel: "Display is 5461" },
-      ],
-    });
-    const sequence = (result as unknown as { sequence: { completed: number; total: number; status: string; stepChanges: Array<unknown> } }).sequence;
-    assert.equal(sequence.completed, 4);
-    assert.equal(sequence.total, 4);
-    assert.ok(sequence.status === "verified" || sequence.status === "observed");
-    assert.equal(sequence.stepChanges.length, 4);
-    assert.equal(f.calls.filter(call => call.kind === "click_element").length, 4);
-  } finally { f.close(); }
-});
-test("background sequence proceeds as observed when no specialized effect label is available", async () => {
-  const f = await fixture();
-  try {
-    const { target } = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle, mode: "background" });
-    const result = await f.call("m9r_background_buttons", {
-      targetId: target.targetId, targetRevision: target.revision, sequenceId: "generic-observed-effect",
-      steps: [{ buttonLabel: "Action", expectedLabel: "A specialized proof label unavailable in this UI" }],
-    });
-    const sequence = (result as unknown as { sequence: { completed: number; status: string; stepChanges: Array<{ effectStatus: string }> } }).sequence;
-    assert.equal(sequence.completed, 1);
-    assert.equal(sequence.status, "observed");
-    assert.equal(sequence.stepChanges[0]?.effectStatus, "observed");
-    assert.equal(f.calls.filter(call => call.kind === "click_element").length, 1);
-  } finally { f.close(); }
-});
-
 test("local selection proof follows stable identity across rotated refs",async()=>{
   const f=await fixture();
   try {
@@ -756,7 +660,7 @@ test("navigation uses only the identified owner-preview address field",async()=>
  for(const address of [false,true]){
    const f=await fixture();
    try{
-     if(address)f.markAddress();
+    if(address)f.markAddress();
      f.setNativeFocus(true);
      f.setControlType("Edit",["setValue"]);
      const {target}=await f.call("m9r_computer_observe",{target:"app-window",appWindowHandle,mode:"owner-preview"});

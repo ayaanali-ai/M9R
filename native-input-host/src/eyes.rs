@@ -157,6 +157,7 @@ enum Step {
     Resolve(Value),
     Target(i32,i32,String,i32),
     Navigate(i32,i32,String,String),
+    BrowserAddress(String),
     Type(i32,i32,String,String,Option<String>),
     Click(i32, i32),
     Move(i32, i32),
@@ -309,10 +310,22 @@ fn focus(hwnd: HWND, pid: u32) -> Option<usize> {
 }
 #[path="eyes_plan.rs"]
 mod plan;
+fn navigate_omnibox(hwnd: HWND, pid: u32, url: &str, epoch: u64) -> Result<(), String> {
+    let ready=|| focus(hwnd,pid).is_some() && crate::win32::physical_input_epoch().ok()==Some(epoch);
+    let chord=|keys:&[&str]| {
+        if !ready(){return Err("browser lost focus or owner input".to_string());}
+        crate::win32::send_key_combo(&crate::win32::key_specs_for_names(keys)?).map_err(|e|e.message)
+    };
+    chord(&["Ctrl","L"])?;
+    if !ready(){return Err("navigation interrupted after Ctrl+L".into());}
+    crate::win32::send_unicode_text(url,0,ready).map_err(|e|e.message)?;
+    chord(&["Enter"])
+}
+
 fn dispatch(hwnd: HWND, pid: u32, step: &Step) -> Result<(), String> {
     let focused = focus(hwnd, pid).ok_or("lost foreground")?;
     match *step {
-        Step::Resolve(_) => Err("unresolved step".into()),
+        Step::Resolve(_) | Step::BrowserAddress(_) => Err("unresolved step".into()),
         Step::Target(x,y,ref key,lines) => crate::shell_accessibility::editor::checked(hwnd,x,y,key,|_| {
             if lines==0 {dispatch(hwnd,pid,&Step::Click(x,y))}
             else {crate::win32::post_scroll_to_window(hwnd.0 as _,pid,x,y,-lines,false).map_err(|e|e.message)}
@@ -537,10 +550,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                             match &action {
                                 Step::Target(x,y,..)|Step::Navigate(x,y,..)|Step::Type(x,y,..)|Step::Click(x,y)|Step::Move(x,y)
                                     =>println!("{}",json!({"point":[x,y]})),
+                                Step::BrowserAddress(_) if !crate::windows_stage::platform::chromium(pid) => return Err("not a browser window".into()),
                                 _=>()
                             }
                             attempted=true;
-                            dispatch(hwnd,pid,&action)?;
+                            match &action {
+                                Step::BrowserAddress(url) => navigate_omnibox(hwnd,pid,url,epoch)?,
+                                _ => dispatch(hwnd,pid,&action)?,
+                            }
                         }
                         sent += 1;
                         Ok(())

@@ -46,6 +46,7 @@ export class Foreground {
     const window=w && {...w,title:clean(w.title)};
     const same=w && sameWindow(w,this.window);
     const next=new Map<string,ElementInfo & {id:number}>();
+    const previousIds=new Map<string,number>();
     const changed=[];
     for(const row of frame?.controls??[]){
       if(!row.key || next.has(row.key) || row.rect.width<=0 || row.rect.height<=0)continue;
@@ -56,16 +57,20 @@ export class Foreground {
       const old=same?this.rows.get(row.key):undefined;
       const item={...row,rect:{x:left,y:top,width:right-left,height:bottom-top},name:clean(row.name),id:old?.id??(same?this.previousIds.get(row.key):undefined)??this.next++};
       next.set(row.key,item);
-      if(JSON.stringify(item)!==JSON.stringify(old))changed.push(item);
+      if(!old || item.name!==old.name || item.role!==old.role || item.focus!==old.focus ||
+        item.rect.x!==old.rect.x || item.rect.y!==old.rect.y || item.rect.width!==old.rect.width || item.rect.height!==old.rect.height) changed.push(item);
     }
-    const removed=[...this.rows.values()].filter(r=>!same||!next.has(r.key)).map(r=>r.id);
+    const removed=[];
+    for(const row of this.rows.values())if(!same || !next.has(row.key)){
+      removed.push(row.id);if(same)previousIds.set(row.key,row.id);
+    }
     const moved=JSON.stringify(window)!==JSON.stringify(this.window);
-    this.previousIds=new Map(same?[...this.rows].map(([key,row])=>[key,row.id]):[]);
+    this.previousIds=previousIds;
     this.window=window;this.rows=next;
     if(moved||changed.length||removed.length)return {window,changed,removed};
   }
   control(id:number,target?:WindowTarget,editor=false){
-    const row=uniqueControl(this.rows.values(),String(id),r=>String(r.id));
+    const row=[...this.rows.values()].find(c=>c.id===id);
     if(!row || !this.window || (target && !sameWindow(target,this.window)))
       throw Error("UIA target expired or belongs to a different foreground window");
     if(editor && (!row.key.startsWith("[") || !["edit","document","combobox"].includes(row.role)))

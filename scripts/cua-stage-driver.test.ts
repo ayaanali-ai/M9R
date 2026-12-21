@@ -127,19 +127,7 @@ test("semantic activation carries state-pattern readback and marks a no-op as a 
   } finally { await driver.shutdown(); }
 }));
 
-test("a ref survives a few intervening reads of the same window, not just the single latest one", async () => withRoot(async root => {
-  // Regression for a real click-target-resolution refusal (T324): refs are
-  // snapshot-local, and each window's observation cache used to hold only its
-  // single latest generation, replaced wholesale on every accessibility-read
-  // -- including the routine pre/post-dispatch reads every other action does
-  // on its own, not just an explicit read_structure call. A ref the agent is
-  // still holding from one capture would stop resolving the instant any
-  // later, unrelated read ran for that same window, even with the control
-  // completely unchanged -- confirmed live: a click_element call failed
-  // instantly, "no input was sent," with nothing in that task's record
-  // showing any real UI change. A short bounded history of recent
-  // generations lets the ref be reconciled against the generation it
-  // actually came from, instead of only ever the most recent one.
+test("only the latest raw ref authorizes dispatch on the selected window",async()=>withRoot(async root=>{
   await registerStage(root);
   const calls: Array<{method: string; value?: unknown}> = [];
   const element = { elementIndex: BigInt(0), elementToken: "walk1:0", role: "Button", depth: 1, label: "Search", enabled: true,
@@ -155,12 +143,12 @@ test("a ref survives a few intervening reads of the same window, not just the si
   element.elementToken = "walk2:0";
   await driver.readStructure("stage");
   element.elementToken = "walk3:0";
-  await driver.readStructure("stage");
-  assert.equal((await driver.describeElementTarget("stage", ref, {}))?.label, "Search",
-    "the money gate still describes the same real control after two later, unrelated observations");
-  await driver.clickElement("stage", ref, undefined, { expectedRole: "Button", expectedLabel: "Search" });
+  const fresh=await driver.readStructure("stage");
+  assert.equal(await driver.describeElementTarget("stage",ref,{}),undefined);
+  await assert.rejects(driver.clickElement("stage",ref),{code:"control-missing"});
+  await driver.clickElement("stage",fresh.elements[0]!.ref,undefined,{expectedRole:"Button",expectedLabel:"Search"});
   assert.ok(nativeFixture(root).calls.some((call) => call.op === "invokeWindowElement"),
-    "the real click dispatch also still resolves the same ref");
+    "the current locator is still usable");
   await driver.shutdown();
 }));
 
@@ -2527,7 +2515,7 @@ test("UIA refs position the M9R cursor from fresh screen bounds without a pre-ac
   await driver.shutdown();
 }));
 
-test("UIA scroll-container refs expose progress and move one headless increment with post-action evidence", async () => withRoot(async root => {
+test("T1131 foreground scroll uses one wheel event without a ScrollPattern preflight", async () => withRoot(async root => {
   await registerStage(root);
   const calls: Array<{ method: string; value?: unknown }> = [];
   const driver = createCuaStageDriver({ stage: stageDependencies(root),
@@ -2540,19 +2528,11 @@ test("UIA scroll-container refs expose progress and move one headless increment 
   const observation = await driver.readStructure("stage");
   assert.equal(observation.elements[0]?.actions?.includes("scroll"), true);
   assert.equal(observation.elements[0]?.scroll?.vertical.percent, 20);
-  const beforeCaptureCount = nativeFixture(root).calls.filter(call => call.op === "captureWindow").length;
-  const result = await driver.scrollElement("stage", observation.elements[0]!.ref, "down");
-  assert.equal(result.outcome.status, "confirmed");
-  assert.match(result.outcome.summary ?? "", /one small down increment; position 25\.0%/);
-  const native = nativeFixture(root).calls;
-  const request = native.find((call) => call.op === "invokeWindowElement" && call.action === "scroll");
-  assert.equal(request?.direction, "down");
-  assert.equal(request?.granularity, "small");
-  assert.equal(native.some((call) => ["bringToForeground", "sendScroll"].includes(String(call.op))), false,
-    "the semantic ScrollPattern route does not touch the physical pointer or target focus");
-  const afterCaptureCount = native.filter(call => call.op === "captureWindow").length;
-  assert.equal(afterCaptureCount - beforeCaptureCount, 0,
-    "scroll_element is a semantic UIA action and defaults to structured evidence without a pixel screenshot, same as click_element/replace_element");
+  const result=await driver.scrollElement("stage",observation.elements[0]!.ref,"down");
+  assert.equal(result.outcome.status,"unverified");
+  const native=nativeFixture(root).calls;
+  assert.equal(native.filter(c=>c.op==="postScrollToWindow").length,1);
+  assert.equal(native.some(c=>c.op==="invokeWindowElement"),false);
   await driver.shutdown();
 }));
 
@@ -2583,7 +2563,7 @@ test("a UIA scroll request with no progress is reported as partial and is not re
           vertical: { scrollable: true, percent: 100, viewSize: 35 } }, frame: { x: 120, y: 70, w: 80, h: 60 } }] } }) as never });
 
   const observation = await driver.readStructure("stage");
-  const result = await driver.scrollElement("stage", observation.elements[0]!.ref, "down");
+  const result = await driver.scrollElement("stage", observation.elements[0]!.ref, "down",undefined,{deliveryMode:"background",semanticOnly:true});
   assert.equal(result.outcome.status, "partial");
   assert.match(result.outcome.summary ?? "", /no position change/);
   const native = nativeFixture(root).calls;
@@ -3197,8 +3177,9 @@ test("Chrome unlabeled thumbnail passes approval lookup and click, drift has typ
   try{
     const item=(await driver.readStructure("stage",undefined,true)).elements.find(e=>e.role==="group")!;
     assert.ok(await driver.describeElementTarget("stage",item.ref,item));
-    const click=()=>driver.clickElement("stage",item.ref,undefined,{expectedRole:item.role,expectedLabel:item.label});
-    await click();
+    let ref=item.ref;
+    const click=()=>driver.clickElement("stage",ref,undefined,{expectedRole:item.role,expectedLabel:item.label});
+    ref=(await click()).capture.structure!.elements.find(e=>e.role==="group")!.ref;
     button.enabled=false;
     await assert.rejects(click,{code:"control-disabled"});
     elements.pop();
@@ -3221,7 +3202,7 @@ test("Section 6-5: an owner-preview element click on a page with a complete tree
   assert.equal(wholeTreeReads(fixture.calls).length, 1);
   assert.equal(wholeTreeReads(fixture.calls)[0]!.maxElements, 64, "and that one walk is the bounded post-action read");
   assert.equal(proof.capture.structure?.status, "complete");
-  await driver.clickElement("stage", ref, undefined, { deliveryMode: "owner-preview", captureOnSuccess: true });
+  await driver.clickElement("stage", proof.capture.structure!.elements.find(e=>e.label==="Archive")!.ref, undefined, { deliveryMode: "owner-preview", captureOnSuccess: true });
   assert.equal(fixture.calls.filter((call) => call.op === "captureWindow").length, 1, "an explicit request still gets them");
   await driver.shutdown();
 }));
@@ -3282,7 +3263,8 @@ test("T1124 complete browser toolbar with sparse document children needs paired 
     assert.ok(seen.fallbackCapture?.dataUrl);
     assert.equal(wholeTreeReads(fixture.calls).length,1);
     elements.push(...Array.from({length:8},(_,i)=>row("Hyperlink","Card "+i,[3,i+1])));
-    assert.equal((await driver.readStructure("stage",undefined,true)).fallbackCapture,undefined);
+    assert.ok((await driver.readStructure("stage",undefined,true)).fallbackCapture?.dataUrl);
+    assert.equal(wholeTreeReads(fixture.calls).length,2);
   }finally{await driver.shutdown();}
 }));
 

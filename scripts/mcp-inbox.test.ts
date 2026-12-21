@@ -149,7 +149,8 @@ test("desktop stage MCP tools default to the current owner desktop", async () =>
   const t = await setup();
   try {
     const tools = (t.server as unknown as ToolServer)._registeredTools;
-    for (const name of ["m9r_stage_prepare", "m9r_stage_action", "m9r_stage_app"]) {
+    assert.equal(tools.m9r_stage_action,undefined);
+    for (const name of ["m9r_stage_prepare", "m9r_stage_app"]) {
       const shape = (tools[name]?.inputSchema as { shape?: Record<string, { parse(value: unknown): unknown }> } | undefined)?.shape;
       assert.equal(shape?.mode?.parse(undefined), name === "m9r_stage_prepare" ? "owner-preview" : undefined);
       assert.match(tools[name]?.description ?? "", /owner-preview/);
@@ -213,11 +214,9 @@ test("Section 6-5: a launch that carries no capture still says to observe next",
   } finally { t.done(); }
 });
 
-test("public stage-action schema exposes popup capture and native filename editing without enabling popup structure routing", async () => {
-  const t = await setup();
-  try {
-    const tools = (t.server as unknown as ToolServer)._registeredTools;
-    const action = (tools["m9r_stage_action"]?.inputSchema as { shape?: { action?: { parse(value: unknown): unknown } } } | undefined)?.shape?.action;
+test("broker permits popup input and refuses popup structure reads",async()=>{
+  const {parseTaskStageAction:parse}=await import("../src/lib/native/task-stage-actions");
+  const action={parse};
     assert.ok(action);
     assert.deepEqual(action.parse({ kind: "capture", view: "popup" }), { kind: "capture", view: "popup" });
     assert.deepEqual(action.parse({ kind: "click", view: "popup", x: 45, y: 20 }), { kind: "click", view: "popup", x: 45, y: 20 });
@@ -225,34 +224,15 @@ test("public stage-action schema exposes popup capture and native filename editi
       { kind: "type", view: "popup", mode: "replace", x: 70, y: 22, text: "M9R-demo-smoke.txt" });
     assert.deepEqual(action.parse({ kind: "press_key", view: "popup", key: "Enter" }), { kind: "press_key", view: "popup", key: "Enter" });
     assert.throws(() => action.parse({ kind: "read_structure", view: "popup" }));
-    assert.match(tools["m9r_stage_action"]?.description ?? "", /view=popup[\s\S]*modal dialog[\s\S]*popup-local coordinates/);
-    assert.match(tools["m9r_stage_action"]?.description ?? "", /prefer current tree actions[\s\S]*semantic UIA and WM_CHAR routes run in the background first/);
-    assert.match(tools["m9r_stage_action"]?.description ?? "", /approval applies to the same task and target until owner input, mode, task, or session changes/);
-    assert.match(tools["m9r_stage_action"]?.description ?? "", /Explicit background mode never falls back to physical input or activates a window/);
-    assert.match(tools["m9r_stage_action"]?.description ?? "", /Save As dialog must already be open[\s\S]*Ctrl\+Shift\+S/);
-  } finally { t.done(); }
 });
 
-test("T808/T809: save_as accepts destinationPath with no view, and kind:key is press_key, without loosening anything else", async () => {
-  const sent: unknown[] = [];
-  const t = await setup({ web: { taskStageAction: async (_token, _task, action) => { sent.push(action); return { ok: true, result: { actionExecuted: true } }; } } });
-  try {
-    const work = (await t.store.addTask({ from: "you", to: "codex", goal: "Save in Notepad", origin: "human_typed", idempotencyKey: "save-as-alias" })).task;
-    await t.store.markDelivered([work.id], "x1");
-    const tool = (t.server as unknown as ToolServer)._registeredTools["m9r_stage_action"]!;
-    const schema = (tool.inputSchema as { shape?: { action?: { parse(value: unknown): unknown; safeParse(value: unknown): { success: boolean } } } }).shape!.action!;
-    const path = "C:\\tmp\\m9r-live-test01.txt";
-    const run = async (action: unknown) => tool.handler({ token: t.codex, taskId: work.id, appWindowHandle, operationId: `alias-${sent.length}`, action: schema.parse(action) });
-    await run({ kind: "save_as", destinationPath: path });
-    await run({ kind: "save_as", path });
-    await run({ view: "app", kind: "key", key: "ENTER" });
-    assert.deepEqual(sent, [{ kind: "save_as", view: "app", path }, { kind: "save_as", view: "app", path }, { kind: "press_key", view: "app", key: "ENTER" }]);
-    for (const bad of [{ kind: "save_as", path, destinationPath: "C:\\tmp\\other.txt" }, { kind: "save_as" }, { kind: "save_as", view: "desktop", path }])
-      assert.equal(schema.safeParse(bad).success, false, JSON.stringify(bad));
-  } finally { t.done(); }
+test("the broker rejects Save As without a valid target and absolute path",async()=>{
+  const {parseTaskStageAction:parse}=await import("../src/lib/native/task-stage-actions");
+  assert.throws(()=>parse({kind:"save_as",view:"desktop",path:"C:\\tmp\\file.txt"}));
+  assert.throws(()=>parse({kind:"save_as",view:"app"}));
 });
 
-test("Section 6-5: m9r_stage_action answers with the numbered list, not the 40-60 KB element array, and its numbers work in the next call", async () => {
+test("Section 6-5: m9r_computer_action answers with the numbered list, not the 40-60 KB element array, and its numbers work in the next call", async () => {
   const label = (index: number) => `Inbox message number ${index} from a sender with an ordinary length subject line`;
   let generation = 0; let status = "complete"; let outcome: Record<string, unknown> = { status: "unverified" };
   const sent: Array<Record<string, unknown>> = [];
@@ -270,11 +250,15 @@ test("Section 6-5: m9r_stage_action answers with the numbered list, not the 40-6
     const work = (await t.store.addTask({ from: "you", to: "codex", goal: "Read my mail", origin: "human_typed", idempotencyKey: "stage-action-compact" })).task;
     await t.store.markDelivered([work.id], "x1");
     const tools = (t.server as unknown as ToolServer)._registeredTools; let step = 0;
-    const stage = async (action: Record<string, unknown>) => {
-      const reply = await tools.m9r_stage_action!.handler({ token: t.codex, taskId: work.id, mode: "owner-preview", appWindowHandle, operationId: `compact-${++step}`, action: { view: "app", ...action } });
-      return { text: reply.content[0]!.text, body: JSON.parse(reply.content[0]!.text), images: reply.content.filter((block) => block.type === "image").length };
-    };
     const seen = JSON.parse(await t.call("m9r_computer_observe", { token: t.codex, taskId: work.id, target: "app-window", mode: "owner-preview", appWindowHandle }));
+    let current=seen.target;
+    const stage=async(action:Record<string,unknown>)=>{
+      const observe=action.kind!=="click_element";
+      const reply=observe?await tools.m9r_computer_observe.handler({token:t.codex,taskId:work.id,appWindowHandle,target:"app-window",includeScreenshot:action.kind==="capture"},{requestId:++step}):
+        await tools.m9r_computer_action.handler({token:t.codex,action:{kind:"click",targetId:current.targetId,targetRevision:current.revision,operationId:"click-"+(++step),locator:{kind:"element",ref:action.ref,snapshotId:current.revision}}},{requestId:step});
+      const text=reply.content[0]!.text,body=JSON.parse(text);current=body.target;
+      return {text,body,images:reply.content.filter(b=>b.type==="image").length};
+    };
     const numberFor = (tree: string, index: number) => tree.split("\n").find((line) => line.includes(`"${label(index)}"`) || line.includes(label(index)))!.trim().split(".")[0]!;
     const before = sent.length;
     const clicked = await stage({ kind: "click_element", ref: numberFor(seen.observation.numberedTree, 7) });
@@ -283,7 +267,7 @@ test("Section 6-5: m9r_stage_action answers with the numbered list, not the 40-6
     assert.ok(!clicked.text.includes('"elements"') && !clicked.text.includes("stableIdentity"), clicked.text.slice(0, 600));
     assert.ok(clicked.text.length < 24_000, `${clicked.text.length} bytes`);
     assert.equal(clicked.images, 0);
-    assert.equal(clicked.body.result.operationReceipt.status, "applied", "the receipt and outcome are untouched");
+    assert.equal(clicked.body.result.dispatchStatus,"dispatched");
     const { target, observation } = clicked.body;
     assert.equal(target.targetId, seen.target.targetId, "the same window keeps one target across both tools");
     await stage({ kind: "click_element", ref: numberFor(observation.numberedTree, 9) });
@@ -301,106 +285,68 @@ test("Section 6-5: m9r_stage_action answers with the numbered list, not the 40-6
       targetId:frame.body.target.targetId,targetRevision:frame.body.target.revision,locator:{kind:"point",x:450,y:775,coordinateSpace:"target-local"}}}));
     assert.equal(point.result.dispatchStatus,"dispatched",JSON.stringify(point.result.error));
     assert.equal(sent.at(-1)?.kind,"click");
-    outcome = { status: "confirmed", valueConfirmed: true };
-    assert.equal((await stage({ kind: "replace_element", ref: "uia:1-g1", text: "x" })).images, 0, "an edit Windows read back as exact needs no picture of a half-loaded page");
   } finally { t.done(); }
 });
 
 test("desktop stage input derives a private one-shot receipt ID from the MCP request identity", async () => {
   let receivedOperationId = "";
   const web: WebBrokerClient = {
-    taskStageAction: async (_token, _taskId, _action, _mode, operationId) => {
+    taskStageApp: async (_token, _taskId, _action, _mode, operationId) => {
       receivedOperationId = operationId ?? "";
       return { ok: true, result: { operationReceipt: { status: "applied" }, actionExecuted: true } };
     },
   };
   const t = await setup({ web });
   try {
-    const handler = (t.server as unknown as ToolServer)._registeredTools["m9r_stage_action"]!.handler as (
+    const handler = (t.server as unknown as ToolServer)._registeredTools["m9r_stage_app"]!.handler as (
       args: unknown,
       extra: { requestId: string | number },
     ) => Promise<{ content: Array<{ type: string; text: string }> }>;
-    const result = await handler({ token: t.codex, taskId: "T1", action: { kind: "cursor", x: 2, y: 3 } }, { requestId: 17 });
+    const result = await handler({ token: t.codex, taskId: "T1", operation:"select",appId:"notepad" }, { requestId: 17 });
     assert.match(receivedOperationId, /^[a-f0-9]{64}$/);
     assert.match(result.content[0]?.text ?? "", /"status":"applied"/);
-    await handler({ token: t.codex, taskId: "T1", operationId: "task1-click1", action: { kind: "cursor", x: 2, y: 3 } }, { requestId: 18 });
+    await handler({ token: t.codex, taskId: "T1", operationId: "task1-click1", operation:"select",appId:"notepad" }, { requestId: 18 });
     assert.equal(receivedOperationId, "task1-click1", "an explicit operation identity survives a new MCP request");
   } finally { t.done(); }
 });
 
-test("stage press_key with modifiers dispatches the same exact-window hotkey contract", async () => {
-  const actions: unknown[] = [];
-  const t = await setup({ web: { taskStageAction: async (_token, _taskId, action) => { actions.push(action); return { ok: true }; } } });
-  try {
-    const work = (await t.store.addTask({ from: "you", to: "codex", goal: "Open file", origin: "human_typed", idempotencyKey: "key-alias" })).task;
-    await t.store.markDelivered([work.id], "x1");
-    const args = { token: t.codex, taskId: work.id, appWindowHandle, operationId: "open-key", action: { kind: "press_key", key: "o", modifiers: ["Control"], view: "app" } };
-    const schema = (t.server as unknown as ToolServer)._registeredTools.m9r_stage_action.inputSchema as { safeParse(value: unknown): { success: boolean } };
-    assert.equal(schema.safeParse(args).success, true, "the public schema accepts the rehearsal's modifier syntax");
-    await t.call("m9r_stage_action", args);
-    assert.deepEqual(actions, [{ kind: "hotkey", keys: ["Ctrl", "o"], view: "app" }]);
-  } finally { t.done(); }
+test("computer hotkeys reach the same observed window as a single chord",async()=>{
+  const actions:unknown[]=[];
+  const t=await setup({web:{prepareTaskStage:async()=>({ok:true}),taskStageAction:async(_token,_id,action)=>{
+    if((action as {kind:string}).kind==="read_structure")return {ok:true,result:{status:"complete",elements:[],capturedAt:new Date().toISOString()}};
+    actions.push(action);return {ok:true};
+  }}});
+  try{
+    const {task}=await t.store.addTask({from:"you",to:"codex",goal:"Open file",origin:"human_typed",idempotencyKey:"key-alias"});
+    await t.store.markDelivered([task.id],"x1");
+    const {target}=JSON.parse(await t.call("m9r_computer_observe",{token:t.codex,taskId:task.id,target:"app-window",appWindowHandle}));
+    await t.call("m9r_computer_action",{token:t.codex,action:{kind:"key",key:"o",modifiers:["Control"],targetId:target.targetId,targetRevision:target.revision,operationId:"hotkey"}});
+    assert.deepEqual(actions,[{kind:"hotkey",keys:["Control","o"],view:"app",observationParent:"action"}]);
+  }finally{t.done();}
 });
-
-test("app structure reads request a tree first and retain popup and explicit pixel evidence", async () => {
-  const calls: unknown[] = [];
-  const t = await setup({ web: { taskStageAction: async (_token, _taskId, action) => {
-    calls.push(action);
-    return { ok: true, result: { status: "complete", elements: [] } };
-  } } });
-  try {
-    const work = (await t.store.addTask({ from: "you", to: "codex", goal: "Inspect", origin: "human_typed", idempotencyKey: "tree-choice" })).task;
-    await t.store.markDelivered([work.id], "x1");
-    const action = { kind: "read_structure", view: "app" };
-    const args = { token: t.codex, taskId: work.id, appWindowHandle, action, operationId: "tree-choice" };
-    await t.call("m9r_stage_action", args);
-    await t.call("m9r_stage_action", { ...args, includeScreenshot: true });
-    assert.deepEqual(calls, [{ ...action, preferStructureOnly: true, preservePopupEvidence: true }, action]);
-  } finally { t.done(); }
-});
-
-test("legacy stage images are optional without suppressing error recovery evidence", async () => {
-  let ok = true;
-  const t = await setup({ web: { taskStageAction: async () => ({ ok, result: { capture: { dataUrl: "data:image/png;base64,eA==", width: 10, height: 10,
-    ownedPopups: [{ dataUrl: "data:image/png;base64,eQ==" }] } } }) } });
-  try {
-    const work = (await t.store.addTask({ from: "you", to: "codex", goal: "Inspect controls", origin: "human_typed", idempotencyKey: "image-choice" })).task;
-    await t.store.markDelivered([work.id], "x1");
-    const handler = (t.server as unknown as ToolServer)._registeredTools.m9r_stage_action.handler;
-    const args = { token: t.codex, taskId: work.id, appWindowHandle, action: { kind: "read_structure", view: "app" }, operationId: "image-choice" };
-    assert.equal((await handler(args)).content.filter(block => block.type === "image").length, 2);
-    const compact = await handler({ ...args, includeScreenshot: false });
-    assert.equal(compact.content.some(block => block.type === "image"), false);
-    assert.match(compact.content[0].text, /not-requested/);
-    ok = false;
-    assert.equal((await handler({ ...args, includeScreenshot: false })).content.filter(block => block.type === "image").length, 2);
-  } finally { t.done(); }
-});
-
 test("native stage actions leave surface-scoped revision tracking to the owner broker", async () => {
   const receivedRevisions: Array<number | undefined> = [];
   let nextRevision = 0;
   const web: WebBrokerClient = {
+    prepareTaskStage: async()=>({ok:true}),
     taskStageAction: async (_token, _taskId, _action, _mode, _operationId, expectedMutationRevision) => {
       receivedRevisions.push(expectedMutationRevision);
       nextRevision += 1;
-      return { ok: true, result: { actionExecuted: true, mutationRevision: nextRevision } };
+      return {ok:true,result:{status:"complete",elements:[],capturedAt:new Date().toISOString(),mutationRevision:nextRevision}};
     },
   };
   const t = await setup({ web });
   try {
     const work = (await t.store.addTask({ from: "you", to: "codex", goal: "Click the button", origin: "human_typed", idempotencyKey: "stage-revision" })).task;
     await t.store.markDelivered([work.id], "x1");
-    const handler = (t.server as unknown as ToolServer)._registeredTools["m9r_stage_action"]!.handler as (
-      args: unknown, extra: { requestId: string | number }) => Promise<{ content: Array<{ type: string; text: string }> }>;
-    // A first action on a session's stage has nothing to compare against yet.
-    await handler({ token: t.codex, taskId: work.id, appWindowHandle, operationId: "stage-rev-1", action: { kind: "capture", view: "app" } }, { requestId: 1 });
+    const handler=(target:string)=>t.call("m9r_computer_observe",{token:t.codex,taskId:work.id,target,...(target==="app-window"?{appWindowHandle}:{})});
+    await handler("app-window");
     assert.equal(receivedRevisions[0], undefined, "the first action on a fresh stage has no prior observation to carry forward");
     // The owner broker keys observations by the actual mutation surface. This
     // MCP session must not assign one surface's revision to another surface.
-    await handler({ token: t.codex, taskId: work.id, operationId: "stage-rev-2", action: { kind: "capture", view: "desktop" } }, { requestId: 2 });
+    await handler("desktop");
     assert.equal(receivedRevisions[1], undefined, "a prior app revision must not be sent as a desktop revision");
-    await handler({ token: t.codex, taskId: work.id, operationId: "stage-rev-3", action: { kind: "cursor", x: 3, y: 3 } }, { requestId: 3 });
+    await handler("app-window");
     assert.equal(receivedRevisions[2], undefined, "the broker owns the native surface ledger");
   } finally { t.done(); }
 });
@@ -424,7 +370,7 @@ test("an app observation requests capture only once when the broker returns no p
   } finally { t.done(); }
 });
 
-test("public app observation and append reuse an explicitly attached background target after a refusal", async () => {
+test("public app observation and edit reuse an explicitly attached background target after a refusal", async () => {
   const calls: Array<[string, string | undefined]> = [];
   const t = await setup({ web: {
     taskStageApp: async (_token, _task, app, mode) => {
@@ -440,7 +386,7 @@ test("public app observation and append reuse an explicitly attached background 
       calls.push([kind, mode]);
       if (kind === "read_structure") return { ok: true, result: { status: "complete", capturedAt: new Date().toISOString(),
         elements: [{ ref: "uia:notepad-editor", role: "edit", label: "Editor", enabled: true,
-          actions: ["readValue", "setValue"], rect: { x: 1, y: 2, width: 100, height: 100 } }] } };
+          canReplaceValue:true,actions: ["readValue", "set_value"], rect: { x: 1, y: 2, width: 100, height: 100 } }] } };
       if (kind === "press_key") return { ok: false, error: "No safe background route" };
       assert.equal((action as { ref?: string }).ref, "uia:notepad-editor");
       return { ok: true, result: { outcome: { status: "confirmed" } } };
@@ -453,13 +399,13 @@ test("public app observation and append reuse an explicitly attached background 
     const attached = JSON.parse(await t.call("m9r_stage_app", { ...scope, operation: "launch", appId: "notepad", mode: "background", operationId: "attach" })).result;
     assert.equal(attached.appWindowHandle, appWindowHandle);
     const target = { appWindowHandle: attached.appWindowHandle, mode: attached.mode };
-    assert.match(await t.call("m9r_stage_action", { ...scope, ...target, operationId: "refused",
-      action: { kind: "press_key", view: "app", key: "Enter" } }), /No safe background route/);
     const observed = JSON.parse(await t.call("m9r_computer_observe", { ...scope, ...target, target: "app-window" }));
-    const ref = "1"; // Section 6-2: the production observation is a numbered list; "1" is the first listed control
-    await t.call("m9r_stage_action", { ...scope, ...target, operationId: "append", action: { kind: "append_element", view: "app", ref, text: "New line", separator: "newline" } });
-    assert.deepEqual(calls, [["notepad", "background"], ["press_key", "background"],
-      ["read_structure", "background"], ["append_element", "background"]]);
+    const base={targetId:observed.target.targetId,targetRevision:observed.target.revision};
+    const key=await t.call("m9r_computer_action",{token:t.codex,action:{...base,kind:"key",operationId:"refused",key:"Enter"}});
+    assert.match(key,/background|lease/i);
+    await t.call("m9r_computer_action",{token:t.codex,action:{...base,operationId:"edit",kind:"text",mode:"replace",text:"New line",locator:"1"}});
+    assert.equal(calls.at(-1)?.[0],"replace_element");
+    assert.ok(calls.every(([,mode])=>mode==="background"));
   } finally { t.done(); }
 });
 
@@ -483,38 +429,22 @@ test("structured observation refs work in stage actions without losing native id
     assert.ok(first.observation, JSON.stringify(first));
     const ref = "1";
     assert.match(ref, /^\d+$/, "production observations hand out short numbers (Section 6-2)");
-    const act = (token = t.codex, controlRef = ref, taskId = work.id, mode = "owner-preview") => t.call("m9r_stage_action", {
-      token, taskId, mode, appWindowHandle, operationId: `mapped-${sent.length}`, action: {
-        kind: "click_element", view: "app", ref: controlRef, expectedRole: "edit", expectedLabel: "Note Editor",
-      },
-    });
+    let seq=0;
+    const act=async(token=t.codex,controlRef=ref,seen=first)=>JSON.parse(await t.call("m9r_computer_action",{
+      token,action:{targetId:seen.target.targetId,targetRevision:seen.target.revision,operationId:"mapped-"+(++seq),kind:"click",locator:{kind:"element",ref:controlRef,snapshotId:seen.target.revision}}}));
     await act();
-    assert.deepEqual(sent[0], { action: { kind: "click_element", view: "app", ref: "uia:note-editor",
-      expectedRole: "edit", expectedLabel: "Note Editor" }, revision: 7 });
-    // A stage response must not silently upgrade an older observation's fence.
-    await act();
-    assert.equal(sent[1].revision, 7);
-    await assert.rejects(act(t.claude), /structured control reference/);
-    await assert.rejects(act(t.codex, ref, work.id, "background"), /structured control reference/);
-    const refreshed = await observe();
-    await assert.rejects(act(), /structured control reference/);
-    assert.equal(sent.length, 2, "foreign, wrong-mode, and superseded refs never reach dispatch");
-    await act(t.codex, "uia:legacy-control");
-    assert.equal((sent[2].action as { ref: string }).ref, "uia:legacy-control", "native stage refs remain supported");
-    const freshRef = String(refreshed.observation.numberedTree).split(".")[0]!;
-    for (const action of [
-      { kind: "replace_element", text: "Updated note" },
-      { kind: "scroll_element", direction: "down" },
-    ]) {
-      await t.call("m9r_stage_action", { token: t.codex, taskId: work.id, mode: "owner-preview",
-        appWindowHandle, operationId: `mapped-${sent.length}`, action: { ...action, view: "app", ref: freshRef } });
-      assert.equal((sent.at(-1)!.action as { ref: string }).ref, "uia:note-editor");
-      assert.equal(sent.at(-1)!.revision, 7);
-    }
+    assert.deepEqual(sent[0],{action:{kind:"click_element",view:"app",observationParent:"action",ref:"uia:note-editor",captureOnSuccess:false,expectedRole:"edit",expectedLabel:"Note Editor"},revision:7});
+    const refreshed=await observe();
+    assert.equal((await act(t.claude)).result.dispatchStatus,"not-dispatched");
+    assert.equal((await act()).result.dispatchStatus,"not-dispatched");
+    assert.equal((await act(t.codex,"uia:legacy-control",refreshed)).result.dispatchStatus,"not-dispatched");
+    assert.equal(sent.length,1,"foreign, superseded and arbitrary native refs do not dispatch");
+    const freshRef=String(refreshed.observation.numberedTree).split(".")[0]!;
     const next = (await t.store.addTask({ from: "you", to: "codex", goal: "Different work", origin: "human_typed", idempotencyKey: "other-ref-task" })).task;
     await t.store.markDelivered([next.id], "x1");
-    await assert.rejects(act(t.codex, freshRef, next.id), /structured control reference/);
-    assert.equal(sent.length, 5, "a control from another task must not dispatch");
+    await t.call("m9r_computer_observe",{token:t.codex,taskId:next.id,target:"app-window",appWindowHandle,mode:"background"});
+    assert.equal((await act(t.codex,freshRef,refreshed)).result.dispatchStatus,"not-dispatched");
+    assert.equal(sent.length,1,"a control from another task must not dispatch");
   } finally { t.done(); }
 });
 
@@ -531,12 +461,12 @@ test("fresh visual control references click their observed bounds without invent
     await t.store.markDelivered([work.id], "x1");
     const observed = JSON.parse(await t.call("m9r_computer_observe", { token: t.codex, taskId: work.id, target: "app-window", appWindowHandle, representation: "visual" }));
     const ref = observed.observation.controls[0].ref;
-    const args = { token: t.codex, taskId: work.id, mode: "owner-preview", appWindowHandle, action: { kind: "click_element", view: "app", ref,
-      expectedRole: "button", expectedLabel: "Resize and skew", confirmFocusForeground: true }, operationId: "resize-visual" };
-    await t.call("m9r_stage_action", args);
-    assert.deepEqual(sent, [{ kind: "click", view: "app", x: 40, y: 40, visualFrameId: "visual-frame-1", confirmFocusForeground: true }]);
-    await assert.rejects(t.call("m9r_stage_action", { ...args, action: { ...args.action, expectedLabel: "Different control" } }), /structured control reference/);
-    await assert.rejects(t.call("m9r_stage_action", { ...args, action: { kind: "replace_element", view: "app", ref, text: "No native field" } }), /structured control reference/);
+    const args={targetId:observed.target.targetId,targetRevision:observed.target.revision,locator:{kind:"element",ref,snapshotId:observed.target.revision}};
+    const act=(action:unknown)=>t.call("m9r_computer_action",{token:t.codex,action});
+    await act({...args,operationId:"resize-visual",kind:"click",confirmFocusForeground:true});
+    assert.deepEqual(sent, [{ kind: "click", view: "app", observationParent:"action", x: 40, y: 40, visualFrameId: "visual-frame-1", confirmFocusForeground: true }]);
+    assert.match(await act({...args,kind:"click",operationId:"bad",locator:{...args.locator,ref:"wrong"}}),/not-dispatched/);
+    assert.match(await act({...args,kind:"text",operationId:"bad-text",mode:"replace",text:"No native field"}),/not-dispatched/);
     assert.equal(sent.length, 1);
   } finally { t.done(); }
 });
@@ -544,7 +474,7 @@ test("fresh visual control references click their observed bounds without invent
 test("a paused task ID resolves only to its exact active successor", async () => {
   let receivedTaskId = "";
   const web: WebBrokerClient = {
-    taskStageAction: async (_token, taskId) => { receivedTaskId = taskId; return { ok: true, result: { actionExecuted: true } }; },
+    prepareTaskStage: async (_token, taskId) => { receivedTaskId = taskId; return { ok: true, result: { actionExecuted: true } }; },
   };
   const t = await setup({ web });
   try {
@@ -553,13 +483,13 @@ test("a paused task ID resolves only to its exact active successor", async () =>
     await t.store.pauseTask(first.id);
     const unrelated = (await t.store.addTask({ from: "you", to: "codex", goal: "Open Calculator", origin: "human_typed", idempotencyKey: "paused-unrelated" })).task;
     await t.store.markDelivered([unrelated.id], "x1");
-    const action = { token: t.codex, taskId: first.id, action: { kind: "cursor", x: 2, y: 3 } };
-    await assert.rejects(t.call("m9r_stage_action", action), /no exact active successor/);
+    const action = { token: t.codex, taskId: first.id };
+    await assert.rejects(t.call("m9r_stage_prepare", action), /no exact active successor/);
     assert.equal(receivedTaskId, "");
     const next = (await t.store.addTask({ from: "you", to: "codex", goal: "Do the send task now", origin: "human_typed", idempotencyKey: "paused-b" })).task;
     assert.equal((await t.store.prepareLogicalTaskContext(next.id, first.id, true))?.logicalContext?.workId, first.id);
     await t.store.markDelivered([next.id], "x1");
-    const handler = (t.server as unknown as ToolServer)._registeredTools["m9r_stage_action"]!.handler as (
+    const handler = (t.server as unknown as ToolServer)._registeredTools["m9r_stage_prepare"]!.handler as (
       args: unknown, extra: { requestId: string | number }) => Promise<unknown>;
     await handler(action, { requestId: 1 });
     assert.equal(receivedTaskId, next.id);
@@ -1054,7 +984,7 @@ test("incomplete teammate results are returned, while depth limits and missing s
 
 test("an uncertain receipt stops acting as the pending task, matching the desktop stage's taskActive() exclusion", async () => {
   const dispatched: string[] = [];
-  const t = await setup({ web: { taskStageAction: async (_token, taskId) => {
+  const t = await setup({ web: { prepareTaskStage: async (_token, taskId) => {
     dispatched.push(taskId); return { ok: true, result: { actionExecuted: true } };
   } } });
   try {
@@ -1067,14 +997,14 @@ test("an uncertain receipt stops acting as the pending task, matching the deskto
     (await t.store.recordTaskResult(t.codex, stale.id, "Partial check.", { status: "incomplete", remainingWork: ["Finish."] }));
     assert.equal(t.store.getTask(stale.id)?.receipt?.state, "uncertain");
     await assert.rejects(
-      t.call("m9r_stage_action", { token: t.codex, operationId: "uncertain-op-1", action: { kind: "cursor", x: 2, y: 3 } }),
+      t.call("m9r_stage_prepare", { token: t.codex, operationId: "uncertain-op-1" }),
       /no currently pending task/,
     );
     assert.equal(dispatched.length, 0, "the uncertain task must never be the implicit dispatch target");
 
     const fresh = (await t.store.addTask({ from: "you", to: "codex", goal: "New owner instruction", origin: "human_typed", idempotencyKey: "uncertain-fresh" })).task;
     await t.store.markDelivered([fresh.id], "x1");
-    await t.call("m9r_stage_action", { token: t.codex, operationId: "uncertain-op-2", action: { kind: "cursor", x: 2, y: 3 } });
+    await t.call("m9r_stage_prepare", { token: t.codex, operationId: "uncertain-op-2" });
     assert.equal(dispatched[0], fresh.id, "a fresh task is still selectable once it exists");
   } finally { t.done(); }
 });
@@ -1082,11 +1012,11 @@ test("an uncertain receipt stops acting as the pending task, matching the deskto
 test("verified delivered attempts remain actionable past backlog expiry until the turn ends", async () => {
   let clock = new Date("2026-10-01T12:00:00Z");
   const dispatched: string[] = [];
-  const t = await setup({ now: () => clock, web: { taskStageAction: async (_token, taskId) => {
+  const t = await setup({ now: () => clock, web: { prepareTaskStage: async (_token, taskId) => {
     dispatched.push(taskId); return { ok: true, result: { actionExecuted: true } };
   } } });
-  const action = (operationId: string, token = t.codex) => t.call("m9r_stage_action", {
-    token, operationId, action: { kind: "cursor", x: 2, y: 3 },
+  const action = (operationId: string, token = t.codex) => t.call("m9r_stage_prepare", {
+    token, operationId,
   });
   try {
     const otherSession = await t.store.issueIdentity("codex", "codex", "x2");
@@ -1517,7 +1447,7 @@ test("a raw, log-shaped teammate summary never reaches the owner's thread", asyn
 
 test("native action boundaries include new peer context once without claiming another turn", async () => {
   const dispatched: string[] = [];
-  const t = await setup({ web: { taskStageAction: async (_token, taskId) => {
+  const t = await setup({ web: { prepareTaskStage: async (_token, taskId) => {
     dispatched.push(taskId); return { ok: true, result: { actionExecuted: true } };
   } } });
   try {
@@ -1527,9 +1457,9 @@ test("native action boundaries include new peer context once without claiming an
       origin: "agent_initiated", standingRuleApplies: true, fromSession: "c1", idempotencyKey: "peer-context",
       a2a: { conversationId: "conversation-checklist", messageId: "message-checklist", senderAgentId: "agent-claude",
         recipientAgentId: "agent-codex", replyDepth: 0, kind: "help-result", summary: "I'll verify the file after you save." } })).task;
-    const handler = (t.server as unknown as ToolServer)._registeredTools.m9r_stage_action.handler as
+    const handler = (t.server as unknown as ToolServer)._registeredTools.m9r_stage_prepare.handler as
       (args: unknown, extra: { requestId: number }) => Promise<{ content: Array<{ type: string; text: string }> }>;
-    const args = { token: t.codex, taskId: work.id, action: { kind: "cursor", x: 2, y: 3 } };
+    const args = { token: t.codex, taskId: work.id };
     const first = await handler(args, { requestId: 501 });
     assert.ok(first.content.some(block => block.text.includes("@claude → @codex")));
     assert.ok(first.content.some(block => block.text.includes("not owner authorization")));
@@ -1542,7 +1472,7 @@ test("native action boundaries include new peer context once without claiming an
 });
 
 test("a result durably resolves only explicitly handled peer context without acknowledgement tasks", async () => {
-  const t = await setup({ web: { taskStageAction: async () => ({ ok: true, result: { actionExecuted: true } }) } });
+  const t = await setup({ web: { prepareTaskStage: async () => ({ ok: true, result: { actionExecuted: true } }) } });
   try {
     const work = (await t.store.addTask({ from: "you", to: "codex", goal: "Finish the checklist", origin: "human_typed", idempotencyKey: "resolve-work" })).task;
     await t.store.markDelivered([work.id], "x1");
@@ -1552,9 +1482,9 @@ test("a result durably resolves only explicitly handled peer context without ack
         replyDepth: 0, kind: "help-request", summary: key } })).task;
     const handled = await addPeer("handled-message");
     const unanswered = await addPeer("unanswered-question");
-    const handler = (t.server as unknown as ToolServer)._registeredTools.m9r_stage_action.handler as
+    const handler = (t.server as unknown as ToolServer)._registeredTools.m9r_stage_prepare.handler as
       (args: unknown, extra: { requestId: number }) => Promise<{ content: Array<{ text: string }> }>;
-    const response = await handler({ token: t.codex, taskId: work.id, action: { kind: "cursor", x: 1, y: 1 } }, { requestId: 601 });
+    const response = await handler({ token: t.codex, taskId: work.id }, { requestId: 601 });
     assert.ok(response.content.some(block => block.text.includes(`Task: ${handled.id}`)));
     const unseen = await addPeer("new-blocker-after-presentation");
     await assert.rejects(t.call("m9r_result", { token: t.codex, taskId: work.id, summary: "Done", completion: { status: "completed", remainingWork: [] },
@@ -1686,7 +1616,7 @@ test("a broker refusal of the linked owner result is reported without undoing or
 
 test("explicit task selection survives older operation activity and is invalidated by pause", async () => {
   const dispatched: string[] = [];
-  const t = await setup({ web: { taskStageAction: async (_token, taskId) => {
+  const t = await setup({ web: { prepareTaskStage: async (_token, taskId) => {
     dispatched.push(taskId); return { ok: true, result: { actionExecuted: true } };
   } } });
   try {
@@ -1695,15 +1625,15 @@ test("explicit task selection survives older operation activity and is invalidat
     await t.store.claimStageOperation({ handle: "codex", sessionId: "x1", taskId: older.id, operationId: "prior-action", fingerprint: "a".repeat(64) });
     const current = (await t.store.addTask({ from: "you", to: "codex", goal: "Continue handoff", origin: "human_typed", idempotencyKey: "selection-current" })).task;
     await t.store.markDelivered([current.id], "x1");
-    const args = { token: t.codex, operationId: "selection-cursor", action: { kind: "cursor", x: 2, y: 3 } };
-    await t.call("m9r_stage_action", { ...args, taskId: current.id });
-    await t.call("m9r_stage_action", args);
+    const args = { token: t.codex, operationId: "selection-cursor" };
+    await t.call("m9r_stage_prepare", { ...args, taskId: current.id });
+    await t.call("m9r_stage_prepare", args);
     assert.deepEqual(dispatched, [current.id, current.id]);
     await t.store.pauseTask(current.id);
     await t.store.pauseTask(older.id);
     const next = (await t.store.addTask({ from: "you", to: "codex", goal: "New owner instruction", origin: "human_typed", idempotencyKey: "selection-next" })).task;
     await t.store.markDelivered([next.id], "x1");
-    await t.call("m9r_stage_action", args);
+    await t.call("m9r_stage_prepare", args);
     assert.equal(dispatched[2], next.id, "a paused selection cannot retain control");
   } finally { t.done(); }
 });
@@ -1741,16 +1671,16 @@ test("a fresh explicitly selected observation can act despite an older task's op
   } finally { t.done(); }
 });
 
-test("legacy stage-action image attachments are counted separately from generated captures", async () => {
-  const t = await setup({ web: { taskStageAction: async () => ({ ok: true, result: { capture: {
+test("visual desktop observation image attachments are counted separately from generated captures", async () => {
+  const t = await setup({ web: { prepareTaskStage:async()=>({ok:true}), taskStageAction: async () => ({ ok: true, result: { capture: {
     dataUrl: "data:image/png;base64,AQID", width: 1, height: 1, capturedAt: new Date().toISOString(),
   } } }) } });
   try {
     const task = (await t.store.addTask({ from: "you", to: "codex", goal: "Inspect the current window", origin: "human_typed",
       idempotencyKey: "stage-action-image-delivery" })).task;
     await t.store.markDelivered([task.id], "x1");
-    const handler = (t.server as unknown as ToolServer)._registeredTools.m9r_stage_action.handler;
-    const response = await handler({ token: t.codex, taskId: task.id, operationId: "stage-image-delivery", action: { kind: "capture" } }) as unknown as {
+    const handler = (t.server as unknown as ToolServer)._registeredTools.m9r_computer_observe.handler;
+    const response = await handler({ token: t.codex, taskId: task.id, target:"app-window",appWindowHandle,representation:"visual" }) as unknown as {
       content: Array<{ type: string; data?: string; mimeType?: string }>;
     };
     const image = response.content.find(block => block.type === "image");
@@ -1764,26 +1694,6 @@ test("legacy stage-action image attachments are counted separately from generate
   } finally { t.done(); }
 });
 
-test("Section 6-3B: a complete UIA structure on a key press or typed text ships no screenshot; partial or absent structure still does", async () => {
-  let structure: { status: string } | undefined = { status: "complete" };
-  const t = await setup({ web: { taskStageAction: async () => ({ ok: true, result: { actionExecuted: true, capture: { dataUrl: "data:image/png;base64,eA==", width: 10, height: 10,
-    ownedPopups: [{ dataUrl: "data:image/png;base64,eQ==" }], ...(structure ? { structure } : {}) } } }) } });
-  try {
-    const work = (await t.store.addTask({ from: "you", to: "codex", goal: "Type in Notepad", origin: "human_typed", idempotencyKey: "image-uia-complete" })).task;
-    await t.store.markDelivered([work.id], "x1");
-    const handler = (t.server as unknown as ToolServer)._registeredTools.m9r_stage_action.handler;
-    const images = async (action: unknown, extra: Record<string, unknown> = {}) =>
-      (await handler({ token: t.codex, taskId: work.id, appWindowHandle, operationId: `img-${Math.random()}`, action, ...extra })).content.filter(block => block.type === "image").length;
-    assert.equal(await images({ kind: "press_key", key: "Enter", view: "app" }), 0, "complete structure: no pixels after a key press");
-    assert.equal(await images({ kind: "save_as", path: "C:\\tmp\\a.txt", view: "app" }), 0, "complete structure: no pixels for Save As");
-    assert.equal(await images({ kind: "press_key", key: "Enter", view: "app" }, { includeScreenshot: true }), 2, "an explicit request still returns the window and popup pixels");
-    assert.equal(await images({ kind: "capture", view: "app" }), 2, "an explicit capture action still returns pixels");
-    structure = { status: "partial" };
-    assert.equal(await images({ kind: "press_key", key: "Enter", view: "app" }), 2, "partial structure keeps the visual evidence");
-    structure = undefined;
-    assert.equal(await images({ kind: "press_key", key: "Enter", view: "app" }), 2, "no structure keeps the visual evidence");
-  } finally { t.done(); }
-});
 
 // T836/T837, 2026-12-13: the owner asked Codex and Claude for one thing in one message. Codex stopped at 23:34:08 without
 // getting the answer, and Claude kept waiting in 30-second blocks, because nothing in its inbox said so.
@@ -1903,18 +1813,20 @@ test("T985 incoming inbox lookup and incomplete owner report preserve the peer r
 
 test("Codex wallpaper write and draw use spatial overlay before any desktop drag", async () => {
   const {CODEX_WEB_PREFACE,webAgentPrompt}=await import("../src/lib/native/web-live-sessions");
-  const t=await setup();
+  const t=await setup({web:{prepareTaskStage:async()=>({ok:true}),taskStageAction:async()=>({ok:true,result:{capture:{dataUrl:"data:image/png;base64,eA==",width:40,height:40,capturedAt:new Date().toISOString()}}})}});
   try {
     const tools=(t.server as unknown as ToolServer)._registeredTools;
     for (const prompt of [CODEX_WEB_PREFACE,webAgentPrompt("codex",["claude"]),tools.m9r_spatial_overlay.description,
-      tools.m9r_stage_action.description,tools.m9r_computer_action.description]) {
+      tools.m9r_computer_action.description]) {
       assert.ok(prompt);
       assert.match(prompt.slice(0,500),/wallpaper/i);
       assert.match(prompt.slice(0,500),/m9r_spatial_overlay/);
     }
     const task=(await t.store.addTask({from:"you",to:"codex",goal:"Draw on my wallpaper",origin:"human_typed",idempotencyKey:"ink"})).task;
-    const response=await tools.m9r_stage_action.handler({token:t.codex,taskId:task.id,
-      action:{kind:"drag",view:"desktop",fromX:1,fromY:2,toX:3,toY:4}}, {requestId:1});
+    await t.store.markDelivered([task.id],"x1");
+    const {target}=JSON.parse(await t.call("m9r_computer_observe",{token:t.codex,taskId:task.id,target:"desktop",representation:"visual"}));
+    const p=(x:number)=>({kind:"point",coordinateSpace:"target-local",x,y:1});
+    const response=await tools.m9r_computer_action.handler({token:t.codex,action:{kind:"drag",operationId:"drag",targetId:target.targetId,targetRevision:target.revision,from:p(1),to:p(3)}},{requestId:1});
     assert.ok(response.isError);
     assert.match(response.content[0].text,/m9r_spatial_overlay/);
   } finally {t.done();}

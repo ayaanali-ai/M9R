@@ -34,6 +34,7 @@ async function harness(state: { chrome?:Json; browserWindow?:boolean; elements: 
       const action = input as Json;
       sent.push(action);
       if (action.kind === "read_structure") return { ok: true, result: structure("complete") };
+      if(action.kind==="capture")return {ok:true,result:{capture:{dataUrl:PNG,width:800,height:600,capturedAt:new Date().toISOString(),structure:structure("complete")}}};
       state.onAction?.(action, root);
       const status = state.postStatus ?? "complete";
       const pixels = state.postImage ?? status === "partial";
@@ -80,16 +81,16 @@ test("T1124 navigate with missing omnibox uses one broker batch on a browser onl
         assert.equal(response.dispatchStatus,"dispatched",JSON.stringify(response.error));
         await f.act(input);
       }
-      assert.deepEqual(f.sent.filter(a=>a.kind!=="read_structure").map(a=>[a.kind,a.browserNavigate,a.text]),
+      assert.deepEqual(f.sent.filter(a=>a.kind!=="read_structure" && a.kind!=="capture").map(a=>[a.kind,a.browserNavigate,a.text]),
         browserWindow?[["type_then_enter",true,url]]:[]);
     }finally{f.close();}
   }
 });
 
-test("T1124 explicit observe includes a frame without attaching it to the next routine action",async()=>{
-  const f=await harness({elements:[field(),list,button("Back","3"),button("Home","4")],postImage:true});
+test("T1131 dense non-CDP browser observe includes pixels, subsequent actions do not",async()=>{
+  const f=await harness({browserWindow:true,elements:[field(),list,button("Back","3"),button("Home","4")],postImage:true});
   try{
-    const seen=await f.call("m9r_computer_observe",{target:"app-window",appWindowHandle,includeScreenshot:true});
+    const seen=await f.call("m9r_computer_observe",{target:"app-window",appWindowHandle});
     assert.equal(seen.content.filter(c=>c.type==="image").length,1);
     const {targetId,revision}=seen.structuredContent.target as Json;
     const reply=await f.act({kind:"key",key:"Escape",operationId:"esc",targetId,targetRevision:revision});
@@ -423,16 +424,15 @@ test("T1101 partial search accepts Escape using the refreshed same-window observ
     const seen=await f.observe();
     const reply=await f.act({kind:"text_then_enter",text:"hello",operationId:"search1",targetId:seen.targetId,targetRevision:seen.revision,
       locator:{kind:"element",ref:numberOf(seen.tree,/Search/),snapshotId:seen.revision}});
-    assert.equal(result(reply).error,undefined);
+    assert.equal(result(reply).error?.code,"input-batch-partial");
     assert.equal((Reflect.get(result(reply),"batchOutcome") as Json)?.status,"partial");
-    const unsafe=await f.act({kind:"key",key:"Enter",operationId:"search-unsafe",targetId:seen.targetId,targetRevision:seen.revision});
-    assert.equal(result(unsafe).dispatchStatus,"not-dispatched");
+    assert.equal(f.sent.filter(s=>s.kind==="type_then_enter").length,1);
     const next=await f.act({kind:"key",key:"Escape",operationId:"search2",targetId:seen.targetId,targetRevision:seen.revision});
     assert.equal(result(next).dispatchStatus,"dispatched",JSON.stringify([result(next).error,result(reply).observation?.revision]));
   }finally{f.close();}
 });
 
-test("a text-and-Enter that misses its stated effect, or never sent Enter, is still an error that holds the next action", async () => {
+test("a text-and-Enter that misses its stated effect, or never sent Enter, is still an error without blocking the next action", async () => {
   for (const [postcondition, batch, code] of [
     [{ kind: "accessible-control-selected", label: "File name:", selected: true }, undefined, "postcondition-mismatch"],
     [undefined, { status: "partial", completedSteps: 1, totalSteps: 2, stoppedAt: "enter", message: "Enter was not sent." }, "input-batch-partial"],
@@ -444,7 +444,7 @@ test("a text-and-Enter that misses its stated effect, or never sent Enter, is st
         locator: { kind: "element", ref: numberOf(seen.tree, /File name/), snapshotId: seen.revision }, ...(postcondition ? { postcondition } : {}) });
       assert.equal(result(reply).error?.code, code);
       const next = await f.act({ kind: "key", key: "Escape", operationId: "held-2", targetId: seen.targetId, targetRevision: result(reply).observation!.revision });
-      assert.equal(result(next).dispatchStatus, "not-dispatched");
+      assert.equal(result(next).dispatchStatus, "dispatched");
     } finally { f.close(); }
   }
 });

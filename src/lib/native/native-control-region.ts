@@ -88,8 +88,7 @@ type RootedRead = (root: { path: number[]; runtimeId: number[] }) => Promise<{ e
  * Re-read one observed control where it was seen. The native host walks to its path and refuses unless the RuntimeId
  * there is still the observed one, so this proves identity as strictly as finding it in a whole-window walk, which
  * costs 4-9 s in a browser. With `document`, the page that owned the control must also still be the same element.
- * Undefined means "not proven here" (moved, replaced, disabled, no RuntimeId): the caller must then walk the whole
- * window, which alone decides a refusal.
+ * Return disabled hits as well so the caller can report the actual refusal.
  */
 export async function readObservedControl(observed: NativeWindowStructureElement, read: RootedRead,
   document?: NativeWindowStructureElement): Promise<NativeWindowStructureElement | undefined> {
@@ -100,7 +99,6 @@ export async function readObservedControl(observed: NativeWindowStructureElement
   };
   try {
     if (document && !sameNativeControlEpoch(document, observed) && !await exact(document)) return undefined;
-    const current = await exact(observed);
-    return current?.enabled ? current : undefined;
+    return await exact(observed);
   } catch { return undefined; }
 }

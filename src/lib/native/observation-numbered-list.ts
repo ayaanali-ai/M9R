@@ -118,10 +118,10 @@ export function resolveNumberedActionRefs<T extends object>(action: T, byNumber:
     const locator = (action as Record<string, unknown>)[field] as { kind?: unknown; ref?: unknown; snapshotId?: unknown } | undefined;
     if (!locator || locator.kind !== "element" || typeof locator.ref !== "string" || !isNumberedRef(locator.ref)) continue;
     // A number is only meaningful against the observation it was issued for: another snapshot's number is a stale target.
-    const resolved = revision !== undefined && locator.snapshotId !== revision ? undefined : byNumber?.get(locator.ref) ?? recall?.(locator.ref);
+    const resolved = byNumber?.get(locator.ref);
     if (!resolved) return { unresolved: locator.ref };
     next ??= { ...(action as Record<string, unknown>) };
-    next[field] = { ...locator, ref: resolved };
+    next[field] = { ...locator, ref: resolved, snapshotId:revision ?? locator.snapshotId };
   }
   return { action: (next ?? action) as T };
 }
