@@ -162,11 +162,11 @@ export async function chromePlan(space:BrowserSpaceRecord|undefined,front:Front,
       if(destination){
         // Chrome can briefly detach the old renderer at commit. Only repeat the read.
         let landed;
-        for(let attempt=0;;attempt++){
-          try{landed=(await history()).url;break;}
-          catch(e){if(attempt>=4 || !(e instanceof Error && "code" in e && e.code===-32000))throw e;await delay(30);}
+        for(;;){
+          try{landed=(await history()).url;if(landed!==url || url===destination || Date.now()+30>=until)break;}
+          catch(e){if(Date.now()+30>=until || !(e instanceof Error && "code" in e && e.code===-32000 && e.message.endsWith("Not attached to an active page")))throw e;}
+          await delay(30);
         }
-        while(landed===url && url!==destination && Date.now()+30<until){await delay(30);landed=(await history()).url;}
         const link=new URL(destination);
         if("click" in s && link.hostname==="www.youtube.com" && link.pathname==="/watch" && link.searchParams.has("v"))
           link.searchParams.delete("pp");

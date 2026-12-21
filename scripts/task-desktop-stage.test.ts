@@ -384,7 +384,7 @@ test("T1125 Chrome DOM observation, fenced input and wrong destination rollback 
   const f=await fixture(true,()=>({executable:"chrome.exe",args:[]}),undefined,true,undefined,undefined,
     "Check the existing Chrome window",undefined,undefined,{nativePlan:true});
   const url="https://www.youtube.com/", q={role:"edit",label:"Search"}, calls:string[]=[];
-  let current="chrome://newtab/", pid=123, reads=0;
+  let current="chrome://newtab/", pid=123, reads=0, detached=0;
   t.mock.method(globalThis,"fetch",async()=>Response.json({webSocketDebuggerUrl:"ws://127.0.0.1:9222/devtools/browser/test"}));
   const original=globalThis.WebSocket;
   class Socket {
@@ -393,8 +393,8 @@ test("T1125 Chrome DOM observation, fenced input and wrong destination rollback 
     close(){}
     send(data:string){
       const {method,id,params,sessionId}=JSON.parse(data);calls.push(method);
-      if(method==="Page.navigate"){assert.equal(sessionId,"page");current=params.url===url?url:"https://example.org/ad";}
-      if(method==="Page.getNavigationHistory" && calls.at(-2)==="Page.navigate"){
+      if(method==="Page.navigate"){assert.equal(sessionId,"page");detached=5;current=params.url===url?url:"https://example.org/ad";}
+      if(method==="Page.getNavigationHistory" && detached-- > 0){
         queueMicrotask(()=>this.onmessage?.({data:JSON.stringify({id,error:{code:-32000,message:"Not attached to an active page"}})}));return;
       }
       const step=params.expression??"";
@@ -416,7 +416,9 @@ test("T1125 Chrome DOM observation, fenced input and wrong destination rollback 
     const app=(await f.service.launch(f.identity.token,f.task.id,"chrome","owner-preview","select",{selectExisting:true})).appWindowHandle!;
     const read=()=>f.service.act(f.identity.token,f.task.id,{kind:"read_structure",view:"app",preferStructureOnly:true},"owner-preview",undefined,undefined,undefined,app);
     const plan=(operationId:string,steps:unknown[])=>f.service.eyes!(f.identity.token,f.task.id,{operationId,appWindowHandle:app,steps,timeoutMs:2000});
-    assert.equal(Reflect.get(await plan("newtab",[{navigate:url}]),"backend"),"cdp");
+    const opened=await plan("newtab",[{navigate:url}]);
+    assert.equal(Reflect.get(opened,"backend"),"cdp");assert.ok(opened.ok,JSON.stringify(opened));
+    assert.equal(calls.filter(m=>m==="Page.navigate").length,1);
     assert.match(JSON.stringify(await read()),/Live music/);
     assert.ok((await plan("edit",[{type:q,text:"mars"},{click:{role:"button",label:"Search"}}])).ok);
     assert.ok((await plan("video",[{click:{role:"hyperlink",label:"Live music",value:url+"watch?v=1&pp=abc"}}])).ok);
