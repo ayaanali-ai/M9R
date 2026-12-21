@@ -1,0 +1,25 @@
+{
+  "runtime": "Installed Windows build with /health buildId and manifest sourceCommit matching HEAD",
+  "requiredCounters": {
+    "sentZeroSelfAborts": 0,
+    "reviewLockouts": 0,
+    "scrollRefusals": 0
+  },
+  "proofs": [
+    {
+      "id": "notepad-edit",
+      "run": "Open a non-empty disposable Notepad document. Type and replace text in the same window.",
+      "pass": "Read back the expected text after each mutation. Confirm no input reached another window."
+    },
+    {
+      "id": "chrome-youtube",
+      "run": "Use regular Chrome without CDP. Search YouTube for Strawberry Park, scroll and play the first non-sponsored video.",
+      "pass": "Capture a dense results page with one main image. Record the watch URL, advancing content playback after ads, and elapsed ms."
+    },
+    {
+      "id": "voice-barge-in",
+      "run": "Interrupt spoken output, pause mid-sentence and resume a command with a named recipient.",
+      "pass": "Playback stops on interruption. One complete command reaches the intended agent. stt_completed records backend, duration and fallback reason. Healthy Scribe must not drop to Whisper."
+    }
+  ]
+}

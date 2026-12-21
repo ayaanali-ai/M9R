@@ -184,6 +184,22 @@ full checks even if a development report already exists. Eleven previously omitt
 workflow suites plus four surface/mutation suites were added to the manifest in
 this pass; the existing retired-delivery exclusions were not broadened.
 
+## 7. Push checks and local development installs
+
+Run `npm run hooks:install` once per checkout. The pre-push hook runs
+`npm run verify:push`, including the CI checks, native Cargo check and
+`npm run check:guardrails`. Keep scratch notes in `.workcache/`. After
+shrinking a protected file, run `npm run check:guardrails -- --update-ratchet`
+and commit the lower ceilings. Review the live proofs in `scripts/feature-map.json`.
+
+On clean, reviewed trunk HEAD with an explicit local `release-*` tag (guard
+5B), run `npm run install:dev`. It runs the push checks, rebuilds the CLI
+and engine with verified component reuse, runs focused tests, and calls the
+standard package and install scripts. It checks installed hashes and broker
+health. Development receipts stay in `.workcache/dev-install/` and carry
+no release acceptance. Milestones and releases still require the full
+`npm run build:candidate` flow.
+
 ## Verifying these guards still work
 
 Each guard was confirmed by deliberately tripping it, not just by reading the

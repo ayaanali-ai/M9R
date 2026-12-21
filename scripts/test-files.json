@@ -284,6 +284,7 @@
   "cross-agent-capture-setup-core.test.ts",
   "desktop-pill-presence.test.ts",
   "engine-build-transaction.test.mjs",
+  "guardrails.test.mjs",
   "engine-update-core.test.ts",
   "finding-ledger-core.test.ts",
   "hosted-agent-session-core.test.ts",

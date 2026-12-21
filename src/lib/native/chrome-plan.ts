@@ -69,14 +69,19 @@ export async function chromePlan(space:BrowserSpaceRecord|undefined,front:Front,
     }
     const ws=socket;
     let id=0;
+    type Reply<T> = {
+      processInfo: {type:string;id:number}[]; targetInfos: {type:string;title:string;url:string;targetId:string}[];
+      sessionId:string; frameTree:{frame:{id:string}}; executionContextId:number; result?:{value?:T};
+      entries:{id:number;url:string}[]; currentIndex:number; errorText?:string;
+    };
     // One request in flight. Ignore asynchronous protocol events.
-    function rpc(method?:string,params:object={}){
-      return new Promise<Record<string,any>>((resolve,reject)=>{
+    function rpc<T=boolean>(method?:string,params:object={}){
+      return new Promise<Reply<T>>((resolve,reject)=>{
         const n=++id, fail=()=>{clearTimeout(timer);reject(Error("Chrome connection lost or timed out"));};
         const timer=setTimeout(fail,Math.max(1,until-Date.now()));
         ws.onclose=ws.onerror=fail;
-        const done=(result:Record<string,any>)=>{clearTimeout(timer);resolve(result);};
-        if(!method){ws.onopen=()=>done({});return;}
+        const done=(result:Reply<T>)=>{clearTimeout(timer);resolve(result);};
+        if(!method){ws.onopen=()=>done({} as Reply<T>);return;}
         ws.onmessage=e=>{
           let m;try{m=JSON.parse(e.data);}catch{return fail();}
           if(m.id!==n)return;
@@ -107,7 +112,7 @@ export async function chromePlan(space:BrowserSpaceRecord|undefined,front:Front,
       const expression="("+page.toString()+")("+JSON.stringify(step??null)+","+JSON.stringify(expected??null)+")";
       const priorAttempt=started;
       if(step && !("verify" in step || "waitFor" in step))started=true;
-      const view=(await rpc("Runtime.evaluate",{contextId,expression,returnByValue:true})).result?.value;
+      const view=(await rpc<View>("Runtime.evaluate",{contextId,expression,returnByValue:true})).result?.value;
       if(view && !view.ok && view.error!=="Editor changed")started=priorAttempt;
       if(!view || view.error)throw Error(view?.error??"Chrome observation unavailable");
       return view;
@@ -141,7 +146,7 @@ export async function chromePlan(space:BrowserSpaceRecord|undefined,front:Front,
       let destination:string|undefined;
       if("navigate" in s){
         await active();
-        const current=entry.url;
+        const current=entry!.url;
         if(current!==url && !(blank.test(current)&&blank.test(url)))throw Error("Unexpected navigation");
         check();
         started=true;

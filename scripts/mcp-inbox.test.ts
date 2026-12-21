@@ -234,7 +234,7 @@ test("the broker rejects Save As without a valid target and absolute path",async
 
 test("Section 6-5: m9r_computer_action answers with the numbered list, not the 40-60 KB element array, and its numbers work in the next call", async () => {
   const label = (index: number) => `Inbox message number ${index} from a sender with an ordinary length subject line`;
-  let generation = 0; let status = "complete"; let outcome: Record<string, unknown> = { status: "unverified" };
+  let generation = 0; let status = "complete"; const outcome: Record<string, unknown> = { status: "unverified" };
   const sent: Array<Record<string, unknown>> = [];
   const structure = () => { generation += 1; return { status, windowRef: "w", capturedAt: new Date().toISOString(), screenRect: { x: 0, y: 0, width: 1200, height: 9000 },
     elements: Array.from({ length: 167 }, (_, index) => ({ ref: `uia:${index}-g${generation}`, stableIdentity: index.toString(16).padStart(64, "0"), depth: 3, role: "Button", label: label(index),

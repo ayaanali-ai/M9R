@@ -32,6 +32,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm --prefix pill ci
+      - run: npm run check:guardrails
       - run: npm run typecheck
       - run: npm --prefix pill run typecheck
       - run: npm run lint
