@@ -311,11 +311,11 @@ function discussion(voice:boolean){
   return {ui,connect,ask,answer,replies,play,calls,stops,members};
 }
 
-function callRig(t:import("node:test").TestContext,remote=false){
+function callRig(t:import("node:test").TestContext,remote:boolean|"v4"=false){
   t.mock.timers.enable({apis:["setTimeout","setInterval"]});
   const d=discussion(false),saved=new Map<string,PropertyDescriptor|undefined>();
   const tracks=[{enabled:true,onended:()=>{},stop(){this.enabled=false;}}];
-  const starts:number[]=[],stops:number[]=[],tones:number[]=[],synth:string[]=[],commands:Record<string,unknown>[]=[];
+  const starts:number[]=[],stops:number[]=[],tones:{at:number;end:number}[]=[],synth:string[]=[],commands:Record<string,unknown>[]=[];
   const workers:Worker[]=[],clock={time:0,hold:false,requests:0};
   const node={connect:()=>node,disconnect(){},frequency:{value:0},start(){},stop(){},
     gain:{cancelScheduledValues(){},setValueAtTime:()=>node.gain,linearRampToValueAtTime:()=>node.gain}};
@@ -326,7 +326,10 @@ function callRig(t:import("node:test").TestContext,remote=false){
     AudioContext:class{get currentTime(){return clock.time;}audioWorklet={addModule:async()=>{}};async resume(){}async close(){}
       createBufferSource=()=>({...node,start(at:number){starts.push(at);},stop(at:number){stops.push(at);}});
       createBuffer=()=>({duration:1,getChannelData:()=>new Float32Array(100)});
-      createGain=()=>node;createMediaStreamSource=()=>node;createOscillator=()=>({...node,start(){tones.push(clock.time);}});}})){
+      createGain=()=>node;createMediaStreamSource=()=>node;createOscillator=()=>{
+        const tone={at:0,end:0};
+        return {...node,start(at=clock.time){tone.at=at;tones.push(tone);},stop(at=clock.time){tone.end=at;}};
+      };}})){
     saved.set(key,Object.getOwnPropertyDescriptor(globalThis,key));Object.defineProperty(globalThis,key,{value:v,configurable:true});
   }
   const tick=async(ms=0)=>{clock.time+=ms/1000;t.mock.timers.tick(ms);await new Promise(r=>setImmediate(r));};
@@ -336,7 +339,7 @@ function callRig(t:import("node:test").TestContext,remote=false){
       const body=args!.body as Record<string,unknown>;commands.push(body);
       if(body.voiceToken)return "test";
       const accepted=d.ui.voice(body);
-      if(remote&&body.mode==="huddle")return JSON.stringify({voices:{claude:"Alice",codex:"Bob"}});
+      if(remote&&body.mode==="huddle")return JSON.stringify({voices:{claude:"Alice",codex:"Bob"},model:remote==="v4"?"eleven_v4_turbo":undefined});
       return accepted;
     }
   };
@@ -379,6 +382,15 @@ for(const via of ["speech","typed"])test(`8D ${via} cuts audio locally and prese
   assert.equal(d.starts.length,2);
 });
 
+test("8D.1 ring has an audible window even on instant readiness without delaying listening",async t=>{
+  const d=callRig(t,true);
+  d.start();await d.tick();
+  assert.equal(d.clock.requests,1);
+  const first=d.tones[0]!;
+  assert.ok(first.at<=.01 && first.end-first.at>=.09 && first.end<=.2,JSON.stringify(first));
+  assert.ok(d.tones.every(tone=>tone.end<=first.end));
+});
+
 test("8D call readiness bypasses stalled fallback warmup and rings only while connecting",async t=>{
   const d=callRig(t,true);d.clock.hold=true;
   const states:string[]=[];
@@ -396,6 +408,43 @@ test("8D call readiness bypasses stalled fallback warmup and rings only while co
   d.tracks[0]!.onended();assert.equal(calling(),false);
   assert.equal(d.tracks[0]!.enabled,false);
   d.start();await d.tick();await d.tick(60);assert.equal(calling(),true);
+});
+
+test("8D.1 alignment skips the v4 lead-in and follows dialogue character times through the last word",async t=>{
+  const d=callRig(t,"v4");d.start();await d.tick();
+  d.ask("Claude, any update?");d.answer(1,"I'm on it.");d.sync();await d.tick();
+  const ws=sockets.at(-1)!;
+  ws.emit({audio:"AEA="});await d.tick(100);
+  assert.deepEqual(d.shown(),[]);
+  ws.emit({audio:"AEA=",alignment:{chars:[..."I'm on it."],char_start_times_ms:[0,80,120,160,400,430,540,700,750,790]},is_final_audio_for_turn:true});
+  await d.tick(1040);assert.equal(d.shown()[0],"I'm");
+  await d.tick(700);assert.equal(d.shown()[0],"I'm on it.");assert.ok(ws.closed);
+});
+
+test("8D.1 voices register dialogue with its own token and never replay partial audio",async t=>{
+  const d=callRig(t,"v4");d.start();await d.tick();
+  d.ask("Claude, anything new?");d.answer(1,"Can we test it?");d.sync();await d.tick();
+  const ws=sockets.at(-1)!;
+  assert.equal((d.commands.at(-1) as {voiceToken:string}).voiceToken,"ttd_websocket");
+  assert.match(ws.url,/text-to-dialogue\/stream-input\?model_id=eleven_v4_turbo/);
+  assert.deepEqual(ws.sent[0],{voices:["Alice"]});
+  assert.deepEqual(ws.sent[1]?.inputs,[{voice_id:"Alice",text:"Can we test it?",new_turn:false}]);
+  ws.emit({audio:"AEA="});ws.close();await d.tick();
+  assert.equal(d.starts.length,1);assert.equal(sockets.at(-1),ws);
+  d.ask("Codex, any news?");d.answer(2,"It passed.");d.sync();await d.tick();
+  sockets.at(-1)!.emit({type:"error",message:"unavailable"});await d.tick();
+  const fallback=sockets.at(-1)!;assert.match(fallback.url,/text-to-speech\/Bob/);
+  fallback.emit({audio:"AEA=",isFinal:true});await d.tick();assert.equal(d.starts.length,2);
+});
+
+test("8D.1 voices prefer available conversational replacements while preserving custom picks",async()=>{
+  const {resolveVoices}=await import("../src/lib/native/eleven-voice.ts");
+  const original={claude:"EXAVITQu4vr4xnSDxMaL",codex:"nPczCjzI2devNBz1zQrb",opencode:"JBFqnCBsd6RMkjVDRZzb"};
+  const next={claude:"OZ0L6eISlOejga3XjDFt",codex:"7QN34D2r3hCNwbOYIeK0",opencode:"AaOhDHYJ1XLZk74lXhdE"};
+  const list=[...Object.values(original),...Object.values(next),"mine"].map(voice_id=>({voice_id}));
+  assert.deepEqual(resolveVoices(list,original),next);
+  assert.deepEqual(resolveVoices(list,{...original,codex:"mine"}),{...next,codex:"mine"});
+  assert.deepEqual(resolveVoices(list.slice(0,3),original),original);
 });
 
 test("8D a broken stream cannot repeat spoken words locally and a fresh turn recovers",async t=>{
@@ -614,6 +663,38 @@ for(const via of ["voice","split","typed","prefix"]){
     assert.deepEqual(d.canceled,[]);
   });
 }
+
+for(const prefix of ["All right, Claude and Codex,","So, Claude and Codecs,","Hey, can you guys tell me"])
+  test("8D.1 routing keeps both reviewers available during OpenCode work: "+prefix,async t=>{
+    const d=director("OpenCode, create a new note called M9R call test.");t.after(()=>d.ui.close());
+    await d.accept();d.ui.stageProgress("T1",true);
+    d.say("So I heard Claude and Codex talking.");
+    assert.equal(d.calls.length,1);
+    assert.equal(d.say(prefix+" what could go wrong on Friday?"),"handled");
+    assert.deepEqual(d.deliveries.map(c=>[c.handle,c.intent]),[["opencode","work"],["claude","conversation"],["codex","conversation"]]);
+    assert.deepEqual(d.canceled,[]);
+    d.say("Stop.");assert.deepEqual(d.canceled.filter(id=>id==="T1"),["T1"]);
+  });
+
+test("8D.1 context shows a busy huddle peer without disclosing private work or leaking into a new call",async t=>{
+  const d=director("OpenCode, create a note named private-example.");t.after(()=>d.ui.close());
+  await d.accept();d.ui.stageProgress("T1",true);d.say("Claude, who's still working?");
+  const prompt=d.deliveries[1]!.text;
+  assert.match(prompt,/"workingPeer":"opencode"/);
+  assert.doesNotMatch(prompt,/private-example|T1/);
+  d.ui.voice({mode:"off"});d.connect();d.say("Claude, who's still working?");
+  assert.doesNotMatch(d.deliveries.at(-1)!.text,/workingPeer|private-example/);
+  assert.deepEqual(d.canceled.filter(id=>id==="T1"),[]);
+});
+
+test("8D.1 context preserves an earlier owner correction across short follow-ups in voice and Notch",t=>{
+  const d=discussion(true);t.after(()=>d.ui.close());
+  for(const question of ["Correction, only 41 passed rollback.","What about Friday?","Who tested it?"]){
+    d.ask("Claude, "+question);d.answer(d.calls.length,"I'll need to check.");d.play();
+  }
+  d.ui.voice({mode:"off"});d.ask("@claude Which build passed?");
+  assert.match(d.calls.at(-1)!.text,/only 41 passed rollback/);
+});
 
 test("8B an aside preserves the exact owner for a correction then Stop",async t=>{
   const d=workingCall("huddle");t.after(()=>d.ui.close());await d.accept();
@@ -881,6 +962,21 @@ test("a failed result before its delivery receipt clears only that speaker",asyn
   }finally{d.ui.close();}
 });
 
+test("8D.1 tokens recover a transient Scribe failure once and reject permanent errors",async t=>{
+  const service=await import("../src/lib/native/eleven-voice.ts");
+  const statuses=[503,200,401,503,503,200];
+  const request=t.mock.method(globalThis,"fetch",async()=>Response.json({token:"sample"},{status:statuses.shift()!}));
+  const token=(kind:string)=>service.voiceToken("test",kind);
+  assert.equal(await token("realtime_scribe"),"sample");
+  assert.equal(request.mock.callCount(),2);
+  assert.equal(await token("realtime_scribe"),"");
+  assert.equal(request.mock.callCount(),3);
+  assert.equal(await token("ttd_websocket"),"");
+  assert.equal(await token("unknown"),"");
+  assert.equal(request.mock.callCount(),5);
+  assert.equal(await token("ttd_websocket"),"sample");
+});
+
 test("ElevenLabs is disabled in automated runs even with credentials",async()=>{
   const {elevenVoice}=await import("../src/lib/native/eleven-voice.ts");
   const env={NODE_ENV:"test" as const,ELEVENLABS_API_KEY:"fake",M9R_VOICE_CLAUDE:"fake"};
@@ -895,7 +991,7 @@ test("typed Notch commands route through the floor and queue an audible turn",()
 });
 
 test("Flash streams PCM before final, ignores late chunks on barge-in and Scribe commits live mic frames",async()=>{
-  const {flash,scribe}=await import("../pill/src/core/eleven.ts");
+  const {streamVoice,scribe}=await import("../pill/src/core/eleven.ts");
   sockets.length=0;
   const tick=()=>new Promise(resolve=>setImmediate(resolve));
   const saved=Object.getOwnPropertyDescriptor(globalThis,"WebSocket")!;
@@ -904,7 +1000,7 @@ test("Flash streams PCM before final, ignores late chunks on barge-in and Scribe
     const pcm:number[]=[];
     const token=async()=>"fake";
     const abort=new AbortController();
-    const playing=flash(token,"testVoice","Hello.",abort.signal,b=>pcm.push(...b));
+    const playing=streamVoice(token,"testVoice","Hello.",abort.signal,b=>pcm.push(...b));
     await tick();
     const a=sockets[0]!;
     assert.match(a.url,/testVoice\/stream-input\?model_id=eleven_flash_v2_5&output_format=pcm_24000/);
@@ -930,7 +1026,7 @@ test("Flash streams PCM before final, ignores late chunks on barge-in and Scribe
     assert.equal(await final,"Codex");assert.ok(!s.closed);mic.close();assert.ok(s.closed);
     const fail=scribe(token);await tick();sockets[2]!.emit({message_type:"quota_exceeded"});
     assert.equal(await fail.finish(),undefined);
-    const bad=flash(token,"voice","Hi",new AbortController().signal,()=>assert.fail());
+    const bad=streamVoice(token,"voice","Hi",new AbortController().signal,()=>assert.fail());
     await tick();sockets[3]!.emit({error:"rate_limit"});
     assert.equal(await bad,false);
   }finally{Object.defineProperty(globalThis,"WebSocket",saved);}

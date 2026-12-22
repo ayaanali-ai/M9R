@@ -4,21 +4,30 @@ export function voiceAssetRoot(origin: string) {
 
 // A soft rising pair. Schedule on the audio clock so setup never waits for the tone.
 export function ringback(audio:AudioContext){
-  const sounds=new Set<OscillatorNode>();
+  const sounds=new Set<OscillatorNode>(),out=audio.createGain(),start=audio.currentTime;
+  out.connect(audio.destination);
   function ring(){
-    const t=audio.currentTime+.14;
-    for(const [i,hz] of [392,494].entries()){
-      const at=t+i*.17,osc=audio.createOscillator(),gain=audio.createGain();
+    const t=audio.currentTime;
+    for(const [i,hz] of [392,523.25].entries()){
+      const at=t+i*.155,osc=audio.createOscillator(),gain=audio.createGain();
       osc.frequency.value=hz;
-      gain.gain.setValueAtTime(0,at).linearRampToValueAtTime(.018,at+.05).linearRampToValueAtTime(0,at+.48);
-      osc.connect(gain).connect(audio.destination);
+      gain.gain.setValueAtTime(0,at).linearRampToValueAtTime(.075,at+.018)
+        .linearRampToValueAtTime(.026,at+.16).linearRampToValueAtTime(0,at+.48);
+      osc.connect(gain).connect(out);
       sounds.add(osc);
       osc.onended=()=>{if(sounds.delete(osc)&&!sounds.size)ring();};
       osc.start(at);osc.stop(i?t+2.55:at+.49);
     }
   }
   ring();
-  return ()=>{for(const osc of sounds){osc.onended=null;osc.stop();}sounds.clear();};
+  return ()=>{
+    if(!sounds.size)return;
+    // Let the first attack land even on a warm connection. Never hold up the mic.
+    const fade=Math.max(start+.08,audio.currentTime),end=fade+.055;
+    out.gain.setValueAtTime(1,fade).linearRampToValueAtTime(0,end);
+    for(const osc of sounds){osc.onended=null;osc.stop(end);}
+    sounds.clear();
+  };
 }
 
 export function configureLocalVoice(env: {

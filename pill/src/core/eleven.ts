@@ -1,10 +1,10 @@
-type Token=(kind:"tts_websocket"|"realtime_scribe")=>Promise<string>;
+type Token=(kind:"tts_websocket"|"ttd_websocket"|"realtime_scribe")=>Promise<string>;
 const root="wss://api.elevenlabs.io/v1/";
 const encode=(x:Float32Array)=>btoa(String.fromCharCode(...new Uint8Array(
   Int16Array.from(x,v=>Math.max(-32768,Math.min(32767,v*32767))).buffer)));
 
-export function flash(token:Token,voice:string,text:string,signal:AbortSignal,play:(pcm:Float32Array,alignment?:import("./call-captions").Alignment)=>void){
-  return new Promise<boolean|"partial">(resolve=>{
+export async function streamVoice(token:Token,voice:string,text:string,signal:AbortSignal,play:(pcm:Float32Array,alignment?:import("./call-captions").Alignment)=>void,dialogue=false){
+  const stream=(expressive:boolean)=>new Promise<boolean|"partial">(resolve=>{
     let socket:WebSocket|undefined,done=false,played=false;
     const finish=(ok=false)=>{
       if(done)return;
@@ -15,33 +15,40 @@ export function flash(token:Token,voice:string,text:string,signal:AbortSignal,pl
     let timer=setTimeout(()=>finish(),6000);
     if(signal.aborted)return abort();
     signal.addEventListener("abort",abort,{once:true});
-    void token("tts_websocket").then(key=>{
+    void token(expressive?"ttd_websocket":"tts_websocket").then(key=>{
       if(done||!key)return finish();
-      const ws=socket=new WebSocket(root+"text-to-speech/"+encodeURIComponent(voice)+
-        "/stream-input?model_id=eleven_flash_v2_5&output_format=pcm_24000&sync_alignment=true&single_use_token="+encodeURIComponent(key));
+      const path=expressive?"text-to-dialogue/stream-input?model_id=eleven_v4_turbo":
+        "text-to-speech/"+encodeURIComponent(voice)+"/stream-input?model_id=eleven_flash_v2_5";
+      const ws=socket=new WebSocket(root+path+"&output_format=pcm_24000&sync_alignment=true&single_use_token="+encodeURIComponent(key));
       ws.onerror=ws.onclose=()=>finish();
       ws.onopen=()=>{
         if(done)return;
-        ws.send(JSON.stringify({text:" "}));
-        ws.send(JSON.stringify({text:text+" ",flush:true}));
-        ws.send(JSON.stringify({text:""}));
+        const messages=expressive?[{voices:[voice]},{inputs:[{voice_id:voice,text,new_turn:false}]},{close_socket:true}]:
+          [{text:" ",voice_settings:{stability:.38,similarity_boost:.77}},{text:text+" ",flush:true},{text:""}];
+        for(const message of messages)ws.send(JSON.stringify(message));
       };
       ws.onmessage=e=>{
         if(done)return;
         try{
           const m=JSON.parse(e.data);
-          if(m.error||m.message_type==="error")return finish();
+          if(m.error||m.message_type==="error"||m.type==="error")return finish();
           if(m.audio){
             const pcm=new Int16Array(Uint8Array.from(atob(m.audio),c=>c.charCodeAt(0)).buffer);
             if(!pcm.length)return finish();
-            play(Float32Array.from(pcm,x=>x/32768),m.alignment);played=true;
+            // Dialogue has PCM-only lead-in and tail chunks. They advance audio, never text.
+            const a=m.alignment;
+            const timing=a?.char_start_times_ms?{chars:a.chars,charStartTimesMs:a.char_start_times_ms}:
+              a??(expressive?{chars:[],charStartTimesMs:[]}:undefined);
+            play(Float32Array.from(pcm,x=>x/32768),timing);played=true;
             clearTimeout(timer);timer=setTimeout(()=>finish(),5000);
           }
-          if(m.isFinal||m.is_final)finish(played);
+          if(m.isFinal||m.is_final||m.is_final_audio_for_turn)finish(played);
         }catch{finish();}
       };
     }).catch(()=>finish());
   });
+  const result=await stream(dialogue);
+  return result===false&&dialogue&&!signal.aborted?stream(false):result;
 }
 
 // One socket per VAD utterance. Keep local frames for Whisper until a final commit arrives.

@@ -1349,7 +1349,7 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
       const agent=activeDesktop()?.agent;
       if(body.user===false && agent && typeof body.transcript==="string" && body.transcript.trim()){
         const text=body.transcript.trim();
-        const recipients=floor.duringWork(text);
+        const recipients=floor.duringWork(text,ownerTurnIntent(text)==="conversation"?agent:undefined);
         command({type:"ui-command",text,context:{},recipients:recipients??[agent]},!recipients);
         return "handled" as const;
       }

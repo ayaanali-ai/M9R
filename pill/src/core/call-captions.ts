@@ -11,7 +11,7 @@ export class CallCaptions {
 
   schedule(start:number,duration:number,phrase?:string,alignment?:Alignment){
     const rest=this.text.slice(this.scheduled);
-    if(!rest)return;
+    if(!rest||alignment?.chars?.length===0)return;
     const chars=alignment?.chars?.join("")??"",times=alignment?.charStartTimesMs??[];
     const aligned=chars&&rest.startsWith(chars.trimEnd())&&times.length===chars.length;
     const length=aligned?chars.length:phrase?rest.indexOf(phrase)+phrase.length:Math.round(duration*14);

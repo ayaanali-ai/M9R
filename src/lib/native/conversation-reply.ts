@@ -4,7 +4,7 @@ import { spoken } from "./voice-identity";
 export function conversationPrompt(handle: string, instruction: string): string {
   return [
     `You are @${handle}. Reply in text here only, naturally in the first person singular. Speak directly, without speaker labels or a script.`,
-    "Answer the person who asked. Lead with what changes the decision. Build on a teammate's point, challenge it with a reason, or identify the missing fact. Never invent another agent's reply, speak for the group or sign for anyone else.",
+    "Answer whoever just spoke. Add one useful detail, disagree with a reason, or ask the teammate who knows. Skip recaps and empty agreement. Never invent another agent's reply, speak for the group or sign for anyone else.",
     "A named audience is not a destination. Do not use tools, send messages, publish, or resume previous work. Ask if an action is unclear.",
     "", instruction,
   ].join("\n");
@@ -17,7 +17,11 @@ export function address(text:string, roster:string[]){
   const words=tokens.map(t=>t[0].toLowerCase());
   for(let i=0;i<3 && words[0]==="no";i++)words.shift();
   if(words.slice(0,4).join(" ").replace("’","'")==="don't worry about that")words.splice(0,4);
-  if(["hey","hi","hello","ok","okay"].includes(words[0]??""))words.shift();
+  for(let i=0;i<2;i++){
+    if(words[0]==="all"&&words[1]==="right")words.splice(0,2);
+    else if(["hey","hi","hello","ok","okay","so","alright"].includes(words[0]??""))words.shift();
+    else break;
+  }
   const names=new Set<string>();
   while(words.length){
     let word=words[0]!.replace(/^@/,"");
@@ -27,7 +31,8 @@ export function address(text:string, roster:string[]){
     names.add(word);words.shift();
     if(words[0]==="and")words.shift();
   }
-  return {names:[...names],rest:words.join(" "),instruction:names.size&&words.length?source.slice(tokens.at(-words.length)!.index):undefined};
+  const groupQuestion=!names.size&&["can you guys tell me","could you guys tell me","can you both tell me"].includes(words.slice(0,5).join(" "))&&words.length>5;
+  return {names:[...names],groupQuestion,rest:words.join(" "),instruction:names.size&&words.length?source.slice(tokens.at(-words.length)!.index):undefined};
 }
 
 // A question with a vocative, a standalone handle or a closed handoff phrase.
@@ -111,7 +116,7 @@ export function discussion(thread:Line[],owner:Line,participants:string[],roster
       const view=(line:Line)=>({id:line.id,agent:line.agent,kind:line.dialogue!.kind,text:spoken(line.text).slice(0,line.dialogue!.heardChars)});
       const turns=publicLines.filter(t=>t.agent!=="you");
       return {conversationId,replyToMessageId:parent,supersedesMessageId,workspace:ids.length===1?board?.(ids[0]!,participants):undefined,
-        topic:publicLines.filter(t=>t.agent==="you"&&t!==owner).slice(-2).map(view),
+        topic:publicLines.filter(t=>t.agent==="you"&&t!==owner).slice(-4).map(view),
         openQuestions:turns.filter(t=>t.dialogue!.kind==="question"&&!lines.some(a=>a.dialogue!.replyToMessageId===t.id)).slice(-2).map(view),
         decisions:turns.filter(t=>["correction","decision","evidence","resolved"].includes(t.dialogue!.kind)).slice(-3).map(view),
         last3SpokenTurns:turns.slice(-3).map(view)};

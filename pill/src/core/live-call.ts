@@ -1,4 +1,4 @@
-import { flash, scribe } from "./eleven";
+import { streamVoice, scribe } from "./eleven";
 import { spoken, voiceFor } from "../../../src/lib/native/voice-identity";
 import { endDelay, interruptAudio, ringback } from "./call-audio";
 import { stopSpeaking } from "./voice";
@@ -35,7 +35,7 @@ class Call {
   audio=new AudioContext({sampleRate:16000});
   stream?:MediaStream;
   tap?:AudioWorkletNode;
-  voices?:Record<string,string>;
+  cloud?:{voices:Record<string,string>;model?:string};
   speech?:AbortController;
   recognition?:ReturnType<typeof scribe>;
   token=async(voiceToken:string)=>String(await this.control({voiceToken})??"");
@@ -149,7 +149,7 @@ class Call {
       this.pendingFrames++;
       this.workers.get("vad")!.postMessage({audio:data},[data.buffer]);
     };
-    if(typeof config==="string"&&config.startsWith("{"))this.voices=JSON.parse(config).voices;
+    if(typeof config==="string"&&config.startsWith("{"))this.cloud=JSON.parse(config);
     this.audio.createMediaStreamSource(this.stream).connect(this.tap).connect(this.audio.destination);
     this.stopRing();
     this.ready=true;
@@ -160,7 +160,7 @@ class Call {
         this.workers.get("tts")?.terminate();this.workers.delete("tts");
         if(this.current&&this.room?.turn?.voiceId===voice&&!this.speech)this.failAudio(this.current,e);
       });
-      else if(voice&&!this.voices?.[agent])void this.nativePcm(voice,"Ready.").catch(()=>{});
+      else if(voice&&!this.cloud?.voices?.[agent])void this.nativePcm(voice,"Ready.").catch(()=>{});
     }
     this.meterTimer=window.setInterval(()=>{
       if(this.captions?.advance(this.audio.currentTime))voiceTelemetry.dispatchEvent(new Event("caption"));
@@ -184,16 +184,16 @@ class Call {
   }
   async synthesize(seat:Seat,voice:string){
     const {id}=seat,text=spoken(seat.text);
-    const remote=this.voices?.[seat.agent];
+    const remote=this.cloud?.voices?.[seat.agent];
     if(remote){
       const controller=new AbortController();
       if(this.current===id)this.speech=controller;
       else if(this.staged?.id===id)this.staged.controller=controller;
       else return;
-      const ok=await flash(this.token,remote,text,controller.signal,(pcm,alignment)=>{
+      const ok=await streamVoice(this.token,remote,text,controller.signal,(pcm,alignment)=>{
         if(this.current===id)this.play(pcm,undefined,alignment);
         else if(this.staged?.id===id)this.staged.audio.push({pcm,alignment});
-      });
+      },this.cloud?.model==="eleven_v4_turbo");
       if(controller.signal.aborted)return;
       if(this.current!==id){
         if(this.staged?.id===id){
@@ -207,7 +207,7 @@ class Call {
       if(ok)return this.finishAudio(id);
       console.warn("[voice-director] Flash unavailable, using local speech");
     }
-    if(this.voices && this.current===id){
+    if(this.cloud?.voices && this.current===id){
       void this.control({localFallback:seat.agent}).catch(e=>console.warn("[voice-director]",e));
       voiceTelemetry.dispatchEvent(new CustomEvent("fallback",{detail:seat.agent}));
     }
@@ -364,7 +364,7 @@ class Call {
         voiceMotion.interrupted=voiceMotion.level?.agent??this.room?.turn?.agent;
         voiceMotion.until=performance.now()+150;
         this.interrupt(true);
-        if(this.voices){
+        if(this.cloud?.voices){
           this.recognition=scribe(this.token,()=>{
             if(live===this && this.speaking && !this.muted)void this.control({prep:true}).catch(()=>{});
           });

@@ -1202,3 +1202,47 @@ Pre-8D `pill/src/shells/desktop.ts:105–106` displayed a final result as soon a
 5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
 
 dev-tested at commit time. Keep Flash and distinct offline identities until the real token and model comparison is verified. Independently verify installed identity, actual sample timing and five minutes of real provider conversation with synthetic input and only M9R output recorded. [Local proof log](.workcache/cut8d/evidence.md). No release acceptance is implied.
+
+### 8D manual huddle debrief · 2026-12-22 · 0c10089d
+
+1. Root cause (`file:line` and wrong assumption)
+
+During work, `src/lib/native/conversation-reply.ts:14–30` misses “All right” and “So” before a named pair. `src/lib/native/web-ui-bridge.ts:1126,1349–1354` silently treats the missed address as ambient and returns handled. T1142 overlapped three played replies. STT completed at 18:26:20 and 18:26:41 UTC without a logged question. The dropped wording is unknown. `pill/src/core/call-audio.ts:9–21` delays the first tone 140 ms and `live-call.ts:154` stops it at readiness. `scripts/voice.test.ts:329,392–394` counts starts even when nothing can sound. Fast readiness must remain intact.
+
+2. Files changed + net lines added/deleted (`git diff --stat`)
+
+Debrief only in HANDOFF.md and BUILD_ORDER.md. No runtime edits. [Local diagnostic](.workcache/cut8d/huddle-probe.mjs).
+
+3. New regression test name + proof it failed before the fix
+
+Diagnostic only. Both named prefixes above reached zero recipients with OpenCode working. Direct and “Okay” variants reached both. No cancellations. At 80 or 140 ms readiness neither ring note had a positive playback interval. No live connection timing or audible interruption measurement.
+
+4. Exact commands run + exact pass/fail/skip counts
+
+`node --import ./scripts/register-alias.mjs .workcache/cut8d/huddle-probe.mjs` exercised six routes and four clock schedules. `node --import ./scripts/register-alias.mjs --test --test-concurrency=1 --test-name-pattern="8B .*side question|8B ambient speech|8D call readiness" scripts/voice.test.ts` returned 6/0/0.
+
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
+
+dev-tested with partial manual evidence. User heard no ring and wants new voices. The cloud configuration selected Sarah, Brian and George, all [scheduled for retirement](https://elevenlabs.io/docs/help-center/product/voices/my-voices/what-are-default-voices) on December 31. Compare short conversational exchanges before selecting replacements. The receipt and update claims remain separate, deferred issues.
+
+### 8D.1 · Huddle delivery and voice auditions · based on 0c10089d
+
+1. Root cause (`file:line` and wrong assumption)
+
+In addition to the debrief above, `pill/src/core/eleven.ts:18–27` only supported Flash. The dialogue endpoint rejected its speech token with 1008 and required ttd_websocket. `src/lib/native/eleven-voice.ts:40–51` silently gave up after one token failure. `src/lib/native/conversation-reply.ts:112` retained just two owner turns. A peer could see no indication of work in progress without an explicit task number.
+
+2. Files changed + net lines added/deleted (`git diff --stat`)
+
+Nine source and test files +203/−61, net +142. Pill call audio, captions, ElevenLabs transport and live call, native voice service, conversation reply, voice floor, web UI bridge and voice tests. With BUILD_ORDER.md and both HANDOFF.md entries the full change is +249/−61, net +188. No new dependencies.
+
+3. New regression test name + proof it failed before the fix
+
+Ten 8D.1 cases. Routing delivered neither reviewer in three cases. Ring scheduled a start 140 ms after stop. Voices picked the old identities and requested the wrong token. The old service returned empty on a 503 followed by 200. Context omitted the active peer and a correction. The alignment test exposed a word before any dialogue timing. Replay now preserves 61/61 characters. [Logs and exact reproduction](.workcache/cut8d1/evidence.md).
+
+4. Exact commands run + exact pass/fail/skip counts
+
+`npx tsc --noEmit -p .` and `npm --prefix pill run typecheck` passed after each fix. `node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/voice.test.ts scripts/web-ui-bridge.test.ts scripts/eyes.test.ts scripts/managed-provider-owner-queue.test.ts scripts/pill-shells.test.ts scripts/pill-state.test.ts scripts/notch-controls.test.mjs scripts/mcp-inbox.test.ts` passed 302/0/0. Five synthetic clips each produced one speech interval.
+
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
+
+dev-tested at the source checkpoint. [Local audio](.workcache/cut8d1/Listen.html) contains edited synthetic auditions. Actual huddle timing, transcript and post-hang-up edit belong in the [local evidence log](.workcache/cut8d1/evidence.md). No character UI change in this pass.
