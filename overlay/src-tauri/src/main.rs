@@ -14,6 +14,7 @@ mod overlay_diagnostics;
 #[cfg(windows)]
 mod owner_capture;
 mod render_surface;
+mod notch_shape;
 #[cfg(windows)]
 mod submit_focus;
 
@@ -167,24 +168,26 @@ fn allow_microphone_permission(window: &WebviewWindow) {
 fn allow_microphone_permission(_window: &WebviewWindow) {}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(test, derive(Deserialize))]
 struct IslandRect {
     x: f64,
     y: f64,
     w: f64,
     h: f64,
+    edge: Option<notch_shape::Edge>,
 }
 
 impl IslandRect {
     fn startup_lip(window_width: f64) -> Self {
         let w = NOTCH_LIP_W.min(window_width * 0.95);
-        Self { x: (window_width - w) / 2.0, y: 0.0, w, h: NOTCH_LIP_H }
+        Self { x: (window_width - w) / 2.0, y: 0.0, w, h: NOTCH_LIP_H, edge: None }
     }
 
     /// A rectangle the UI reports must be finite, non-negative, and inside the window; anything else is ignored.
     fn checked(x: f64, y: f64, w: f64, h: f64, window_width: f64, window_height: f64) -> Option<IslandRect> {
         let sane = [x, y, w, h].iter().all(|v| v.is_finite()) && w >= 0.0 && h >= 0.0 && x >= -1.0 && y >= -1.0
             && x + w <= window_width + 1.0 && y + h <= window_height + 1.0;
-        sane.then_some(IslandRect { x, y, w, h })
+        sane.then_some(IslandRect { x, y, w, h, edge: None })
     }
 
     /// Whether a point (logical pixels from the window's top-left) is over the island or its margin. An empty rectangle
@@ -193,7 +196,9 @@ impl IslandRect {
         if self.w <= 0.0 || self.h <= 0.0 {
             return false;
         }
-        px >= self.x - margin && px < self.x + self.w + margin && py >= self.y - margin && py < self.y + self.h + margin
+        if py < self.y - margin || py >= self.y + self.h + margin { return false; }
+        let inset = self.inset(py) - margin;
+        px >= self.x + inset && px < self.x + self.w - inset
     }
 }
 
@@ -205,8 +210,27 @@ struct NextPill {
     scale: f64,
 }
 
+impl NextPill {
+    fn position(&mut self, p: PhysicalPosition<i32>, scale: f64) {
+        (self.window_x, self.window_y, self.scale) = (p.x as f64, p.y as f64, scale);
+    }
+
+    fn position_event(&mut self, event: &WindowEvent) -> Option<PhysicalPosition<i32>> {
+        match event {
+            WindowEvent::Moved(pos) => { self.position(*pos, self.scale); Some(*pos) }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => { self.scale = *scale_factor; None }
+            _ => None,
+        }
+    }
+
+    fn hit(&self, x: f64, y: f64) -> bool {
+        self.scale.is_finite() && self.scale > 0.0 && self.rect.hit(
+            HIT_MARGIN, (x - self.window_x + 0.5) / self.scale, (y - self.window_y + 0.5) / self.scale)
+    }
+}
+
 static NEXT: Mutex<NextPill> = Mutex::new(NextPill {
-    rect: IslandRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
+    rect: IslandRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0, edge: None },
     window_x: 0.0,
     window_y: 0.0,
     scale: 1.0,
@@ -333,9 +357,7 @@ fn spawn_heartbeat(app: AppHandle) {
                     let geometry = window.inner_position().ok().zip(window.scale_factor().ok());
                     if let Some((origin, scale)) = geometry.as_ref() {
                         if let Ok(mut next) = NEXT.lock() {
-                            next.window_x = origin.x as f64;
-                            next.window_y = origin.y as f64;
-                            next.scale = *scale;
+                            next.position(*origin, *scale);
                         }
                     }
                     let cursor_origin = if visible == Some(true) {
@@ -403,19 +425,18 @@ fn spawn_heartbeat(app: AppHandle) {
 
 /// The island reports where it is drawn, in logical pixels from the window's top-left.
 #[tauri::command]
-fn pill_set_rect(window: WebviewWindow, x: f64, y: f64, width: f64, height: f64) -> Result<(), String> {
+fn pill_set_rect(window: WebviewWindow, x: f64, y: f64, width: f64, height: f64, edge: Option<notch_shape::Edge>) -> Result<(), String> {
     let scale = window.scale_factor().map_err(|e| e.to_string())?;
     let size = window.inner_size().map_err(|e| e.to_string())?;
     let window_width = size.width as f64 / scale;
     let window_height = size.height as f64 / scale;
-    let rect = IslandRect::checked(x, y, width, height, window_width, window_height)
+    let mut rect = IslandRect::checked(x, y, width, height, window_width, window_height)
         .ok_or_else(|| format!("pill hit area ({x}, {y}, {width}, {height}) is outside the {window_width} × {window_height} logical window at scale {scale}"))?;
+    rect.set_edge(edge)?;
     let position = window.inner_position().map_err(|e| e.to_string())?;
     let mut next = NEXT.lock().map_err(|_| "pill hit-area state is unavailable".to_string())?;
     next.rect = rect;
-    next.window_x = position.x as f64;
-    next.window_y = position.y as f64;
-    next.scale = scale;
+    next.position(position, scale);
     drop(next);
     render_surface::changed(&window);
     Ok(())
@@ -499,11 +520,7 @@ fn spawn_click_through_watcher(app: AppHandle) {
             }
             let Ok(next) = NEXT.lock() else { continue };
             let scale = next.scale;
-            let inside = scale.is_finite() && scale > 0.0 && next.rect.hit(
-                HIT_MARGIN,
-                (cursor_x - next.window_x) / scale,
-                (cursor_y - next.window_y) / scale,
-            );
+            let inside = next.hit(cursor_x, cursor_y);
             #[cfg(windows)]
             let region=if inside {Some((next.rect,scale))} else {None};
             drop(next);
@@ -2032,9 +2049,7 @@ fn main() {
                     // The visible lip can receive its first click before WebView reports geometry.
                     if let Ok(mut next) = NEXT.lock() {
                         next.rect = IslandRect::startup_lip(size.width as f64 / scale);
-                        next.window_x = position.x as f64;
-                        next.window_y = position.y as f64;
-                        next.scale = scale;
+                        next.position(position, scale);
                     }
                 }
                 match "http://tauri.localhost/index.html".parse() {
@@ -2132,10 +2147,9 @@ fn main() {
         })
         .on_window_event(|window, event| {
             match event {
-                WindowEvent::Moved(pos) => {
-                    // Position persistence is pill-specific framing; the optional app window
-                    // is an ordinary resizable window with no saved-position concept.
-                    if window.label() == PILL {
+                WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. } if window.label() == PILL => {
+                    let moved = NEXT.lock().ok().and_then(|mut next| next.position_event(event));
+                    if let Some(pos) = moved {
                         if let Ok(size) = window.outer_size() {
                             save_position(window.app_handle(), pos.x + size.width as i32 / 2, pos.y);
                         }
@@ -2200,6 +2214,33 @@ mod screen_glow_tests {
 #[cfg(test)]
 mod one_pill_window_tests {
     use super::{has_open_app_argument, has_update_shutdown_argument, heartbeat_json, IslandRect, HIT_MARGIN, NEXT_H, NEXT_W, OPEN_APP_ARGUMENT, UPDATE_SHUTDOWN_ARGUMENT};
+
+    #[test]
+    fn notch_moves_to_negative_monitor_before_heartbeat() {
+        let rect = serde_json::from_str(include_str!("../../../scripts/fixtures/notch-expanded.json")).unwrap();
+        for scale in [1., 1.25, 1.5] {
+            let mut pill = super::NextPill { rect, scale, ..Default::default() };
+            let pos = super::PhysicalPosition::new(-1920, -180);
+            assert!(pill.hit(720.*scale, 10.*scale));
+            assert_eq!(pill.position_event(&super::WindowEvent::Moved(pos)), Some(pos));
+            assert!(pill.hit(-1920.+720.*scale, -180.+10.*scale));
+            assert!(!pill.hit(-1920.+400.*scale, -180.+10.*scale));
+            assert!(!pill.hit(720.*scale, 10.*scale));
+        }
+    }
+
+    #[test]
+    fn expanded_notch_shoulders_pass_through_but_neck_body_and_resize_handles_hit() {
+        let rect: IslandRect = serde_json::from_str(include_str!("../../../scripts/fixtures/notch-expanded.json")).unwrap();
+        for (x,y,expected) in [
+            (400.,10.,false),(1040.,10.,false),(560.,18.,false),(880.,18.,false),
+            (576.,18.,true),(863.,18.,true),(720.,0.,true),(400.,28.,true),
+            (369.,28.,false),(370.,60.,true),(1070.,60.,true),(720.,429.,true),
+            (1070.,431.,false),(1060.,420.,true)
+        ] {
+            assert_eq!(rect.hit(HIT_MARGIN,x,y),expected,"point {x},{y}");
+        }
+    }
 
     #[test]
     fn startup_lip_only_accepts_clicks_near_the_visible_notch() {
@@ -2391,7 +2432,7 @@ mod feed_view_tests {
 
 #[test]
 fn transparent_edges_do_not_hit_the_pill(){
-    let r=IslandRect{x:300.,y:0.,w:100.,h:32.};
+    let r=IslandRect{x:300.,y:0.,w:100.,h:32.,edge:None};
     assert!(r.hit(HIT_MARGIN,300.,0.));
     for (x,y) in [(299.,10.),(400.,10.),(350.,32.),(350.,40.)]{
         assert!(!r.hit(HIT_MARGIN,x,y));

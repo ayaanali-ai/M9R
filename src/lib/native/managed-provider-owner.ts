@@ -20,6 +20,7 @@ import {
   type ManagedProviderStatus,
 } from "./managed-provider-contract";
 import { conversationPrompt, conversationReply } from "./conversation-reply";
+import { conversationBoard } from "./workspace-board";
 import { createManagedProviderSupervisor } from "./managed-provider-supervisor";
 import { createFileManagedProviderModelSelectionStore, type ManagedProviderModelSelectionStore } from "./provider-model-selection-store";
 import { validateProviderModelSelection, type ProviderModelSelection } from "./provider-model-core";
@@ -122,7 +123,7 @@ export type ManagedProviderOwner = SessionsPort & {
 };
 
 type ActiveTask = { taskId: string; kind: "owner" | "room" | "internal" | "conversation"; sessionId: string };
-type QueuedOwnerPrompt = { voice?:boolean; taskId: string; text: string; conversation?: boolean; predecessor?: string | null;
+type QueuedOwnerPrompt = { voice?:boolean; taskId: string; text: string; conversation?: boolean; predecessor?: string | null; prepareReply?:()=>string|undefined;
   queuedAtMs?: number; queueReason?: "active-provider-turn" | "earlier-owner-prompt" };
 type ManagedOwnerDelivery = { ok: true; sessionId: string; delivery?: "submitted" } | { ok: false; error: string };
 type PendingAcceptance = {
@@ -789,7 +790,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
         ? await startConversation(profile, next, canStart)
         : await startOwnerTask(profile, next.taskId, next.text, next.predecessor, canStart, reservation,next.voice);
       if (!started) queuedOwnerPromptTiming.delete(next.taskId);
-      return !next.conversation && !started;
+      return !started;
     } catch (error) {
       queuedOwnerPromptTiming.delete(next.taskId);
       throw error;
@@ -799,12 +800,13 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
   async function startConversation(profile: ManagedProviderConnectionProfile, turn: QueuedOwnerPrompt, canStart: () => boolean): Promise<boolean> {
     const context = await contextFor(profile);
     if (canStart()) await deps.store.setOwnerConversationTurn?.(turn.taskId, "dispatching", context.sessionId);
-    if (!canStart()) {
+    const text=turn.prepareReply?turn.prepareReply():turn.text;
+    if (!canStart() || !text) {
       await deps.store.setOwnerConversationTurn?.(turn.taskId, "canceled");
       return false;
     }
     pausedConnections.delete(profile.connectionId);
-    void runTask(profile, turn.taskId, conversationPrompt(profile.handle, turn.text), "conversation", context)
+    void runTask(profile, turn.taskId, conversationPrompt(profile.handle, text), "conversation", context)
       .catch(async (error) => {
         emit({ kind: "system", handle: profile.handle, provider: profile.provider, text: errorText(error) });
         await deps.store.setOwnerConversationTurn?.(turn.taskId, "uncertain");
@@ -1320,7 +1322,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       }
       const live = active.get(profile.connectionId);
       const queue = queuedOwnerPrompts.get(profile.connectionId) ?? [];
-      const entry: QueuedOwnerPrompt = { voice:input.voice, taskId, text: input.text, conversation, predecessor, queuedAtMs: Date.now(),
+      const entry: QueuedOwnerPrompt = { voice:input.voice, taskId, text: input.text, conversation, prepareReply:input.prepareReply, predecessor, queuedAtMs: Date.now(),
         queueReason: live ? "active-provider-turn" : "earlier-owner-prompt" };
       if (!live && queue.length === 0 && !dispatcher.busy(profile.connectionId)) {
         const started = conversation ? await startConversation(profile, entry, canStart)
@@ -2068,6 +2070,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
     }),
     deliver,
     deliverOwnerTurn,
+    conversationBoard:(id,party)=>conversationBoard(deps.store,id,party),
     hasOwnerTurnRequest: (requestId) => Boolean(deps.store.hasOwnerTurnRequest?.(safeHash(requestId))
       || deps.store.hasOwnerWorkflowRequest?.(deps.repoRoot, requestId)
       || deps.store.hasOwnerWorkflowRequest?.(deps.repoRoot, safeHash(requestId))),

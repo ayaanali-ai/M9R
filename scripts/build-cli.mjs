@@ -325,7 +325,7 @@ function build() {
       .replace(/["']\.\.\/agent-detection-core["']/g, '"./agent-detection-core.js"');
     writeFileSync(resolve(outDir, `${name}.js`), js);
   }
-  for (const name of ["computer-use-recovery", "computer-use-latency", "task-completion-contract", "task-working-context", "receipt-persistence", "shared-window-input", "observation-payload", "observation-numbered-list", "stage-image-delivery", "action-wire-aliases", "stage-action-evidence", "hook-handler"]) {
+  for (const name of ["conversation-reply", "computer-use-recovery", "computer-use-latency", "task-completion-contract", "task-working-context", "receipt-persistence", "shared-window-input", "observation-payload", "observation-numbered-list", "stage-image-delivery", "action-wire-aliases", "stage-action-evidence", "hook-handler"]) {
     const source = readFileSync(resolve(repoRoot, `src/lib/native/${name}.ts`), "utf8");
     writeFileSync(resolve(outDir, `${name}.js`), transpile(source).replace(/from\s+["']\.\/([a-z0-9-]+)["']/g, 'from "./$1.js"'));
   }

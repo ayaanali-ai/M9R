@@ -4,12 +4,329 @@ Read this at the start of every session; update it before ending every session.
 
 ## Current state
 
+### Cut 5 at 91ab2087aa5a8e543a54ea0b440c668fe7b76fa6 on main and origin/main
+
+1. Root cause (`file:line` and wrong assumption)
+
+At e47a4b54, native-input-host/src/browser_plan.rs:99-106,118-119 navigated without a visible target, native-input-host/src/youtube.rs:149-166 needed one exact selected Latest tab, src/lib/native/eyes-host.ts:98 lost bounds, src/lib/native/cua-stage-driver.ts:1475 treated moves like drag samples and src/lib/native/web-ui-bridge.ts:659-663 acknowledged commands without a Notch tag. Cut 5 streams real rectangles through the native path shared by cold plans and JIT. Session identity stays broker-owned. Each cursor animates independently. Video selection checks the first regular upload before invoking and retains watch-page identity and age verification. Unknown Latest state requires ordered grid evidence. At 2dda0404 native-input-host/src/cursor_overlay.rs:851,869-876,1116 used WM_TIMER deadlines for active frames, measuring 34.7 fps. Active frames now use absolute 60 Hz deadlines only on the compositor thread. Idle timers remain. youtube.rs:28-35 missed views and age on the same line and :211 assumed an exact search name.
+
+2. Files changed + net lines added/deleted (`git diff --stat`)
+
+`git diff --stat e47a4b54 HEAD` shows 28 files +817/-206, net +611, including tests, plus 20,480 bytes of existing provider artwork converted by the badge generator. No dependencies added. Four ratchet ceilings fell, none raised. Files in commit are native-input-host/src/browser_plan.rs, native-input-host/src/cursor_overlay.rs, native-input-host/src/eyes.rs, native-input-host/src/eyes_editor.rs, native-input-host/src/eyes_foreground.rs, native-input-host/src/eyes_plan.rs, native-input-host/src/youtube.rs, pill/src/core/state.ts, pill/src/island/emergence-glow.ts, pill/src/shells/convert.ts, pill/src/style.css, scripts/bloat-ratchet.json, scripts/eyes.test.ts, src/lib/native/agent-cursor-overlay-host.ts, src/lib/native/cua-stage-driver.ts, src/lib/native/cursor-notch-spawn.ts, src/lib/native/eyes-dispatch.ts, src/lib/native/eyes-host.ts, src/lib/native/eyes.ts, src/lib/native/local-reflexes.ts, src/lib/native/task-desktop-stage.ts, src/lib/native/web-ui-bridge.ts, native-input-host/src/cursor_badges.bgra, native-input-host/src/cursor_motion.rs, native-input-host/src/cursor_paint.rs, native-input-host/src/waypoint.rs, scripts/cursor-badges.mjs, scripts/cursor-choreography.test.ts. Local handoff and six marketing assets were backed up, stashed during install and SHA-256 checked after restoration.
+
+3. New regression test name + proof it failed before the fix
+
+In .workcache/c5-*-red.log, each of the following failed 0/1/0 (pass/fail/skip). way "Cut 5 broker forwards real target bounds for native edits and cold and warm video plans" lost all eight bounds. notch "Cut 5 Notch pulses and Cut 4 ambient owner commands bypass cloud during a pending native plan, steer, pivot and cancel" lacked tags. motion cut5_independent_waypoints_clamp_arrive_then_fade exceeded 280 ms. offscreen cut5_rectangles_include_screen_origin_and_scroll_direction returned y=1185 instead of 1041. latest cut5_latest_grid_and_variants was compile-red on missing helpers, not an assertion failure. Its live repro was Cut 4 Pd5TEz. Development live trial a5fHwi exposed a below-screen video link despite an acknowledgement. The fix clips to the visible card, and the renderer checks ink and presentation. Retest 9xad59 placed the click at (440,999).
+
+Follow-up c5-hz-red, c5-age-red, c5-search-red logs each 0/1/0. cut5_glide_uses_sixty_frame_deadlines counted 16 ticks in 250 ms instead of 15. cut5_watch_age_stays_with_the_verified_video missed the observed "48K views  1d ago". cut5_search_move_tracks_the_real_youtube_input rejected the search class with a shorter label. Real dev run zmjMGd timed out on the inline metadata. MLGtOo timed out waiting for the active player with concurrent playback. UIA exposed Pause afterwards, so the exact cause of that player delay is unconfirmed. Closed only matching single-tab test windows. d43lW0 then passed twice in 6934/6776 ms, all 16 markers presented at 60.0 fps.
+
+4. Exact commands run + exact pass/fail/skip counts
+
+- `npx tsc --noEmit -p .` passed after fixes, including correcting test-only Reply narrowing errors. `npm --prefix pill run typecheck` passed. `node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/cursor-choreography.test.ts scripts/eyes.test.ts scripts/cursor-notch-spawn.test.ts scripts/agent-cursor-overlay-host.test.ts scripts/web-ui-bridge.test.ts scripts/notch-controls.test.mjs scripts/task-desktop-stage.test.ts scripts/cua-stage-driver.test.ts` 325/0/0.
+- `cargo test --manifest-path native-input-host/Cargo.toml --lib eyes::` 12/0/1 interactive WGC ignored, 50 filtered. `node scripts/cursor-badges.mjs` generated the atlas. `$env:M9R_CURSOR_PREVIEW=(Join-Path (Get-Location) '.workcache/cut5-frames.png'); cargo test --manifest-path native-input-host/Cargo.toml --bin m9r-native-input-host cursor_overlay` 21/0/0, 6 filtered. `cargo build --manifest-path native-input-host/Cargo.toml --release --bin m9r-native-input-host` passed.
+- `npm run check:guardrails -- --update-ratchet` and `npm run verify:push` passed before commit. ESLint 308 warnings, 0 errors, floating promises 0 violations in 1046 files. `git push origin main` pre-push hook and https://github.com/ayaanali-ai/M9R/actions/runs/50907393873 green on first push. `git tag release-dev-2dda0404 2dda0404b149bf1b125293ee007b6336fb329bab` locally. `npm run install:dev` 86/0/0. Initial installed marTan 5/5, 35/35 points, no search-box motion, 34.7 fps. Notepad s71huj 567 ms attach, 260 ms edit verified. Follow-up repeated typechecks, Rust tests and `npm run verify:push` successfully before commit. `git push origin main` passed hook and https://github.com/ayaanali-ai/M9R/actions/runs/50919565374 on first attempt. `git tag release-dev-91ab2087 91ab2087aa5a8e543a54ea0b440c668fe7b76fa6` locally. `npm run install:dev` passed 86/0/0 on final HEAD. ESLint warnings as above, Cargo copied incremental files after hardlink warnings. The dev packaging injector previously warned about signatures. Both installed manifests and artifact sets passed.
+- Installed proof `pwsh -NoProfile -File .workcache/cut5-live.ps1 -Sha 91ab2087aa5a8e543a54ea0b440c668fe7b76fa6 -App chrome -Count 5` and the same with `-App notepad -Count 1`. Earlier development runs used `-Sha source`. Test task homes under %USERPROFILE%\.m9r used the installed broker, MCP engine and native host against real foreground windows. No physical cursor command. Proof measures pre-opened apps from stage selection (warm from program start) to verified MCP reply, excluding browser launch, STT, cloud reasoning and subsequent marker settling.
+
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
+
+Installed build b413227bd293206892ebdc0b41504ffe8734210429e2dd3a0ae120d4473f99a7 matched /health and HEAD across 183 artifacts. Final signed-in Win32 Chrome cut5-live-cPUbHt verified 5 consecutive selections of https://www.youtube.com/watch?v=3pQ7t6oefxc on @strawberryparkchannel (Muscle Larping...LMAO), source selected, listing and watch 1d, mismatches 0, Pause and Account menu present. Cold 11173 ms with 673 ms attach, warm JIT 8772,9084,8536,9221 ms, median 8928. All slower than Cut 4 cold 8944 and repeats 7398/7478. Emitted and rendered 8/7/8/8/8, all real rectangles. Second channel-address type point absent in run 2. Frame intervals 511 over 8825.97 ms across 39 presentations (57.9 fps, not display scanout). 6486 physical pointer samples, no changes. Via authenticated transcript input during a pending plan, skip ad 8 ms dispatch / 11 ms end to end (NO SKIP, no control), theater 23/24 ms (THEATER, Invoke acknowledged), zero cloud turns. Owner state showed both pulse events. Did not independently verify theater width or visible Notch pixels. Three separate starts stopped on owner input or foreground changes (Zbprrv, z4pftV, 5AYI57 with 25,105,21 pointer changes respectively). Safety checks unchanged.
+
+Notepad J6ETHq stopped at eyes_editor.rs:104-115 before mutation. Pointer was parked over the Notch at (959,48), so the non-click-through m9r-overlay Tauri WebView covered (640,558) instead of the editor. UIA matched the wrong window and the guard refused as designed. `pwsh -NoProfile -File .workcache/cut5-notepad-layer.ps1` invokes `.workcache/cut5-notepad-recheck.ps1` after temporarily raising just the exact foreground disposable test document over the Notch. The recheck requires matching UIA control and prefilled text before proceeding. vWPoS0 attach 2042 ms, edit 1751 ms, independent text readback true, Codex type and badge 1/1 rendered (5 frames over 66.17 ms), 0 changes in 1316 physical pointer samples. Topmost restored to false. Left the unsaved test edit in its disposable document.
+
+installed-live-verified for measured functionality. Performance acceptance incomplete. No confirmed sub-600 ms attach on completed final runs, no evidence of sustained 60 fps under all loads, and the active Notch can obstruct UIA hit testing. English UIA age and layout assumptions remain. No production safety gate was relaxed.
+
+### Cut 4 at e47a4b54230bc210d8ae34aa13c0ea73141520b2 on main and origin/main
+
+1. Root cause (`file:line` and wrong assumption)
+
+At 8ba44b6a, native-input-host/src/browser_plan.rs:60,72 treated search rank and a playing page as proof of recency. src/lib/native/jit-skill-cache.ts:22–30 reused a generic template. web-ui-bridge.ts:1314 and eyes-host.ts:111 rejected mid-task instructions and local commands. live-foreground.ts:65–70 treated dynamic UIA loss as permanent. windows-installed-apps.ts:393 waited for the entire inventory even for registered Chrome or packaged Notepad. Cut 4 verifies the creator, selected Latest chip, first upload, watch ID, title, age and active player. Eligibility and corrections serialize by file. Owner steering uses the existing expectedTaskId successor mechanism. Rebinding is restricted to one refresh on the same foreground HWND/PID with an unambiguous matching control.
+
+2. Files changed + net lines added/deleted (`git diff --stat`)
+
+`git diff --stat 8ba44b6a e47a4b54` gives 19 files, +675/−144, net +531 across four fixes and tests. No dependency or ratchet changes. Files in the commit are native-input-host/src/browser_plan.rs, native-input-host/src/eyes.rs, native-input-host/src/eyes_foreground.rs, native-input-host/src/installed_apps.rs, scripts/eyes.test.ts, scripts/m9r-web-broker.ts, scripts/windows-installed-apps.test.ts, src/lib/native/eyes-dispatch.ts, src/lib/native/eyes-host.ts, src/lib/native/eyes.ts, src/lib/native/jit-skill-cache.ts, src/lib/native/live-foreground.ts, src/lib/native/local-reflexes.ts, src/lib/native/mcp-server.ts, src/lib/native/task-desktop-stage.ts, src/lib/native/voice-floor.ts, src/lib/native/web-ui-bridge.ts, src/lib/native/windows-installed-apps.ts, native-input-host/src/youtube.rs. This pre-existing local handoff and six untracked marketing assets were backed up, stashed for install, restored and SHA-256 verified before this note.
+
+3. New regression test name + proof it failed before the fix
+
+Red evidence in .workcache/c4-*-red.log, counts pass/fail/skip. jit and race each 0/1/0 for “Cut 4 isolates latest and theater, rejects poisoned results and invalidates corrections in session” (generic hit, then correction during read). rust 0/1/0 for latest_upload_is_a_distinct_native_program (decoder). ambient 0/1/0 for “Cut 4 ambient owner commands bypass cloud during a pending native plan, steer, pivot and cancel” (no local ack). binding 0/2/0 for “Cut 4 preserves ordinary deadlines and allows a verified channel round trip” and “Cut 4 refreshes a transient numbered control only on the same foreground HWND” (10s cap and missing refresh). app 0/1/0 for “Cut 4 cold native lookup resolves registered Chrome and packaged Notepad without full inventory”. The ambiguity test fixture was fixed to keep the duplicate present through the real rescan.
+
+4. Exact commands run + exact pass/fail/skip counts
+
+- `npx tsc --noEmit -p .` passed after each fix. `node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/eyes.test.ts scripts/windows-installed-apps.test.ts scripts/task-browser-launch.test.ts scripts/voice.test.ts scripts/web-ui-bridge.test.ts scripts/task-desktop-stage.test.ts` 219/0/0. `cargo test --manifest-path native-input-host/Cargo.toml --lib eyes::` 8/0/1 ignored, 50 filtered.
+- `npm run check:guardrails` and `npm run verify:push` passed on first run before commit. ESLint 0 errors, 309 warnings including unused args in scripts/eyes.test.ts:130. Floating promises 0 violations in 1046 files. `git push origin main` passed .githooks/pre-push and GitHub CI on first push https://github.com/ayaanali-ai/M9R/actions/runs/50882285885. `git tag release-dev-e47a4b54 e47a4b54230bc210d8ae34aa13c0ea73141520b2` locally and `npm run install:dev` passed.
+- Live harness commands `pwsh -NoProfile -File .workcache/cut4-chrome.ps1` and `node --import ./scripts/register-alias.mjs .workcache/cut4-installed.mjs e47a4b54230bc210d8ae34aa13c0ea73141520b2 notepad`. Isolated task homes under %USERPROFILE%\.m9r, actual installed MCP, broker and native binary. Foreground signed-in regular Chrome, no CDP. Timing starts at stage selection on already-open apps, excludes browser launch, STT and cloud. Owner IPC receives transcripts directly during six real UIA wait steps. The harness was extended for typed commands and player readback after the initial voice proof.
+
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
+
+installed-live-verified for the measured paths. /health buildId a85406ab9b95f78992af9a786c4aab03f8ae9e7676b76a23dcc33b6673e9e964 matched tagged HEAD, 183 artifacts. cut4-live-pYFqeU verified “Muscle Larping…LMAO” 21h ago, https://www.youtube.com/watch?v=3pQ7t6oefxc via @strawberryparkchannel/videos, latest=true, mismatches=0. Cold Chrome 388 ms, stage through verified playback 8944 ms. Mid-task spoken skip 5 ms (no target, ok=false), theater 42 ms (Invoke acknowledged), 0 cloud/observe turns and 0 lock messages, plan completed. cut4-live-8aozx6 cold Notepad 570 ms. cut4-live-6kti3T repeated playback 7398 ms, account menu present, Pause present, no Skip, typed skip 2 ms miss, 0 turns. No real ad skip or independent same-window theater state confirmation. Steering/pivot/cancel covered by focused tests, no paid provider run.
+
+Three of five installed Chrome plans verified the upload, including tM9sa2 at 7478 ms where the temporary typed harness then failed on an undefined UUID helper (fixed before 6kti3T). Pd5TEz expired at the Latest chip after 18s. UBzTWQ stopped on owner input before verification. Neither saved a skill. Do not assume Latest is always exposed. This path depends on English UIA metadata, relative age and stable YouTube classes. A mismatch returns to /videos and fails closed. The exact day is inferred from relative age. Initial development trials included foreground misses, a 10s budget overrun and an owner credential error in the harness. Two development launches timed out at automatic permission review. Installed proof used the authenticated owner pipe.
+
+### Cut 3 installed-live-verified at 8ba44b6a7d2a6189047883d7ae7fb3974fb5c458 on main and origin/main
+
+- Root cause (file:line and wrong assumption) — At a6df35af, src/lib/native/cua-stage-driver.ts:2055,2276 allowed a full browser read before pixels. windows-desktop-stage.ts:630 serialized both on one worker. task-desktop-stage.ts:1849,1877 consulted packaged inventory before selecting an existing browser and rejected even exact foreground duplicate-title matches. cua-stage-driver.ts:4515 assumed one activation attempt. eyes.rs:541 performed a UIA scan for every navigation. Native media controls lacked a bounded broker program step and no verified query replay existed.
+- Files changed + net lines added/deleted (git diff --stat) — `git diff --stat a6df35af 8ba44b6a` 23 files +526/-101, net +425 across the four requested capabilities. Added browser_viewport.rs, browser_plan.rs, local-reflexes.ts, jit-skill-cache.ts. Host, driver, selection, pointer, schema, MCP description, CLI bundle list and four tests changed. No ceiling, dependency or protected module changes. The seven pre-existing files were restored byte-for-byte before this local HANDOFF update.
+- New regression test name + proof it failed before the fix — .workcache/guard-cut3-red.log 1/3/0 includes “Cut 3 browser observation caps the viewport read and pairs it with one frame”, “Cut 3 transient activation loss retries focus once before input”, “Cut 3 duplicate titles bind only the exact foreground window”. Original pointer giveback already passed. guard-cut3-red2.log 0/2/0 covers warm reflex and parameterized replay. guard-cut3-selectred.log and guard-cut3-serialred.log each 0/1/0 for inventory and serial worker assumptions. guard-rustred.log 0/1/0 for video_plan_needs_exact_results_navigation. Two existing Chrome tab tests in guard-cut3-obs.log modeled any bounded read as truncated. Fixed the fixture to distinguish initial viewport from deltas and reran with tab-switch assertions intact (obs2 11/0/0).
+- Exact commands run + exact pass/fail/skip counts
+  - `npx tsc --noEmit -p .` passed after implementing the skill module referenced by the red tests. `cargo check --manifest-path native-input-host/Cargo.toml` and `cargo build --manifest-path native-input-host/Cargo.toml` passed. `cargo test --manifest-path native-input-host/Cargo.toml --lib eyes::` 6/0/1 (existing interactive WGC fixture ignored).
+  - `node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/task-browser-launch.test.ts scripts/eyes.test.ts scripts/task-desktop-stage.test.ts scripts/cua-stage-driver.test.ts scripts/windows-desktop-stage.test.ts scripts/multiplayer-dispatch-fence.test.ts scripts/stage-operation-receipts.test.ts scripts/computer-execution-loop.test.ts scripts/computer-use-program.test.ts` 364/0/0. Earlier focused runs 316/0/0 and 114/0/0.
+  - `npm run check:guardrails`, `npm run verify:push` before commit, `git push origin main` with hook, GitHub CI 50734407295 first push successful. Both lint gates passed, 308 existing warnings, 0 errors, 0 floating promises across 1046 files. `git tag release-dev-8ba44b6a HEAD`, `npm run install:dev` 86/0/0, 483.223 s. Logs in .workcache/guard-cut3-{verify,push,install}.log.
+- Status (installed-live-verified) — /health buildId 099d96658a9e03fa426627f6f17b9518fc99a0bca4fd893f14db86f7e696b429 matches clean sourceCommit, HEAD and origin/main. Verified 183/183 SHA-256 hashes. Live checks used installed broker and host with isolated task homes under user .m9r, installed MCP for Chrome, owner IPC for Notepad. No cloud inference, CDP, flags or extension. New standard tab in existing Chrome, cold means empty skill cache. First harness attempt with a fragment on about:blank could not verify the title, so no input was sent. Used plain about:blank.
+  - cut3-live-VVFbPa first cold 7604 ms to watch controls, including a 5s pre-roll. First warm 4368 ms. Separate results probes 782/623 ms client, 564.83/525.58 ms UIA including worker startup, one image each around a successful scroll. 9/9 MCP calls OK. Cut 2 peak 6139.30 ms MCP and 5247.85 ms UIA. Playback detection via Pause alone can include ads.
+  - cut3-live-ayyBbT fresh empty cache cold 6624 ms, 2 MCP calls. Open 255, select 566, program 5800 (5477 native, 323 transport), 3 harness. Native breakdown 1852 home, 1893 results and link, 1099 player (all include UIA), 633 input and other. 0 standalone observes or cloud calls. Main video 3pQ7t6oefxc advanced from 602 to 604 seconds by 9450 ms. Strawberry Park podcast hit, 1 call 3849 ms, XeHzwlH0DiM advanced by 5869 ms. Play/pause 71.24 and 61.90 ms host dispatch, 128 and 86 ms MCP. UIA confirmed Play after each. Zero cursor position changes cold, one cumulative by warm including the pause interval. No coordinate steps. 5/5 calls OK.
+  - cut3-live-wz7ZkX separate broker, same persisted skill, 3510 ms hit with zero position changes during replay (5 ms sampling). Skip absent, 3.80 ms clean miss, no skippable ad observed. 4/4 OK. Verified query-free template copied to user .m9r/skills.json. Cache supports only verified YouTube results navigation and playFirstVideo. Failed hits evict the skill and hand control back for ordinary observation without retrying uncertain input.
+  - cut3-live-h2tmGl Notepad 9731 ms total including a 1200 ms startup wait and cold inventory, attached by 7439, two edits and readbacks 1830 ms, sent 1 each. No self-aborts, review lockouts or scroll refusals. No real concurrent Chrome/Edge or voice test. Metrics exclude process setup of the isolated broker and client.
+
+### Cut 2.5 installed-live-verified at a6df35afb94330660442ec9e18eefb56e97cc88f on main and origin/main
+
+- Root cause (file:line and wrong assumption) - At 0c82538d, scripts/build-candidate.mjs:52-79 ran root tsc, floating-promise lint and the aggregate behavioral suite, so a passing candidate did not prove full ESLint or pill typecheck. scripts/mcp-inbox.test.ts:237 had a never-reassigned let. src/lib/native/chrome-plan.ts:74,78 used explicit any for RPC. Changed the test declaration and type annotations only. The emitted Chrome JavaScript compared byte-identical. scripts/promote-runtime-candidate.mjs writes accepted policy and is unsuitable for local development.
+- Files changed + net lines added/deleted (git diff --stat) - `git diff --stat 0c82538d HEAD` 13 files +330/-7, net +323. New executable hook, CI gate, npm scripts, configuration, proof map, guard check, local dev installer, tests, build guide and lint fixes. 197 lines of new scripts including tests and hook. No new dependencies or release builder changes.
+- New regression test name + proof it failed before the fix - "guardrails reject growth, unsafe LastError, root notes and cross-renderer imports even during update" failed before the checker existed (.workcache/guard-red.log 0/1/0). "pre-push mirrors every CI run gate and dev install rejects a foreign working directory" failed before installation support (.workcache/guard-install-red.log 1/1/0). Real guard check also rejected five root docs. Authorized moves were SHA-256 verified in .workcache/product-hunt and .workcache/root-notes.
+- Exact commands run + exact pass/fail/skip counts - `npm run typecheck`, `npm --prefix pill run typecheck`, `npm run lint`, `npm run lint:floating-promises` passed after the three baseline lint errors were fixed (308 warnings, 1044 floating-promise files, 0 violations). `npx tsc --noEmit -p .` passed. `node --test scripts/guardrails.test.mjs` 2/0/0.
+  - `node --import ./scripts/register-alias.mjs --test --test-concurrency=1 --test-name-pattern="Chrome|CDP|element array|numbered list" scripts/mcp-inbox.test.ts scripts/task-desktop-stage.test.ts scripts/computer-use-program.test.ts` 7/0/0.
+  - `node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/guardrails.test.mjs scripts/engine-build-transaction.test.mjs scripts/runtime-install-transaction.test.ts scripts/runtime-build-identity.test.ts scripts/computer-use-program.test.ts scripts/computer-execution-loop.test.ts scripts/multiplayer-dispatch-fence.test.ts scripts/stage-operation-receipts.test.ts scripts/test-manifest-completeness.test.ts` 88/0/0.
+  - `npm run hooks:install` set .githooks. `npm run install:dev` on tagged clean trunk (local release-dev-a6df35afb943) completed in 737.5963362 s, including first `npm run verify:push` 425.112 s with `npm run check:guardrails`, both typechecks, both lint commands and `cargo check --manifest-path native-input-host/Cargo.toml`. Verified warm engine 113.274 s, targeted tests 86/0/0 in 17.975 s, package 63.100 s, installer 109.457 s. The 1-3 minute goal was missed. Prior .workcache/cut2-build.log timestamps span 897.888 s for candidate build alone.
+  - `git push origin main` ran the full hook again and passed. GitHub Actions CI run 50725132743 passed on the first push, including both installs, guardrails, both typechecks and both lint gates.
+- Status (installed-live-verified) - /health buildId 485c5f4a48a45bc833cc8591b8dec2f35fdf34ed886adedec5350252a57c753b matched the clean installed manifest, origin/main and HEAD. 183/183 files verified. Seven previous worktree files restored byte-for-byte before this local update. Future installs require clean tagged trunk. The live desktop proof map documents separate scenarios. This tooling-only change did not run those scenarios.
+
+### Cut 2 installed-live-verified at 0c82538d43c3ede7da1c98a0b001c35990542410 on main and origin/main
+
+- Root cause (file:line and wrong assumption) - Native address lookup treated missing or ambiguous UIA as terminal (native-input-host/src/eyes_plan.rs:59-63,102). Selecting an unchanged window retired its handle (src/lib/native/task-desktop-stage.ts:683). Browser density hid pixels (cua-stage-driver.ts:2283). Scroll assumed a UIA pattern (computer-use-mcp.ts:1705), unrelated operations inherited review and retry holds, and payment checks misread content titles (computer-use-policy.ts:4). Keep the actual delivery, identity, consent and uncertain-receipt fences.
+- Files changed + net lines added/deleted (git diff --stat) - `git diff --stat d121ab40 HEAD` 27 files +399/-1993, net -1594. Rust plan/dispatch, native broker/MCP and 11 authorized test files. No dependency changes. HANDOFF remains local alongside the original user edits.
+- New regression test name + proof it failed before the fix - "T1131 reselecting the same HWND preserves its handle until process generation changes", dense non-CDP pixels, follow-up action, driver failure, cache and effect checks in .workcache/cut2-red.log (1 passed/6 failed/0 skipped). Approved content links and denied destructive controls in cut2-second.log (10/2/0). T1131 foreground wheel in cut2-scrollRed.log (0/1/0).
+- Exact commands run + exact pass/fail/skip counts
+  - `node --import ./scripts/register-alias.mjs --test --test-concurrency=1 --test-name-pattern="T1131|without blocking" scripts/task-desktop-stage.test.ts scripts/computer-execution-loop.test.ts scripts/execution-accuracy.test.ts scripts/ui-tree-cache.test.ts`
+  - `node --import ./scripts/register-alias.mjs --test --test-concurrency=1 --test-name-pattern="T1131|without blocking|retired opaque|partial search" scripts/computer-execution-loop.test.ts scripts/task-desktop-stage.test.ts scripts/execution-accuracy.test.ts scripts/ui-tree-cache.test.ts scripts/numbered-observation.test.ts scripts/computer-use-policy.test.ts`
+  - `node --import ./scripts/register-alias.mjs --test --test-concurrency=1 --test-name-pattern="T1131" scripts/cua-stage-driver.test.ts`
+  - `node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/cua-stage-driver.test.ts scripts/execution-accuracy.test.ts scripts/computer-execution-loop.test.ts scripts/task-desktop-stage.test.ts scripts/numbered-observation.test.ts scripts/computer-use-policy.test.ts scripts/ui-tree-cache.test.ts scripts/mcp-inbox.test.ts scripts/mcp-schema-contract.test.ts scripts/mcp-stage-text-cap-parity.test.ts scripts/native-dispatch-contract.test.ts scripts/multiplayer-dispatch-fence.test.ts scripts/multiplayer-mutation-scheduler.test.ts scripts/stage-operation-receipts.test.ts scripts/windows-desktop-stage.test.ts scripts/stage-popup-click-gate.test.ts` 483/0/0.
+  - `npx tsc --noEmit -p .` and `cargo check --manifest-path native-input-host/Cargo.toml` passed. `cargo test --manifest-path native-input-host/Cargo.toml --lib eyes::` 5/0/1. `cargo test --manifest-path native-input-host/Cargo.toml --lib -- --test-threads=1` 55/0/1 during normal installer shutdown. Earlier 54/1/1 due to active owner-capture privacy windows. No overlay or test change.
+  - `git push origin main`, `npm run build:candidate` passed including all behavioral checks (builder suppresses successful totals). `./scripts/install-m9r.ps1 -AllowLocalCandidate -PackagePath $zip -CandidateReceiptPath $receipt -Yes` from engine/candidates/2026-12-21T01-43-12-377Z-0c82538d. /health buildId 10e72fd55e675131558bc0236aa71e49475e23250fd76d91a55c00122cc8ab06 maps to clean HEAD. 183/183 installed hashes matched.
+- Status (installed-live-verified) - Separate task home with installed engine MCP, broker, host, standard Chrome profile and no CDP. .workcache/cut2-live-XAFcpU/mcp-calls.log 26/26 OK. From Ctrl+N to first Strawberry Park watch page 51550 ms, including home, search via results URL, scroll and first video "You Can Just BUY Abs Now..." click. Search 117 UIA rows, imageBlocks 1 before and after scroll, 0 on scroll/click. No identity/review/scroll refusals. .workcache/cut2-live-GK9ERM confirmed the same window at https://www.youtube.com/watch?v=3pQ7t6oefxc&t=339s playing with editable seek slider, Pause and audio 191973 ms after open including two ads and verification gap. This is an upper bound, not a playback onset measurement. Real owned popups add separate images. Earlier two-window duplicate title selection correctly refused target-identity, so select foreground without a duplicate title filter. Initial focus selection failed once, and a bare YouTube URL autocompleted to history. Timed run used explicit homepage ?hl=en.
+
+### Cut 1 installed-live-verified at d121ab40f43c301131ee329cad308a2b8165abd6 on main and origin/main
+- Root cause — native-input-host/src/eyes_plan.rs:63,104 retried ordinary misses and blocked nonempty fields. eyes.rs:290,304 lacked call-site errors and assumed a shared focus thread. src/lib/native/eyes-dispatch.ts:90,126 pre-resolved future controls and conflated lookup failure with attempted input. chrome-plan.ts:90,167 excluded New Tab and missed renderer transitions. Files changed + net lines added/deleted — `git diff --stat 467f4279 HEAD` 11 files +239/-245 (net -6). Regression proof — chrome_plan_resolves_fresh_after_navigation failed on extra scans and HRESULT 0. Owner pipe, foreground numbering and T1119 exposed uncertain lookup, lost ID and extra observation. T1125 Chrome DOM failed on blank duplicate tabs, then detached history. Five transient reads now yield one navigation.
+- Commands and results — `cargo test --manifest-path native-input-host/Cargo.toml --lib eyes::tests::` 5/0/0 pass/fail/skip. `node --import ./scripts/register-alias.mjs --test --test-concurrency=1 --test-name-pattern="T1125|T1119 one plan|T1124|native program|owner pipe publishes|reflex schema|foreground numbering|one MCP program" scripts/computer-use-program.test.ts scripts/eyes.test.ts scripts/mcp-inbox.test.ts scripts/task-desktop-stage.test.ts scripts/execution-accuracy.test.ts scripts/cua-stage-driver.test.ts` 13/0/0. `cargo check --manifest-path native-input-host/Cargo.toml`, `npx tsc --noEmit -p .`, `git push origin main`, `npm run build:candidate` passed (builder suppresses successful suite totals). `./scripts/install-m9r.ps1 -AllowLocalCandidate -PackagePath $zip -CandidateReceiptPath $receipt -Yes` installed candidate 2026-12-21T00-28-20-870Z-d121ab40. `Invoke-RestMethod http://127.0.0.1:47821/health` matched build 8942d45a1a8836c93cd4120ddb195a7239fa9956159ca7ee847e73715aa49630, hashes 183/183, local broker/engine unsigned.
+- Status installed-live-verified — isolated installed broker via owner IPC. Notepad 4908 ms with both readbacks, sent 1 twice (234/163 ms native). Real Chrome New Tab to YouTube search URL to first DOM watch URL https://www.youtube.com/watch?v=3pQ7t6oefxc in 9324 ms, CDP only including 2800 ms harness waits. Earlier title wait timed out, so checked query and video ID. Direct click on the BUY title timed out at unchanged risk-core.ts:138.
+
+### 2026-12-20 Phase 2 T1125 installed after 8a8192f4
+
+- Root cause — scripts/run-test-suite.mjs:46 ran the watchdog startup test in a 195-file batch. scripts/build-cli.mjs:316 omitted chrome-plan, imported at src/lib/native/task-desktop-stage.ts:22.
+- git diff --stat 8a8192f4 467f4279 shows only scripts/run-test-suite.mjs (+1/-1, 9c9ab64f) and scripts/build-cli.mjs (+1/-1, 467f4279). Net zero. Both approved and pushed. Assertions, deadlines and gates unchanged.
+- The existing watchdog test exceeded its 20-second deadline three times. The manifest check failed 195 != 1 before isolation and passed after, with all 350 files in order. npm run build:candidate passed behavior at 9c9ab64f but failed CLI import validation. It passed every gate at 467f4279.
+- Targeted runner and watchdog tests 17/0/0. node ./scripts/run-test-suite.mjs all confirmed 3942/0/0 including the isolated watchdog batch 7/0/0. See .workcache/t1125/watchdog-release/release.log for exact commands and suite.log for counts.
+- Status installed-live-verified for startup and identity. Local tag release-20261220-t1125-cli. /health buildId 3a4f5d3d3c73e20b92868e3ffb65afa84f13493f99c5fca6beced99f49b1977f matches the clean manifest for HEAD and origin/main 467f427960eef3d522eb8d77f713470263a5603f. Broker alive, store worker ready, 183/183 installed hashes matched. Node injection emitted signature warnings. ZIP verification passed. No live desktop replay.
+
+### 2026-12-20 Phase 2 T1125 after 2a128725
+
+- Pushed main 8a8192f4. Local tag release-20261220-t1125. Status dev-tested. The current /health buildId 372fbc88c477ab02f9e62ea038f77e8350d2ca3f1d61112c464e4132c6558bad still matches 2a128725. No Phase 2 package or installation yet.
+- Routine bounded programs skip approval and explicit destructive, external and financial targets retain it. Typed and numbered controls retain live identity checks. Chrome CDP reuses an exposed loopback port on the matching process and falls back to UIA before dispatch. Adapter-only headless Chrome fixture, warm median 23 ms across nine reads and cold 262 ms. No live YouTube replay.
+- git diff --stat 2a128725 8a8192f4 gives 14 files +297/-50 net +247. No dependency changes. TypeScript and Cargo checks passed. Targeted TypeScript 13/0/0, native 5/0/0, isolated Chrome 1/0/0.
+- Three approved candidate builds each passed 3941/3942. scripts/oathlock-watchdog.test.ts:101 exceeded 20 seconds under parallel load and passed alone three times. Watchdog file 7/0/0 alone. Asked for approval to add the watchdog file to the runner's existing isolated list. No test or deadline bypass. Local files restored. See .workcache/t1125/report.md for evidence and commands.
+
+### 2026-12-20 Phase 1 T1124 after f469510c
+
+- Pushed main 2a128725, local tag release-20261220-t1124. Installed-live-verified for startup and build identity. /health buildId 372fbc88c477ab02f9e62ea038f77e8350d2ca3f1d61112c464e4132c6558bad matches clean HEAD via the installed manifest. 183/183 hashes matched, broker alive, store worker ready. Browser behavior dev-tested only, desktop stage not probed.
+- Mixed bounded selector and point plans now allow workflow order and optional verification. Browser observation pairs pixels on request or sparse document UIA. Routine actions stay image-free. Missing omnibox navigation uses guarded foreground Ctrl+L, URL, Enter. Confirmed searches allow in-word completion.
+- git diff --stat f469510c 2a128725 shows 11 files +177/-33, net +144. No dependencies or Rust changes. Typechecks passed and targeted tests passed 20/0/0. Approved candidate gates passed. See .workcache/t1124/report.md for the five required items, red tests, exact commands, local install and verification limits.
+
+### 2026-12-20 P2 after 0922e80a
+
+- Pushed main f469510c. Local tag release-20261220-p2. Installed-live-verified for startup, managed MCP lists and isolated result transport. Clean source, 183/183 hashes, /health buildId 6dd7e86cd2e85cb6117bf619d7dbd8c2c4b3555a8fccc568d1cd11d01b7517cc, store worker ready. No unreadable legacy migration warnings. See .workcache/p2/report.md for the five required items, commands, file and line evidence, red tests and measured limitations.
+- T1120 “Codex.” was recognized. A 4.8s second utterance expired the 3.5s commit-time hold. P2 binds at speech onset. Retain delivered frame dimensions for clicks and prefer the existing bounded program. Installed managed Claude, Codex and OpenCode lists exclude raw stage input. Scribe interim Chrome/YouTube mentions only warm UIA. Closed owner commands run on the existing foreground host with fresh browser/control checks.
+- git diff --stat 0922e80a f469510c shows 38 files +350/-118, net +232, zero dependencies added. Both typechecks and all three Cargo checks passed. Full serial 3935/0/0, zero floating promises. Native 77/0/2, hook 2/0/0, overlay 25/0/0. Separate installer 15/0/1, stable promotion fixture skipped.
+- Installed m9r_result preBrokerMs p50/p95 34/87 to 0/1 ms on 20 warm isolated calls per build. Actual T1120 took 69.867s task to receipt. Run node scripts/bench-desktop.mjs --live 180 for owner-driven trials. No post-install speech samples, so the <100 ms target and live Chrome/YouTube success remain unverified. The installed browser path requires foreground Chrome/Edge with accessible omnibox. Skip, play and pause require YouTube and a unique enabled button.
+
+### 2026-12-20 P1 after eb799c2a
+
+- Pushed main 0922e80a, tagged release-20261220-p1 locally and installed the candidate. Runtime startup and isolated MCP stdio installed-live-verified. /health and all 183 installed hashes match build 96d40ed6e14d68b2bf779da5af3d9028fb164e5c52a8c610ab6e58fb495e79dc. Worker ready, desktopStage not-probed. The receipt flags sourceDirty because the build directory scan includes pill/public/ despite a clean git status. Setup skipped three unreadable legacy entries.
+- Root causes, changed files, failing-first evidence, exact commands, counts and limitations are in .workcache/p1/report.md. Replaced JS programs and the separate reflex registration with one bounded m9r_computer_program on the native host. Use exact selectors and finish with verify. Existing world triggers use the same tool. One-shot plans require an existing exact window. The broker owns approvals, receipts and cancellation. The voice floor consumes one standalone recipient for 3.5 seconds. No duplicate state in the pill.
+- git diff --stat eb799c2a 0922e80a shows 24 files +661/-619 net +42, no new dependencies. npm run check:full -- --serial passed 3932/3932, zero skips, zero floating promises. Three Cargo checks passed. Native 77 passed, zero failed, two pre-existing interactive ignores.
+- Isolated installed MCP, 20 warm routine actions on a 4.62 MB synthetic fixture. Pre-broker p95 307 to 1 ms, total wrapper p95 353 to 2 ms, client p95 422 to 78 ms. Images 22 to zero across 22 calls. One program and one simulated native child per four-step Chrome fixture, 0.376 s median over 11 runs. Live Chrome under five seconds plus one model turn, voice and visible cursor remain unverified.
+
+### 2026-12-20 P0 after 4420d6da
+
+- Installed-live-verified for startup, migration and isolated MCP stdio. Pushed main 556677d6 plus eb799c2a (CLI package list). Local release-20261220-p0. Build 6b714b6e5d9c9550a46046e9c59050565c9ea6f6418d02ee16c3d137f61035f3 matches /health, worker ready, 183/183 hashes. Real spoken Scribe, Chrome and cloud acceptance pending.
+- Root causes, file/line references, original failures, commands and counts in .workcache/p0/report.md. Scribe maintains one socket across manual commits. Bounded vocatives recognize codecs. Click checks retain approval and emit typed refusals. Rust accepts the editor tuple with its runtime ID. Managed MCP uses read-only SQLite plus authenticated owner writes. Stage and computer receipts are indexed. Old readers fail closed. Pre-upgrade DB at ~/.m9r/backups/before-p0-eb799c2a.db. Migrated 1102 + 122 rows without identity/state drift.
+- git diff --stat 4420d6da eb799c2a shows 23 files +383/-145, net +238 and no dependencies added. Focused 472/472, npm run check:full -- --serial 3936/3936, no skips. Three Cargo checks passed. Native 76 passed, 2 ignored across active and isolated desktops. Candidate and install passed. Directory scan still flags sourceDirty with clean Git file status. Installer skipped 3 unreadable legacy entries.
+- Installed stdio fixture p95 over 20 warm calls, 4.62 MB synthetic state. Outside broker 137 to 70 ms. Stage claim + settle 370.10 to 22.52 ms. No desktop input or cloud reasoning in those numbers.
+
+
+### Unified reliability and voice installed 4420d6da
+
+- Pushed main, CI 50568038353 passed. Local release-20261219-unified-voice. Installed-live-verified startup and token minting only. HTTP 200 ok, worker ready, overlay PID 20388 with WebView2, 183/183 installed SHA-256 matches. Build e9c0ee13acea655fa53c4b2ff7b5f362ee5addcf63269bd348560c1fa2fdddb9. Both token types 143 ms, Sarah/Brian/George, call returned to off. No live desktop or audible acceptance. Rollback 7902644b ZIP verified. Phase 07 tag remains, old ZIP pruned. Candidate sourceDirty true despite clean Git during packaging, ignored pill/public assets present. Installer skipped 3 unreadable legacy entries.
+- Under src/lib/native, multiplayer-dispatch-fence.ts:570 required revision when only epoch present, computer-use-mcp.ts:1046/1630/2374/2810 refused stale stable references and safe partial search, cua-stage-driver.ts:2158/2372 captured pixels on partial reads. Bounded 64/100 ms UIA budget, no automatic screenshot there. web-ui-bridge.ts:1166 chose reply-only voice intent. voice-floor.ts:181 now allows a clean provider draft on tool start. managed-provider-owner.ts:510 and local-store.ts:1975 duplicated task initialization writes. 6 to 3 writes, isolated store median 32.95 to 16.35 ms. Live <200 ms unverified.
+- git show --stat 4420d6da gives 16 files +190/-56, runtime +98/-49. Five Unified tests initially failed in .workcache/unified/red.log and stale-red.log (volume_up, partial UIA click, stale search, cold voice dispatch, voice overlay acknowledgement).
+- npx tsc --noEmit -p . and npx tsc --noEmit -p pill passed. cargo check --manifest-path native-input-host/Cargo.toml and cargo check --manifest-path overlay/src-tauri/Cargo.toml passed with existing unsafe warning. npx eslint (git diff --name-only -- scripts src 2>$null) 0 errors, 65 warnings. git diff --cached --check passed.
+- node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/voice.test.ts scripts/cua-stage-driver.test.ts scripts/execution-accuracy.test.ts scripts/web-ui-bridge.test.ts scripts/managed-provider-owner-queue.test.ts scripts/multiplayer-dispatch-fence.test.ts scripts/task-desktop-stage.test.ts scripts/multiplayer-mutation-scheduler.test.ts scripts/computer-execution-loop.test.ts passed 454/454, 0 failures/skips. npm run check:full first 3931/3933 (locator corrected, watchdog passed isolated). npm run check:full -- --serial passed 3933/3933, 0 failures/skips. npm run build:candidate and scripts/install-m9r.ps1 -AllowLocalCandidate -PackagePath $zip -CandidateReceiptPath $receipt -Yes passed.
+
+### T1100 and T1101 installed 7902644b
+
+Pushed main, CI 50559504321 green. Local release-20261219-t1100-t1101, previous cad42cd5 package verified. Installed build 6ce2180be98f3e1701cc0f6aa81d7da26030c24a2da39020b58d0a555d46a43a HTTP 200 worker ready, 183 hashes matched, overlay startup verified. Directory provenance dirty despite clean Git file status. User settings synchronized with project credential. Live broker voice map Claude Sarah, Codex Brian, OpenCode George. Flash and Scribe token minting passed, call off. No live audio or YouTube exercise.
+12 files +168/-23. voice-floor.ts VAD used shared cancellation, editor-readback.ts exact only, computer-use-mcp.ts numbered observations lacked optional review.controls. See .workcache/t1101/red.log, focused2.log, full.log. First four reproductions failed before fixes. Commands:
+npx tsc --noEmit -p .
+npx tsc --noEmit -p pill
+cargo check --manifest-path native-input-host/Cargo.toml
+cargo check --manifest-path overlay/src-tauri/Cargo.toml
+node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/voice.test.ts scripts/cua-stage-driver.test.ts scripts/execution-accuracy.test.ts scripts/web-ui-bridge.test.ts scripts/web-broker-server.test.ts
+npm run check:full
+npx eslint (git diff --name-only -- scripts src pill)
+git diff --cached --check
+npm run build:candidate
+scripts/install-m9r.ps1 -AllowLocalCandidate -PackagePath <zip> -CandidateReceiptPath <receipt> -Yes
+277/277 focused and 3928/3928 full, no failures/skips/cancellations. Lint 56 warnings 0 errors.
+
+### ElevenLabs MCP check
+
+Fresh Codex OAuth connection listed 72 Agents tools and agents_list succeeded. Runtime key voice metadata GET returned 401 for all three, Claude confirmed missing voices_read. No generation tested.
+
+### Fresh User key verified
+
+Managed restart 17504 -> 2120, healthy, cloud map matches all three voices. Broker minted Flash and Scribe tokens in 1018 and 168 ms respectively. Mode off after probe. Live audio pending. Supersedes 401 below.
+
+### Voice configuration check after managed restart
+
+Broker 7152 -> 17504, health ok, worker ready. Owner pipe temporary huddle matched all three Windows User voice IDs, but both token results were empty. Direct POST with User key to ElevenLabs single-use-token/tts_websocket and realtime_scribe returned HTTP 401 invalid_api_key for both. Voice mode returned to off. Replace User credential before retrying. No speech or microphone test.
+
+### Combined ElevenLabs and voice protocol release - installed 2026-12-19
+
+Main cad42cd5 atop 286ed40b pushed and CI 50548687670 passed. Local tag release-20261219-elevenlabs-voice-protocol. Phase 07 release-20261218-phase07-embodied-notch b2457b4c rollback ZIP verified. npm run build:candidate and install-m9r.ps1 -AllowLocalCandidate succeeded. Directory scan included pill/public/ despite clean git status during packaging, sourceDirty true, local candidate only. ZIP b3e3364c7ef4b1763e04cf2947b2e8c36b3be2af29669df881593594162fb54f. All 183 installed hashes and manifest matched. HTTP 200 ok true worker ready 72f3cd8893906ad4ef18fd863d532dfb07e05e5b59d12665e0490649a721ec5b. Overlay startup 18776 with matching build and WebView2. See .workcache/pass2-release/build.log and install.log. Four user voice variables present. No paid calls. Await user acceptance for speech, handoff, interruption and extended desktop runs.
+
+### Pass 2 voice handoff and tool timeout - dev-tested only
+
+ElevenLabs pushed 286ed40b on main, CI 50533136676 green. No new candidate/install. Pass 2 remains uncommitted. Phase 07 b2457b4c installed.
+- Dec 19 UTC broker.log 26695-26696 T1094 first-sentence vocative missed. 26716/26789 and 26798/26824 show T1095/T1096 timed out after 30.007/30.008s despite MCP activity. voice-floor.ts:75,178 now refreshes matching task progress with a 75s bounded in-flight native guard. Structured final JSON nextSpeaker or @handle line, max 4 peer passes, speech and typed preemption, latest foreground and three short spoken turns only. Provider-owned private history unchanged.
+- 11 files +188/-46, runtime +85/-33. Regression evidence and commands .workcache/pass2/report.md. 104 focused, 3923 full, 954 native, no failures/skips. Both tsc, cargo checks, lint (310 warnings), floating and diff passed. Await combined release approval and live browser, voice and billing acceptance.
+
+### ElevenLabs voice gate - dev-tested, uncommitted, no install
+
+Local Phase 07 b2457b4c remains installed. Previously live-call.ts:164/309 selected only local synthesis and endpoint batch transcription. Now the owner broker isolates ELEVENLABS_API_KEY, returns short-lived tokens and reads M9R_VOICE_CLAUDE/CODEX/OPENCODE. Flash PCM uses Phase 07 play. Scribe streams VAD speech and commits at endpoint. Typed commands already enter the director. 25 ms scheduled fade. Remote processing/billing before cancellation cannot be undone. Validate actual paid session, onset, microphone and barge-in only after approval.
+9 implementation/test files +255/-15, net runtime +152. .workcache/eleven/report.md lists commands and evidence. Initial missing modules failed 2 tests. Final 98 focused, 3917 full, 948 native passed (0 skips). Both tsc and cargo checks, lint (310 warnings), floating promises and diff green. No paid provider traffic in tests.
+
+### Phase 07 installed - pause for user testing
+
+Pushed b2457b4c to origin/main, GitHub CI 50447765639 passed. Local release-20261218-phase07-embodied-notch. Candidate and installed SHA-256 matches 183/183 each. HTTP 200 ok, worker ready, build ab77eed7ce0be2a8467690ebf068cbb4b9192c13faba9e1b6efc59aac8ff954e. Startup PID 25308 with WebView2 child 16976. Source dirty flag persists from directory scan despite clean Git guard. Build/install evidence in .workcache/phase07-release. No runtime edits. Wait for owner acceptance of Phases 03-07 including real speech, turn-taking, desktop latency and WebView2 lip sync before further work.
+
+### Phase 07 - b2457b4c dev-tested only, paused before release
+
+Phase 06 pushed to origin/main at 3703f513, CI 50442672054 green. Installed locally with release-20261218-phase06-latency. HTTP 200 ok, worker ready, 183/183 hashes. Source receipt flagged dirty from directory enumeration (pill/public/ with no untracked files). Real browser and audible voice acceptance pending.
+- Previous live-call.ts:138-148 sampled speech on the UI thread at 20 Hz. mic-worklet.js:20 and live-call.ts:249 now tap scheduled speech, separate from output. call-characters.ts:11 draws all members in one loop. Barriers, director and synthesis untouched.
+- 9 committed files +256/-24. Runtime +183/-15. .workcache/phase07/report.md has commands, red tests, measurement conditions and release caveats. Isolated Chromium 60.02 fps, p95 16.9 ms, 480 tagged frames in 8 s, no sample shift. Live WebView2 acceptance remains open.
+- Full 3914/3914, focused 65/65, native initially 944/945 then 945/945. Cold dispatch timing at local-store-performance-gate.test.ts:205 failed once without individual values. Isolated 1/1, full file 3/3, thresholds unchanged. Both tsc, both cargo checks, lint (310 warnings), floating promises and diff passed. No Phase 07 push or install. Earlier multiplayer backlog retained in BUILD_ORDER.md.
+
+### Phase 06 - 3703f513 dev-tested locally, paused before release and Embodied Notch
+
+Phase 05 pushed 0900ed2c, CI 50436168875 green. Installed 9ad5db9d still HTTP 200 ok, same build ID, worker ready. Marketing SHA-256 8/8 unchanged.
+- shell_accessibility.rs:39-68 recreated the COM client per request. windows-desktop-stage.ts (old 957,1095) made redundant inspect requests. windows_stage.rs:110 validates in the native handler. mcp-server.ts:1071 now requests structure first with popup checks. local-store.ts:3166 keeps first-match order with an indexed scan.
+- 12 committed files +159/-34 including tests/tracker. Runtime +55/-15. Red tests, measurements, commands and caveats in .workcache/phase06/report.md. Matched disposable edit median 1021.70 to 845.25 ms. Paired complete app reads 9 explicit captures, 0 by default. No installed Phase 06 claim.
+- Final check:full 3912/3912, check:native 943/943, targeted 412/412, desktop stream 1/1. Rust 75 passed, 2 ignored. Both tsc and cargo checks, stream tsc, lint (310 warnings), floating promises and diff check green. No Phase 06 push, release, install or subsequent UI work.
+
+### Phase 05 - 0900ed2c dev-tested locally, pause before Phase 06
+
+Phase 04 9ad5db9d pushed to origin/main, CI 50409347768 green. Local release-20261218-phase04-director installed, HTTP 200 ok, worker ready, 183/183 SHA-256 matched. Voice and turn-taking live acceptance pending.
+- Pre-fix local-store.ts 1139-1172,1257 deep-cloned scoped receipts, serialized both sets and rewrote history on replay. Worker tests at scripts/local-store-worker.test.ts 358/386 failed first (rev 12 vs 6, 10 history updates vs 0, untouched row serialized). Same writer lock and recovery, replace changed rows and skip no-op revisions. No schema change.
+- BUILD_ORDER.md, scripts/local-store-worker.test.ts, src/lib/native/local-store{,-sqlite}.ts +103/-41, runtime +49/-38. Fixture .workcache/phase05/measure.mjs 120 calls 663.36 to 117.42 ms, 120 to 40 revisions. Real stage/computer updates still serialize base.
+- npx tsc --noEmit -p . and -p pill, both cargo checks, npm run lint (310 warnings), npm run lint:floating-promises (0), git diff --check passed. node --import ./scripts/register-alias.mjs --test --test-concurrency=1 on local-store-{worker,sqlite,mutation-receipts} and multiplayer-dispatch-fence 58/58, local-store-{perf,performance-gate} 4/4, npm run check:native 941/941, zero failed or skipped. Peak delay 21.74 ms, cold burst RSS +52.3 MiB. See .workcache/phase05. No Phase 05 push or install.
+
+### Phase 04 - 9ad5db9d local dev-tested, pause before Phase 05
+
+- origin/main 4b0280ec, CI 50395417090 green. Local tag release-20261218-phase03-voice. Installed d040e1f8239e6ad06e6eb84de312850c6140e62d7116284159321ac6b85cbc4c HTTP 200 ok, candidate manifest plus 183/183 installed hashes verified. sourceDirty true from pill/public/voice root, no tracked code diff. Live scenario acceptance pending.
+- npm run build:candidate first stopped at 3899/3900 watchdog 20s under concurrency. Isolated node --import ./scripts/register-alias.mjs --test scripts/oathlock-watchdog.test.ts 7/7. Rerun passed tests but Tauri normalized overlay Cargo.toml and changed the raw receipt fingerprint. Verified normalized bytes equal HEAD, refreshed index, repeated full build successfully. All nine held files restored byte-exact before updating this note.
+- Prior voice-floor.ts:164 treated references as requests and could queue multiple future speakers. web-ui-bridge.ts:1158 omitted the owner's request for peers. managed-provider-owner.ts:1249 dropped terminal task identity. conversation-reply.ts:15 recognized only line-leading scripts. Early red tests reproduced incidental turns, failed and paused floor leaks, inline fabricated peer lines, stale pre-call results, unplayed history and lost greeting context. Identity fix initially flattened newlines, reproduced separately and corrected.
+- Local 8 files +228/-62, runtime 4 files +104/-48. node --import ./scripts/register-alias.mjs --test scripts/voice.test.ts scripts/web-ui-bridge.test.ts scripts/managed-provider-owner-queue.test.ts passed 104/104. npm run check:native 939/939, no failures/skips/cancellations. npx tsc --noEmit -p . and -p pill, cargo check --manifest-path for native-input-host and overlay/src-tauri, npm run lint (0 errors 310 warnings), npm run lint:floating-promises (1042 files clean), git diff --check passed.
+- node --import ./scripts/register-alias.mjs .workcache/phase04/silence.mjs 4/4 real-clock director scenarios 65010 ms, simulated providers. Six roster entries tested with three supported voices only. No Phase 04 install or push. Marketing files preserved.
+
+### Phase 03 Step 3B - 4b0280ec local only, dev-tested, pause before Phase 04
+
+- Prior live-call.ts:179 guessed completion by time. voice-floor.ts:43,116 promoted replies after timeout or failed synthesis. Actual buffer completion now gates handoff. Native SAPI prewarms Zira and David, OpenCode keeps Kokoro. Clauses start from delivered turn text. No provider token streaming change.
+- 8 committed files +282/-39, runtime +219/-20. Voice pre-fix 10 passed, 5 failed including failed playback withdraws the queued handoff and live huddle recovery. npx tsx --test scripts/voice.test.ts scripts/web-ui-bridge.test.ts 55/55. npm run check:native 931/931. Zero failed, skipped or canceled on both. npx tsc --noEmit -p . and -p pill, cargo check --manifest-path for both crates, npm run lint (310 warnings), npm run lint:floating-promises (1042 files), git diff --check passed.
+- python .workcache/phase03a/rust.py 6/6 matched Realtek loopback, median Claude 230 ms and Codex 251 ms. cargo test --offline --manifest-path .workcache/phase03a/Cargo.toml -- --nocapture 1/1 on each run, native cancellation 21 and 25 ms, resumed synthesis. No installed call proof. Await release approval and live quality, interruption and huddle acceptance. 391a2390 remains installed.
+
+### Phase 03 Step 3A - dev-tested, pause for voice choice
+
+- Pushed 49b77acb to origin/main, CI 50386796080 passed 1/1. Health remains OK at 391a2390. No build, install, integration or runtime edits. BUILD_ORDER.md and HANDOFF.md only. Benchmark-only, no regression change.
+- pill/src/core/call-worker.js:28-36 uses WASM q8. Even standalone native CPU q8 returns PCM only after clause generation. RTX 3050 non-present, cuInit 100, Node ORT 1.21 only cpu/dml. Skipped DML per plan.
+- Local evidence .workcache/phase03a. Ran python .workcache/phase03a/play.py with SAPI=1 then unset. Warm median PCM / Realtek WASAPI onset ms for Claude and Codex respectively, Kokoro 5175 / 5594 and 6073 / 6464, Windows Zira 10 / 193 and David 28 / 215. 12/12 matched warm speech envelopes, 6/12 below 500 ms, all Windows. Earlier cpu4.jsonl PCM 1953 and 2314, raw waveform detector inconclusive for Codex. No acoustic or installed-call acceptance. Recommend prewarmed local SAPI pending owner approval.
+
+### Phase 02 · 49b77acb local only · dev-tested · pause before Phase 03
+
+- Installed and pushed 391a2390. Local tag release-20261218-prerequisites. CI 50377892816 green, zero Worker check runs, version 133 unchanged. Build 49f2f039e3f64b951dc1b5c95a6a0a0ce31fabf1ade2b63143b7bfe8645505e1 HTTP 200, verified, store ready. 183/183 files plus manifest and symbols verified. sourceDirty true with concurrent HANDOFF edits and ignored voice asset root, no tracked runtime diff. First build 3893/3894 due to reading empty spool at cross-agent-capture-setup-core.test.ts:104. Isolated 8/8, reproduced under delayed append. Unchanged full candidate rerun passed. Live screenshot and call acceptance pending.
+- Phase 02 changes 13 files +230/-33, runtime +139/-29. Before fix computer-use-mcp.ts:2249 refreshed the same stale evidence repeatedly and task-desktop-stage.ts:1634 let fresh operation IDs bypass typed refusal limits. Tests reproduced extra read and duplicate attempt. Pause after cursor reassignment, transient exhaustion and cursor-reset regressions also reproduced. New budgets preserve durable reconciliation and independent storage recovery.
+- Root npx tsc --noEmit -p . passed. Focused 322/322, npm run check:native 930/930, 0 skipped, 0 failed. Native floating promises 207 files 0 violations. Changed-file ESLint 0 errors 63 warnings. git diff --check passed. Evidence .workcache/p2-final.log, p2-native.log, prereq-post-health.json and prereq-installed-hashes.csv. No live Phase 02 run or release. Review before 03.
+
+### M9R Founding 500 · source-only
+
+- Approved and published on live #1368504. Founding 500 offer above existing story, $17/month while continuously subscribed, early features and priority access. No unverified count. Only commentBody changed. Astra enrollment intact. get_launch, update_launch, get_launch 3 passed, 0 failed, 0 skipped. HANDOFF.md +1/-1 this turn. No code defect or regression test.
+
+### Prerequisites complete · dev-tested · paused before Phase 02
+
+- Desktop 0f182afd pushed after owner Disconnect. 8 files +12/-203. Root build wrapper and Wrangler target removed. Deployment test 3 pass / 1 fail → 4 pass. CI 50371765819 passed. Zero Cloudflare check runs on SHA, same latest Worker 133 and production deployment 84148097 (100% 1237b706) on both rechecks. Both domains 200. Account-wide builds history unavailable.
+- Local 391a2390 only, 13 files +145/-31. main.rs:1982 restores saved opt-in instead of hardcoded false. Tray and General share it. Rust reload previously lost true and Pill returned {}. voice-floor.ts:166–168 replaces a10fb9b6 rotation with remaining named recipients. Generic Hello previously woke Codex too. 61s simulated quiet test passed. No candidate or install, live Notch restart and huddle still pending.
+- npm test 3894/3894, overlay cargo test 25/25, focused Pill 22/22, voice + bridge 54/54, zero failures/skips. Root + pill tsc and git diff --check passed. npm run lint 0 errors / 310 warnings. npm run lint:floating-promises 1042 files / 0 violations.
+- Standalone private ayaanali-ai/m9r-web main b5027fa, only branch pushed. WAITLIST → m9r-launch with matching D1 and EMAIL. Connecting a new production build pipeline is separate.
+
+### Product Hunt live · offer preview only
+
+- M9R live with Astra participation. First 500 at $17/month with early feature access proposed only. Public commentBody preview showed unchanged launch date. No save. Confirm terms and approval first.
+- get_launch twice and update_launch(preview=true) 3 passed, 0 failed, 0 skipped. HANDOFF.md +4/-0. No code defect or regression test. Repo source-only.
+
+### Product Hunt #1368504 · scheduled and Astra enrollment verified
+
+- User approved joint confirmation. Product Hunt returned applied for Dec 18 2026 00:01 PST (02:01 Chicago). Fresh read confirms scheduled, GPT-6.3 Astra Challenge participating true, answer saved, OpenAI Day, two images and YouTube iw_hWOmYZds. No known blockers. Do not rebook. Publication and points boost unverified.
+- get_launch, get_launch_context, schedule_launch, get_launch 4 passed, 0 failed, 0 skipped. HANDOFF.md +5/-0 this turn. Repo source-only. No code defect or regression test.
+
+### M9R final review · source-only
+
+- Unchanged draft and Astra preview, no known blockers. YouTube public embed OK, ~144s vs 154s local. Waitlist CTA returned HTTP 200 on homepage, no signup submitted. Await joint approval. No remote edits.
+- get_launch, get_launch_context, Invoke-WebRequest (homepage and YouTube), Invoke-RestMethod (oEmbed) 5 passed after sandbox DNS retry, 0 final failures, 0 skipped. No code defect or regression test. HANDOFF.md +5/-0.
+
+### M9R Astra preview · source-only
+
+- Product Hunt #1368504 needs joint confirmation for Dec 18 00:01 PT and Astra participation. No booking or enrollment yet. get_launch and two schedule_launch preview calls 3 passed, 0 failed, 0 skipped. HANDOFF.md +4/-0. No code defect or regression test.
+
+### Product Hunt 1368504 · 01:10 CT · source-only
+
+- Verified YouTube iw_hWOmYZds attached alongside two images. Dec 18 available, unscheduled, no participation or known blockers. Await approval for scheduling preview. get_launch and get_launch_context 2 passed, 0 failed, 0 skipped. HANDOFF.md +4/-0. No code defect or regression test.
+
+### Product Hunt 1368504 · source-only repo
+
+- Added supplied 1677×1002 screenshot second. First image and logo preserved. Unscheduled. get_launch, prepare_launch_asset, update_launch, get_launch 4 passed, 0 failed, 0 skipped. HANDOFF.md +4/-0. No code defect or regression test.
+
+### M9R Product Hunt · Dec 18 01:07 CT · source-only
+
+- User uploading full YouTube demo. Skip GIF. No known blockers, Dec 18 available, no enrollment or booking. Await video URL and final preview approval. No writes to Product Hunt.
+- get_launch and get_launch_context checks 2 passed, 0 failed, 0 skipped. No code defect or regression test. HANDOFF.md +5/-0.
+
+### M9R Product Hunt · source-only
+
+- Video field accepts YouTube or Loom links. Draft 1368504 still unscheduled, no enrollment. Local M9R-demo-loop.gif (00:48–01:00) awaits approval as second gallery item. No remote writes.
+- FFmpeg -ss 48 -t 12 from Blank Demo.mp4. Duration, size and frame checks 3 passed, 0 failed, 0 skipped. HANDOFF.md +5/-0 and untracked GIF. No code defect or regression test.
+
+### Product Hunt #1368504 · ready for review · source-only repo
+
+- Missing media resolved. M9R_Logo.png thumbnail and M9R-02-gallery.png sole image ready. Ayaan Ali maker confirmed. Video omitted by request, copy unchanged. No blockers, unscheduled, no challenge enrollment. Await explicit approval.
+- HANDOFF.md +5/-0 this turn. No code defect or regression test. codex exec -m gpt-6-astra --ephemeral --approve-for-me with Product Hunt MCP. Initial transfer failed, retry succeeded. Final get_launch and get_launch_context 2 passed, 0 failed, 0 skipped.
+
+### Deployment, screenshots and roadmap audit · Dec 18 · dev-tested
+
+- HOLD desktop pushes until Cloudflare Workers Builds is disconnected from M9R and verified. wrangler.jsonc:3–12 targets m9r-web and both domains. scripts/build.mjs:19–43 adapts on Cloudflare. Matched all four recent desktop GitHub App checks to 100% production deployments, including d792b619 → dc54631d. Newer version 1237b706 was live. Trigger settings GET returned 403. No remote settings changed.
+- Standalone b5027fa is one commit ahead of its local main, no remote. Fresh Next, tsc, full OpenNext, both Wrangler dry runs and 1/1 presence test passed. Skipping the adapter's Next build failed on missing standalone output. 14/14 public JS/CSS hashes matched. Verify API ownership and D1 before cutover. No new source fix or regression test in this audit.
+- overlay/src-tauri/src/main.rs:1963 defaults capture off. Both protected windows reported affinity 17. Tray opt-in at 2060–2071. Phase 02 and screenshot changes await approval. Runtime hashes 183/183 matched. [Review and acceptance](.workcache/dec18-review-d792b619/README.md). Only this 6-line note added to tracked files.
+
+### Conversation identity release · Dec 18 · installed-live-verified
+
+- Main d792b619 and release-20261218-conversation-identity pushed atomically. CI 50260021643 passed 13/13. Rollback release-20261218-t1088-fix stays at 5c0c595d. Marketing restored and verified. [Exact commands, diffs, caveats and verification](.workcache/identity-release.md).
+- The installed Notch command returned one real greeting each from Codex (+4.859 s) and Claude (+5.947 s). No scripted peer line, new work or MCP calls. Claude used “we'd love” in closing. No microphone or audio test. HTTP 200, ok true, worker ready, 0 unresolved. All 183 runtime hashes, manifest, package and symbols matched. Ignored voice files caused the same provenance flag as T1088. Binaries unsigned.
+
 ### Conversational identity · Dec 18 · dev-tested
 
 - Root cause at 5c0c595d — web-ui-bridge.ts:1069,1147,1175 passed the group address to each agent. managed-provider-owner.ts:804,1054,1160 used a generic prompt and published unchecked drafts and replies. The two providers were separate.
 - conversation-reply.ts binds the speaker and checks known speaker labels and joint greeting signatures. Conversation drafts stay private until the final reply. Real peer mentions and work streams remain intact. Only the matching failed voice turn releases its floor.
 - Regression — single speaker per conversation keeps group scripts out of the Notch and huddle and the T1088 greeting test both failed first. The saved live replies replayed cleanly. No fresh provider call or live audio test. Unlabelled prose still relies on the model following the instruction.
 - Seven files, +153 / -10 including this note. [Exact commands, diff, failures and results](.workcache/identity-report.md). Passed 201 focused, 3,890 full, 924 native, 73 host and 24 overlay tests. Zero final failures. Cargo ignored two opt-in desktop tests. TypeScript, both Cargo checks, lint, floating promises and whitespace passed. No stage, commit, build candidate, install or push.
+
+### T1088 release · Dec 18 · installed-live-verified for greeting routing
+
+- Main and annotated release-20261218-t1088-fix at 5c0c595d. Atomic push verified, CI 50254500809 passed. Rollback release-20261217-phase01b at 03204a90 preserved. [Release evidence and commands](.workcache/t1088-release.md). Installed HTTP 200, ok true, worker ready, 0 unresolved, 183/183 runtime hashes plus manifest and PDB verified. Four executable ZIP timestamps matched. Same ignored voice-directory provenance flag as 01B. Binaries unsigned.
+- Exact installed pill-send-to greeting created two completed conversations, zero tasks and zero MCP calls. Codex +4.828 s, Claude +6.290 s, OpenCode idle. Wording still needs attention. Codex greeted on behalf of both and Claude wrote a mock Codex line. Before the broader roadmap, keep distinct first-person replies separate from permission to act. No live voice, screenshot or manual UI acceptance in this release test.
 
 ### T1088 stabilization · Dec 18 · dev-tested
 
@@ -19,8 +336,22 @@ Read this at the start of every session; update it before ending every session.
 - Results — 3,889 full, 923 native, 189 targeted Node, 24 overlay and 5 targeted host tests passed with zero failures or skips on final runs. Both tsc and Cargo checks, lint (310 warnings, 0 errors), floating promises and diff checks passed. Commands, before/after proof and per-file changes are in the local .workcache/t1088-report.md.
 - Source only on main at 03204a90. Preserve the pre-existing 84 HANDOFF lines and marketing files separately. No candidate, install or push. Before resuming the roadmap, verify the installed greeting, explicit action, Stop, screenshot toggle and close/restore after release approval.
 
+### T1088 diagnosis (Dec 18, installed 03204a90, no runtime changes)
+
+- state.db and desktop-pill-state.json preserve the owner greeting. mcp-calls.log 3514-3525 shows a new-tab action, then no click or submission. T1088/89/90 canceled at 07:17:32.272Z. No evidence of a public post. T1092 was fresh work. logical-task-context.ts:48-93 and managed-provider-owner.ts:969-980,1282-1284 grant work framing even to greetings. web-live-sessions.ts:119 biases named peers toward a shared page.
+- Read-only probes with node --import ./scripts/register-alias.mjs, SQLite readOnly, GetWindowDisplayAffinity and Chrome --headless --dump-dom. All 4 prompts routed to work. Native Notch affinity 0x11 (main.rs:1439-1440). overlay.log:342-345 has separate shutdowns without caller evidence. style.css:2075-2083,2092,3239 reproduced 5 lines for say hi and both Stop messages at 520px, 1 each with an in-memory width override. Compare owner conversation, explicit app work, pause, capture privacy and long messages before release. No suite or code changes. Overlay SHA matches 01A.
+
+### Phase 01B release (installed-live-verified for broker recovery)
+
+- Main and release-20261217-phase01b pushed at 03204a90. CI 50235797223 green. Release diff +236/-29. 3885 tests passed, 0 failed or skipped. Installed 183/183 hashes plus manifest and symbols matched. HTTP 200, storeWorker ready, no unresolved mutations. Rollback e0da95b1.
+- Installed binary recovered from a regressed disposable SQLite snapshot under the same PID in 1306 ms including a deliberate 1080 ms wait. Two authenticated sessions resumed writes without replay. [Release evidence](.workcache/phase01b-release.md) includes exact commands, provenance caveat and timings. Independent desktop windows still need separate acceptance. See [build order](BUILD_ORDER.md).
+
 ### Phase 01B recovery (dev-tested) · [temporary build order](BUILD_ORDER.md)
 - Read and update the 00–14 tracker each session until final acceptance. The broker now recovers from writer failure without replaying uncertain actions. [Checks](.workcache/phase01b-report.md) passed, including 3,885 tests. Approved for release as release-20261217-phase01b. Check installed identity and recovery before 02. Rollback e0da95b1.
+
+### Dec 17 · Phase 00 + 01A release · installed-live-verified
+
+- main and release-20261217-phase00-01a pushed at e0da95b1, CI 50230399486 green. Full suite 3881 passed, 0 failed or skipped. HTTP 200, verified build 2fd931dfc54a698af81b27af20b3477128eecf824bd5ce344435a868d386e7f8, 183/183 hashes matched. The sourceDirty flag counts pill/public/ with ignored voice assets. Live checks covered startup and health. Fault injection used test fixtures. See .workcache/phase01a-release.md. Rollback fc388540.
 
 ### Dec 17 · Phase 00 + 01A · dev-tested on main at fc388540
 
@@ -28,6 +359,39 @@ Read this at the start of every session; update it before ending every session.
 - Red before fix using disposable SQLite and fixture input. Overlap hid the error, lost acknowledgment stopped a peer, failed settlement reported committed, Eyes reported success, and HTTP returned dispatch-gate. Added the worker suite to check:native. No automatic input replay. Fatal worker death stays fail-closed.
 - Source and tests +312/-117 including +30 net production. Verification commands, timings and reproducer in ignored .workcache/phase01a-report.md. Targeted 175 passed, native 916 passed, zero failures/skips. Both TypeScript and Cargo checks, lint, floating promises and diff check passed.
 - Native q8 CPU median first PCM 2954 ms Claude, 5319 ms Codex. DirectML failed twice on ConvTranspose (0x80070057), only Intel UHD present. No voice engine switch. No release, install, live call or live desktop acceptance.
+
+### Product Hunt verified Dec 17 22:00 CT · source-only
+
+- Draft saved remotely, no date or enrollment. Only blockers are thumbnail and one gallery image. Use M9R_Logo.png and M9R-02-gallery.png (original cursors), never the redesigned version. No upload or schedule authorized.
+- codex exec -m gpt-6-astra --ephemeral --sandbox read-only ran get_launch and get_launch_context (2 passed, 0 failed, 0 skipped). HANDOFF.md +5/-0 this turn. No code defect or regression test.
+
+### Product Hunt local draft · source-only
+
+- M9R-Product-Hunt-draft.md and M9R-Gallery-02-enhanced.png local only. Original cursors small at gallery size. Imagegen plus System.Drawing SetClip preserved surrounding screenshot. First DrawImage overload failed, corrected and visually verified 1270×760. No Product Hunt writes. L deferred, M withheld.
+- HANDOFF.md +5/-0, new draft and PNG untracked. No code defect or regression test. Code tests 0 passed, 0 failed, 0 skipped.
+
+### Product Hunt media · Dec 17 · source-only
+
+- Use “live local group call” throughout launch copy, challenge answer, comment and gallery. X @useM9R. Downloads/Blank Demo.mp4 is a video attachment only. Local gallery 02 candidate at 00:55 shows Codex and Claude. K pending, L deferred, M withheld. Zero uploads or Product Hunt writes.
+- Root cause: editorial request, no code defect or regression test. HANDOFF.md +5/-0 and untracked M9R-Gallery-02-preview.png. FFmpeg -ss 55 -vf 'scale=1270:760:force_original_aspect_ratio=increase,crop=1270:760,setsar=1' -frames:v 1. Preview verified. Code tests 0 passed, 0 failed, 0 skipped.
+
+### Product Hunt hold · Dec 17 · source-only
+
+- A–H, revised I (M9R_Logo.png), J approved in principle. K awaits actual images, L deferred, M withheld. No Product Hunt writes including enrollment. Waitlist open, closed source, X handle pending. Astra helped fix critical performance bugs in about two days.
+- Root cause: remote assets pending, no code defect. HANDOFF.md +5/-0 this turn. No regression test applies. Get-Date -Format o and local System.Drawing logo check passed (512×512). Code tests 0 passed, 0 failed, 0 skipped. One-time local reminder created for Dec 18 00:05 Chicago.
+
+### M9R launch review · 2026-12-17 · source-only
+
+- Approval hold on #1368504. Zero Product Hunt writes until each section is explicitly approved. Dec 18 00:01 PT proposed for Astra, no reservation. Confirm Astra contribution and gallery before submission.
+- Root cause: remote thumbnail and gallery empty, no code defect. Files changed this turn: HANDOFF.md +6/-0. No regression test applies.
+- `codex exec -m gpt-6-astra --ephemeral --sandbox read-only` ran get_launch, get_launch_context and suggest_launch_days (3 passed, 0 failed, 0 skipped). Local thumbnail 310×310. No code tests (0/0/0).
+
+### Product Hunt · 2026-12-17 · source-only
+
+- Root cause: launch 1368504 lacks thumbnail and gallery image. No code defect. Await maker, pricing, media and date decisions. No launch edits or scheduling.
+- Files changed: HANDOFF.md +7/-0. Regression test: N/A, account setup only.
+- Commands: `codex mcp add producthunt --url https://mcp.producthunt.com/mcp` succeeded. `codex exec --ephemeral --sandbox read-only` failed with default model and gpt-5.4, succeeded with -m gpt-6-astra. Product Hunt list_my_launches, get_launch, get_launch_context, suggest_launch_days 4 passed, 0 failed, 0 skipped. Code tests 0/0/0.
+
 
 ### Path B Step 1 · voice director · dev-tested on main at fab94d75
 
@@ -597,3 +961,244 @@ Current preview status: user-requested `localhost:3000` was restarted and verifi
 - Installed via `install-m9r.ps1 -AllowLocalCandidate` (prompt answered y, exit 0) after stopping two `~/.m9r/bin` m9r-engine MCP bridges. No task was running; T811 had made its last call at 06:36:21Z and remains recorded as `uncertain`.
 - Live `GET /health` on port 47821: buildId exact match, `runtimeIdentity.status` verified, sourceCommit `f2c08a92...`, sourceDirty false, broker SHA-256 expected = actual. All four installed executables match the candidate. `POST /web/ui/work-mode` without a key = 401; the agent-key 403 was not re-checked live.
 - Status: **installed-live-verified** for build identity, /health and the new host binary. The three fixes on real windows (Save As dialog input, Calculator keys, stable numbers) are **pending-owner-live-run**.
+
+### Live Cut 5 diagnostic and multiplayer gauntlet, 2026-12-22 UTC
+
+1. Root cause (`file:line` and wrong assumption)
+
+`src/lib/native/eyes-host.ts:138` assumes one global live window even for different agents. `native-input-host/src/eyes.rs:324–334` dispatches an unverified URL, then `youtube.rs:235–240` reports a chip timeout even off YouTube. `overlay/src-tauri/src/main.rs:537–540` toggles hit testing on the entire 1800×1020 WebView. See .workcache/gauntlet-91/scorecard.md for exact symptoms, source sites, timing and pictures.
+
+2. Files changed + net lines added/deleted (`git diff --stat`)
+
+Test-only, product +0/−0. Appended this handoff note and created temporary probes, evidence and CSV under .workcache/gauntlet-91. No builds, installs or commits.
+
+3. New regression test name + proof it failed before the fix
+
+Live simultaneous native plans, 0/3 writes within 448 ms, followed by 3/3 reads. OpenCode and Codex returned "A live window is already being observed", Claude returned "lost foreground". All three executed separately. The Notepad draft landed despite "uncertain value change". No production fix or permanent regression test requested.
+
+4. Exact commands run + exact pass/fail/skip counts
+
+`node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/register-alias.mjs .workcache/gauntlet-91/run.mjs <stage>` for diag, more, pulse, tile, tile2, browser, native, finishapps, game, moves, multi. `pwsh -NoProfile -File .workcache/gauntlet-91/tidy.ps1`. 82 timed measurements including setup, probe failures and recovery. 58 passed / 24 failed / 0 skipped among those measurements, 110 MCP calls. Isolated task identities, no cloud planners. Production owner IPC confirmed five visible tags. No skippable ad. Edge offered sign-in. Initial temporary harness import, UIA and bitmap setup problems were corrected. Isolated process eCnesl was stopped after its temporary probe exited.
+
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
+
+installed-live-verified with failures on unchanged 91ab2087aa5a8e543a54ea0b440c668fe7b76fa6. /health matched b413227bd293206892ebdc0b41504ffe8734210429e2dd3a0ae120d4473f99a7 before and after. The consented hover and pointer-based app commands moved the pointer. Original mute restored. Closed four verified test browser windows and minimized disposable editors and Downloads.
+
+## Cut 6 · 2026-12-22 UTC · 868eebbff2032bba2bad9dc4022e58983762a357
+
+1. Root cause (`file:line` and wrong assumption)
+
+At 91ab2087 the singleton in src/lib/native/eyes-host.ts:138 and native-input-host/src/eyes.rs:549 assumed one foreground for the whole plan. overlay/src-tauri/src/main.rs:458 treated the WebView as one input region. eyes.rs:324 submitted unchecked addresses. eyes_editor.rs:38 compared platform line endings literally. computer-use-mcp.ts:1515 and :2271 assumed a click or fresh image was necessary. cua-stage-driver.ts:4438 preferred physical scroll. task-desktop-stage.ts:1879 compared raw handles. task-stage-apps.ts:170 skipped the Edge alias and exact Notepad selection. The warm skill reran search even after a verified creator match.
+
+2. Files changed + net lines added/deleted (`git diff --stat`)
+
+`git diff --stat 91ab2087 868eebbf` reports 26 files, +495 / -137, net +358 across six fixes, including regression tests. Five ratchet ceilings decreased. No new dependencies. This local handoff is separate. The previous handoff and six local assets were hash-restored before this update.
+
+3. New regression test name + proof it failed before the fix
+
+Red runs under .workcache/c6-*-red.log. three providers own separate HWNDs hit the singleton. transparent_edges_do_not_hit_the_pill failed on the original hit method compiled with rustc --test. navigation_readback_and_wrong_host allowed Enter after character loss. multiline_editor_evidence rejected CR. Cut6 verified keyboard range and window state refused. Cut6 edge and duplicate untitled windows failed lookup. Cut6 explicit foreground scroll queued zero window wheel messages. Cut6 Notepad and verified channel reuse missed both shortcuts. Final green counts follow.
+
+4. Exact commands run + exact pass/fail/skip counts
+
+```powershell
+npx tsc --noEmit -p .
+node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/eyes.test.ts scripts/task-browser-launch.test.ts scripts/cursor-choreography.test.ts scripts/agent-cursor-overlay-host.test.ts scripts/computer-execution-loop.test.ts scripts/task-desktop-stage.test.ts scripts/cua-stage-driver.test.ts scripts/multiplayer-dispatch-fence.test.ts scripts/multiplayer-mutation-scheduler.test.ts scripts/stage-operation-receipts.test.ts
+cargo test --manifest-path native-input-host/Cargo.toml --lib
+cargo test --manifest-path native-input-host/Cargo.toml --lib desktop_capture_refuses_owner_screenshot_mode_until_it_is_disabled
+cargo test --manifest-path overlay/src-tauri/Cargo.toml --release --bin m9r-overlay transparent_edges
+cargo build --release --manifest-path native-input-host/Cargo.toml --bin m9r-native-input-host
+npm run check:guardrails -- --update-ratchet
+npm run verify:push
+git push origin main
+git tag release-dev-868eebbf 868eebbff2032bba2bad9dc4022e58983762a357
+npm run install:dev
+foreach ($s in 'diag','multi','native','paint','multi','pace1','pace2','multi','hits') {
+  node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/register-alias.mjs .workcache/gauntlet-6/run.mjs $s
+}
+pwsh -NoProfile -File .workcache/gauntlet-6/tidy.ps1
+Invoke-RestMethod -Uri 'http://127.0.0.1:47821/health'
+```
+
+Final TypeScript 353/0/0. Overlay hit test 1/0/0. Native library 63/1/1 with both real owner capture marks set to 2. The one recovery assertion reproduced alone and then passed 1/0/0 on a fresh hidden desktop with the same binary. Interactive WGC fixture ignored by default. verify:push, pre-push and GitHub CI run 50942835008 passed first try. ESLint 0 errors, 308 warnings. Floating promises 0. install:dev affected suite 88/0/0. Installed timed probes 42 successful, 2 duplicate-title attachment refusals, 0 skipped, plus an early harness setup failure. See .workcache/gauntlet-6/scorecard.md for initial runs, retries and measurements.
+
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
+
+installed-live-verified with exceptions. /health 81059cb6e581448b0b83d5725846691cc1c3d6ee0e6449e5fa9e60abba7c15d3 matched HEAD and installed clean-source manifest, 183 artifacts. Three simultaneous installed MCP writes passed with three distinct co-painted agents. No cloud planners. Cold/warm Latest medians 8128/5354 ms, first cold miss 10453 ms. Zero sampled pointer moves per scroll. Six Paint strokes 7042 ms. Exact hovered HWNDs passed, but UIA FromPoint can still see overlay WebView2. Revisit that separate accessibility path. Test editors left minimized. No candidate release acceptance.
+
+
+## Cut 7 | 2026-12-22 UTC | 38d3e55eed0e6b160f63149b5ddfdadabf91c590
+
+1. Root cause (`file:line` and wrong assumption)
+
+* At 868eebbf, src/lib/native/cua-stage-driver.ts:1676 and windows-desktop-stage.ts:1643 accepted a queued wheel as evidence of movement. Identical byte counts in T1136 were only a clue. native-input-host/src/wheel.rs:37 now requires directionally translated frame stripes. A stable background miss can retry once with a matching stamp, owner authorization and the existing serialized foreground guards. The worker verification budget ends at 245 ms including acquisition. OS scheduling and synchronous Win32 calls can overrun a wall-clock budget.
+* src/lib/native/eyes.ts:46 and native-input-host/src/youtube.rs:223 assumed search was required and the mode labels were fixed. Real Chrome exposed Default view keyboard shortcut t. See eyes_foreground.rs:108 and browser_plan.rs:118. Targeted controls require a watch document. Latest still checks upload identity.
+* src/lib/native/mcp-server.ts:1553 polled locally before reading the board. web-broker-server.ts:295 had no scoped task data. workspace-board.ts:25,56,67,77 now reads the shared owner request or broadcast, subscribes to lifecycle commits, exposes editable documents and tiles via fenced stage actions. Automatic placement supports 2-4 distinct overlapping owner-preview windows with manualLayout opt-out. T1138 logged 51 UIA elements and no follow-up call. That cannot establish OpenCode's internal reason. In rehearsal the rooted read failed after focus changed. cua-stage-driver.ts:2338 now resolves editable documents by unique RuntimeId on the same HWND.
+* native-input-host/src/shell_accessibility.rs:394 and eyes_editor.rs:140 trusted raw UIA hits even across overlay WebView2. hit_test.rs:10 checks Win32 root, owner marker and PID before accepting a control.
+
+2. Files changed + net lines added/deleted (`git diff --stat`)
+
+29 files +588 -129 = +459 net across four fixes. No new dependencies. Lowered two ceilings. See the complete stat in .workcache/gauntlet-7/scorecard.md. Local HANDOFF.md appended separately after restoring and checking all seven pre-existing files.
+
+3. New regression test name + proof it failed before the fix
+
+* scripts/eyes.test.ts:392 Cut7 watch controls round trip failed on the 10s and single-reflex gates. eyes_foreground.rs:266 cut7_keyboard_shortcut_button_names got None.
+* scripts/cua-stage-driver.test.ts:3712 Cut7 targeted scroll accepted a bare receipt (missing expected rejection). Added swallowed background recovery at 3719 and wheel.rs:95 directional evidence. The tiled Notepad test at 3733 reproduced the stale editor dispatch gate.
+* scripts/mcp-inbox.test.ts:1881 broker workspace returned undefined instead of two rows. At 1900 zones was missing. scripts/numbered-observation.test.ts:301 blank document returned undefined instead of empty=true. A first test call omitted structured completion and correctly reported blocked. Corrected the fixture to send completed with no remaining work.
+* native-input-host/src/lib.rs:203 cut7_no_unfiltered_uia_hit_paths failed on raw ElementFromPoint. hit_test.rs:54 also checks the covering PID/HWND. Red logs are .workcache/c7-*-red.log.
+
+4. Exact commands run + exact pass/fail/skip counts
+
+```powershell
+npx tsc --noEmit -p .
+node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/mcp-inbox.test.ts scripts/numbered-observation.test.ts scripts/task-desktop-stage.test.ts scripts/multiplayer-dispatch-fence.test.ts scripts/multiplayer-mutation-scheduler.test.ts scripts/stage-operation-receipts.test.ts scripts/eyes.test.ts scripts/stage-popup-click-gate.test.ts scripts/cua-stage-driver.test.ts scripts/windows-desktop-stage.test.ts
+cargo test --manifest-path native-input-host/Cargo.toml --lib -- eyes:: cut7
+cargo build --release --manifest-path native-input-host/Cargo.toml --bin m9r-native-input-host
+npm run check:guardrails -- --update-ratchet
+npm run verify:push
+git push origin main
+git tag release-dev-38d3e55e 38d3e55eed0e6b160f63149b5ddfdadabf91c590
+npm run install:dev
+node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/register-alias.mjs .workcache/gauntlet-7/run.mjs multi
+pwsh -NoProfile -File .workcache/gauntlet-7/tidy.ps1
+Invoke-RestMethod -Uri 'http://127.0.0.1:47821/health'
+git diff --stat 868eebbf 38d3e55e
+```
+
+Final TypeScript 431/0/0, native 17/0/1 (interactive WGC ignored by default, 51 filtered), affected install suite 88/0/0. Earlier focused subsets overlap. TypeScript passed after each fix following correction of an unknown fixture boolean. Rust helper scope and PID type errors were corrected and an invalid Cargo filter invocation was rerun with filters after --. ESLint 0 errors, 308 warnings, floating promises 0 across 1,047 files. Cargo check passed with incremental hard-link warnings. Local guardrails, verify:push, pre-push and GitHub CI run 50962169925 passed first try.
+
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
+
+installed-live-verified for the scripted MCP execution layer. Installed clean-source HEAD matched origin/main and /health buildId facde5be31bcbe3d4ca2e8f80505f411cdd2e873174c15b1469156f1adc5c40b, 183 artifacts. Isolated sessions used installed executables, real apps and independent UIA readback, without cloud planners or CDP. Rehearsals 1/3 then 3/3. Installed run gauntlet-tBmwad 3/3, 19,714 ms from parallel staging to last result, excluding app startup. Stage barrier 8,729 ms. Chrome 10,937 ms including 302 ms separate theater control, Edge 2,952 ms including 685 ms verified scroll, Notepad 6,234 ms for three lines and replacement. Claude result submission to waiting peers measured 45 and 48 ms. Background scroll worked without a lease. Lease fallback and overlay filtering were regression-tested only. Browser proof windows closed and exact Notepad test tab minimized. One earlier Edge rehearsal window had multiple tabs and was left untouched. No candidate release acceptance.
+
+## Cut 8 | Stage 6B build order | planning at 38d3e55e
+
+1. Root cause (`file:line` and wrong assumption)
+
+`BUILD_ORDER.md:4` still pointed to Phase 06. The Cut 7 run proved scripted MCP execution. It did not exercise real provider conversation. `src/lib/native/voice-floor.ts:101–109,145–147` links hang-up to pending task cancellation. `src/lib/native/web-ui-bridge.ts:934–948,1342–1351` publishes replies before playback and can consume side questions during desktop work. Native caption painting remains a hypothesis at `overlay/src-tauri/src/pill_hit.rs:25–39`.
+
+2. Files changed + net lines added/deleted (`git diff --stat`)
+
+`BUILD_ORDER.md` +80/−3 and this handoff +22/−0, net +99 for planning. The 472 earlier local handoff lines and six untracked marketing assets predate this pass.
+
+3. New regression test name + proof it failed before the fix
+
+None run or added for documentation. Next, capture the 8.0 baseline. First proposed 8A regression is “Expanded Notch shoulders pass through while neck and body stay interactive”. Independently verify the paint trigger. Prove actual three-agent conversation by 8D before 3D work.
+
+4. Exact commands run + exact pass/fail/skip counts
+
+`git status --short --branch`, `git rev-parse HEAD`, `git diff --numstat -- BUILD_ORDER.md HANDOFF.md`, `git diff --stat -- BUILD_ORDER.md HANDOFF.md`, `git diff --check -- BUILD_ORDER.md HANDOFF.md`, `npm run check:guardrails` passed. Inline Node documentation validation checked 16/16 link destinations, 8 ordered checkpoints and 29 open items. Application tests 0/0/0. No build or install.
+
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
+
+source-only. [Cut 8 build order](BUILD_ORDER.md#cut-8-build-order) is the active tracker. No implementation, commit, push or runtime changes.
+
+## Cut 8.0 + 8A | 2026-12-22 UTC | local changes on 38d3e55e
+
+1. Root cause (`file:line` and wrong assumption)
+
+`pill/src/island/island.ts:27,736–740,941–943` at the base used a 14 px hover margin and sent a rectangular box for a curved path. `overlay/src-tauri/src/pill_hit.rs:25–39` clipped that box. `suppress_alt_menu.rs:63–66` let native paint through on style changes and activation. `main.rs:2137–2144` persisted moves while the hit area could retain its last origin until a heartbeat. The renderer now shares its four left edge curves with the GDI region. The pill-only subclass suppresses caption redraw while forwarding activation. Moves and DPI events update pointer geometry.
+
+2. Files changed + net lines added/deleted (`git diff --stat`)
+
+Source and tests +303/−58, net +245. Tracked +256/−58 across overlay/src-tauri/src/{main,pill_hit,suppress_alt_menu}.rs, pill/src/{island/island,core/transport,shells/desktop}.ts and scripts/notch-controls.test.mjs. New overlay/src-tauri/src/notch_shape.rs +38 and scripts/fixtures/notch-expanded.json +9. Separate tracker update in BUILD_ORDER.md and this 45-line append. Preserved existing local handoff and marketing assets.
+
+3. New regression test name + proof it failed before the fix
+
+`expanded_notch_shoulders_pass_through_but_neck_body_and_resize_handles_hit` accepted 400,10. `expanded Notch sends its actual clip to Windows and ignores transparent shoulders and the old hover margin` accepted 366,60. `notch_frame_stays_captionless_after_hover_focus_and_resize` observed caption bits 0xC00000, then a repaint parameter of 0. `notch_moves_to_negative_monitor_before_heartbeat` missed the moved neck. Logs in .workcache/cut8a/red*.log. `notch_region_matches_pointer_at_fractional_dpi` adds parity checks after the fix.
+
+4. Exact commands run + exact pass/fail/skip counts
+
+```powershell
+node --import ./scripts/register-alias.mjs .workcache/cut8a/baseline.mjs
+pwsh -NoProfile -File .workcache/cut8a/print.ps1
+node .workcache/cut8a/specs.cjs .workcache/cut8a/specs.json
+cargo test --manifest-path overlay/src-tauri/Cargo.toml --no-default-features --no-run
+pwsh -NoProfile -File .workcache/cut8a/probe.ps1
+npx tsc --noEmit -p .
+npm --prefix pill run typecheck
+cargo test --manifest-path overlay/src-tauri/Cargo.toml --no-default-features -- expanded_notch
+cargo test --manifest-path overlay/src-tauri/Cargo.toml --no-default-features -- notch_frame
+cargo test --manifest-path overlay/src-tauri/Cargo.toml --no-default-features -- notch_moves
+cargo test --manifest-path overlay/src-tauri/Cargo.toml --no-default-features -- notch
+node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/notch-controls.test.mjs scripts/pill-shells.test.ts
+node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/notch-controls.test.mjs scripts/pill-shells.test.ts scripts/desktop-pill-presence.test.ts scripts/pill-composer-layout.test.ts scripts/pill-state.test.ts scripts/cursor-notch-spawn.test.ts scripts/voice.test.ts scripts/web-ui-bridge.test.ts
+cargo test --manifest-path overlay/src-tauri/Cargo.toml --no-default-features
+cargo test --manifest-path native-input-host/Cargo.toml --lib -- cut7
+cargo check --manifest-path overlay/src-tauri/Cargo.toml --no-default-features
+cargo check --manifest-path overlay/src-tauri/Cargo.toml
+npm run verify:push
+git diff --check
+git diff --stat
+```
+
+Node 132/0/0, overlay 29/0/0 and Cut 7 native 4/0/0 (65 filtered). Both TypeScript and both overlay Cargo checks passed. Cargo copied incremental files after hard-link warnings. `npm run verify:push` passed on its first run, including guardrails, ESLint (0 errors, 308 warnings), floating promises (0 violations, 1,047 files) and native Cargo check.
+
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
+
+dev-tested. [Evidence and timing gaps](.workcache/cut8a/evidence.md). T1127 → T1128 queued 2,949 ms after prior release. Both reviewer orders started sequentially in an isolated bridge fixture. Temporary WebView2 probe initially failed 10/90 paint checks. After activation handling, paint, Win32, UIA and style passed 150/150 each. Removed the temporary probe import before final checks. Single display only. Physical mixed-DPI transfer and installed drag still pending. No 8B work, commit, push or install.
+
+## Cut 8B | 2026-12-22 UTC | local changes on 38d3e55e
+
+1. Root cause (`file:line` and wrong assumption)
+
+At the base, `src/lib/native/voice-floor.ts:101–110,132,146,162,203,240` treated speech loss as cancellation, including when the task receipt arrived later. `src/lib/native/web-ui-bridge.ts:945,1212,1348` trusted every repeat final, sent questions as tool-capable work and discarded spoken asides while the desktop was active. `pill/src/core/live-call.ts:126,207,383–392` could start workers after hang-up or replay a previous room on reconnect.
+
+2. Files changed + net lines added/deleted (`git diff --stat`)
+
+8B alone changed the three sources above (+129/−85, net +44) and `scripts/{voice,web-ui-bridge,managed-provider-owner-queue}.test.ts` (+218/−16). Six files +347/−101, net +246. The five updated lines in `BUILD_ORDER.md` and this entry are separate. Pre-existing 8A edits and local media remain in place.
+
+3. New regression test name + proof it failed before the fix
+
+`8B solo hang-up before receipt keeps work and reports one silent result` canceled T1, as did its huddle counterpart. `8B managed owner keeps one work item across a reply-only aside and hang-up` timed out waiting for Codex. `8B real call disconnect stops mic, current and prepared audio and rejects stale reconnect frames` started audio twice. [All red runs and exact commands](.workcache/cut8b/evidence.md).
+
+4. Exact commands run + exact pass/fail/skip counts
+
+`node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/voice.test.ts scripts/web-ui-bridge.test.ts scripts/eyes.test.ts scripts/managed-provider-owner-queue.test.ts scripts/pill-shells.test.ts scripts/pill-state.test.ts scripts/notch-controls.test.mjs` passed 195/0/0 including 20 new cases. `npx tsc --noEmit -p .`, `npm --prefix pill run typecheck`, `git diff --check` and `npm run verify:push` passed. The first push check passed guardrails, root and Pill types, ESLint (0 errors, 308 warnings), floating promises (1,047 files, 0 violations, 0 unparsable) and native Cargo check (cache copy warnings).
+
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
+
+dev-tested. Work continues silently after call loss. Named asides and prepared speech use reply-only sessions. Explicit Stop, steering, local reflexes, targeted cancellation and emergency approval withdrawal remain available. Devices and provider connections were simulated. No commit, push or install. Next is [8C](BUILD_ORDER.md#8c--make-concurrent-conversation-work-in-the-notch). Installed BYOS and microphone proof remains due after 8D.
+
+## Cut 8C | 2026-12-22 UTC | local changes on 38d3e55e
+
+1. Root cause (`file:line` and wrong assumption)
+
+Before 8C, `src/lib/native/voice-floor.ts:77,122–123,300–302` restricted preparation to one agent because speech was serialized. `src/lib/native/web-ui-bridge.ts:1002,1197` parsed a partial roster first and shared turn state only during calls. `src/lib/native/managed-provider-owner.ts:792,807` assumed a queued reply remained current. Named conversation turns can now overlap across sessions. One speaker, one ready audio successor, a five-generation cap and a 75-second discussion budget bound the exchange. Only eligible owner-scoped workspace summaries and committed contributions enter shared context. Existing reply-only broker gates remain in effect.
+
+2. Files changed + net lines added/deleted (`git diff --stat`)
+
+8C against the pre-cut copies in `.workcache/cut8c/` changed `src/lib/native/{voice-floor,conversation-reply,web-ui-bridge,managed-provider-owner,workspace-board}.ts` and `scripts/build-cli.mjs` (+292/−164), plus `scripts/{voice,web-ui-bridge,managed-provider-owner-queue}.test.ts` (+236/−23). With `BUILD_ORDER.md` and `HANDOFF.md` the cut covers 11 files, +563/−198, net +365. The full tracked worktree includes earlier changes across 19 files, +1,767/−320.
+
+3. New regression test name + proof it failed before the fix
+
+`8C huddle prepares both reviews before claude answers` and the reverse order timed out with one provider. `8C busy teammate skips obsolete questions and reads fresh scoped evidence at the checkpoint` sent three prompts instead of two. `8C plain teammate questions work during parallel review without a JSON trailer` lost the question. Reproduced stale corrections, cross-mode context loss, late receipts, interruption and courtesy loops in isolation. [Commands, failures and outcomes](.workcache/cut8c/evidence.md).
+
+4. Exact commands run + exact pass/fail/skip counts
+
+`node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/voice.test.ts scripts/web-ui-bridge.test.ts scripts/eyes.test.ts scripts/managed-provider-owner-queue.test.ts scripts/pill-shells.test.ts scripts/pill-state.test.ts scripts/notch-controls.test.mjs scripts/mcp-inbox.test.ts` passed 286/0/0 including 17 new 8C cases. `npx tsc --noEmit -p .`, `npm run check:guardrails` and `git diff --check` passed. `npm run verify:push` passed guardrails, root and Pill types, ESLint (0 errors, 308 warnings), floating promises (1,047 files, 0 violations, 0 unparsable) and native Cargo check (two cache copy warnings).
+
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
+
+dev-tested. Isolated provider and audio fixtures establish routing and scheduling. Semantic repetition, conversational quality and audible timing still require real sessions. No commit, push, candidate or install. Next is [8D](BUILD_ORDER.md#8d--make-speech-and-text-arrive-together), then the first installed five-minute conversation proof.
+
+## Cut 8D | 2026-12-22 UTC | combined 8A–8D checkpoint on 38d3e55e
+
+1. Root cause (`file:line` and wrong assumption)
+
+Pre-8D `pill/src/shells/desktop.ts:105–106` displayed a final result as soon as the broker delivered it. `pill/src/core/live-call.ts:127–151,176–186,229,294–326` serialized fallback warmup, chimed per reply, replayed partial cloud audio locally and discarded the heard prefix on interruption. The player now drives captions on the audio clock and stops both active and prepared output locally. A partial stream keeps the text available without speaking the same words a second time.
+
+2. Files changed + net lines added/deleted (`git diff --stat`)
+
+8D alone in `pill/src/core/{live-call,eleven,call-audio,call-captions}.ts`, `pill/src/{shells/desktop,views/call-controls}.ts`, `src/lib/native/{voice-floor,conversation-reply}.ts` and `scripts/voice.test.ts` added 290 and removed 62 lines, net +228 before tracker updates. The combined checkpoint includes the pending 8A–8C changes. No dependencies added.
+
+3. New regression test name + proof it failed before the fix
+
+`8D Notch tracks audio time, hides queued speech and retains the full result` showed both complete replies before playback. The two interruption cases lost the heard prefix. The stalled fallback case never reached listening. The broken-stream test started three clips for one answer and the successor test opened one socket instead of two. [Evidence](.workcache/cut8d/evidence.md).
+
+4. Exact commands run + exact pass/fail/skip counts
+
+`node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/voice.test.ts scripts/web-ui-bridge.test.ts scripts/eyes.test.ts scripts/managed-provider-owner-queue.test.ts scripts/pill-shells.test.ts scripts/pill-state.test.ts scripts/notch-controls.test.mjs scripts/mcp-inbox.test.ts` passed 292/0/0 with six new 8D tests. `npx tsc --noEmit -p .`, `npm --prefix pill run typecheck`, `git diff --cached --check` and `npm run verify:push` passed. Guardrails passed, ESLint had 0 errors and 308 warnings, floating promises had 0 violations and 0 unparsable files across 1,047 files. Cargo reported cache copy warnings.
+
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
+
+dev-tested at commit time. Keep Flash and distinct offline identities until the real token and model comparison is verified. Independently verify installed identity, actual sample timing and five minutes of real provider conversation with synthetic input and only M9R output recorded. [Local proof log](.workcache/cut8d/evidence.md). No release acceptance is implied.

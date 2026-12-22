@@ -24,14 +24,20 @@ export function callControls(bar:HTMLElement,onHeightChange:()=>void,selected:()
  function begin(group:boolean){
    const members=group?(selected().length>1?selected():all()):selected().slice(0,1);
    if(members.length<(group?2:1)){notice("Choose "+(group?"two agents":"an agent")+" first.",true);return;}
-   const started=Date.now();
+   let started:number|undefined;
+   const elapsed=()=>{
+     const s=started===undefined?0:Math.floor((performance.now()-started)/1000);
+     return Math.floor(s/60)+":"+String(s%60).padStart(2,"0");
+   };
    const mute=button("Mute",()=>{mute.textContent=muteCall()?"Unmute":"Mute";mute.setAttribute("aria-label",mute.textContent);});
-   const status=h("span",{class:"call-state",role:"status",text:"Warming up…"});
+   const status=h("span",{class:"call-state",role:"status",text:"Calling…"});
    const update=(event:Event)=>{
-     const {speakingState:state,activeSpeaker,retry}=(event as CustomEvent).detail;
+     const {speakingState:state,activeSpeaker,retry,readyAt}=(event as CustomEvent).detail;
+     started??=readyAt;
      const label=state==="speaking"?`Speaking · ${activeSpeaker??"agent"}`:state==="transcribing"?"Transcribing":
        state==="thinking"?"Thinking":retry?"Please repeat":mute.textContent==="Unmute"?"Muted":"Listening";
-     if(status.textContent!==label)status.textContent=label;
+     const line=elapsed()+" · "+label;
+     if(status.textContent!==line)status.textContent=line;
    };
    const warn=(e:Event)=>notice("ElevenLabs unavailable for "+(e as CustomEvent).detail+" · Using local voice",true);
    voiceTelemetry.addEventListener("fallback",warn);
@@ -46,8 +52,7 @@ export function callControls(bar:HTMLElement,onHeightChange:()=>void,selected:()
      voiceTelemetry.removeEventListener("frame",update);
      cast.stop();panel.remove();reset();onHeightChange();
      if(error){notice(error,true);return;}
-     const s=Math.floor((Date.now()-started)/1000);
-     const summary=h("span",{class:"call-ended",role:"status",text:Math.floor(s/60)+":"+String(s%60).padStart(2,"0")+" · Call ended"});
+     const summary=h("span",{class:"call-ended",role:"status",text:elapsed()+" · Call ended"});
      row.append(summary);setTimeout(()=>summary.remove(),3500);
    });
  }

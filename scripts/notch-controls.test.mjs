@@ -4,8 +4,35 @@ import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "nod
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { typingDelay } from "../src/lib/native/caret-presentation.ts";
+import { buildSync } from "esbuild";
 
 const source = p => readFileSync(p, "utf8");
+test("expanded Notch sends its actual clip to Windows and ignores transparent shoulders and the old hover margin", async () => {
+  const {outputFiles} = buildSync({
+    stdin: {contents: 'export {Island} from "./pill/src/island/island";export {createDesktopTransport} from "./pill/src/shells/desktop"', resolveDir: process.cwd()},
+    bundle:true, format:"esm", write:false, loader:{".css":"empty",".svg":"text"},
+  });
+  const {Island, createDesktopTransport} = await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"));
+  const fixture = JSON.parse(source("scripts/fixtures/notch-expanded.json"));
+  const element = {style:{},classList:{toggle(){}},setAttribute(){}};
+  const sent = [];
+  const island = Object.assign(Object.create(Island.prototype), {
+    width:{value:704}, height:{value:432}, radius:{value:28}, panelWidth:()=>1440,
+    islandEl:element, edgeGlow:element, glowShape:element, glowIsland:element, miniGrid:element,
+    emergence:{place(){}}, applyContentBox(){}, applyArches(){}, ensureRunning(){},
+    fsm:{mouseEntered(){},mouseLeft(){}}, pushedRect:{x:-1},
+    transport:createDesktopTransport(async (command,payload)=>{sent.push([command,payload]);}),
+  });
+  island.applyGeometry();
+  assert.match(element.style.clipPath, /M 193 0 Q 208 0 208 15/);
+  for(const [x,y,over] of [[366,60,false],[400,12,false],[720,12,true],[370,60,true],[1075,60,false]]){
+    island.onCursor(x,y,over ? [{}, element] : [{}]);
+    assert.equal(island.wasInIsland,over,`hover at ${x},${y}`);
+  }
+  const {x,y,w:width,h:height,edge} = fixture;
+  assert.deepEqual(sent,[["pill_set_rect",{x,y,width,height,edge}]]);
+});
+
 test("spatial text has no panel, cursor labels have no brand prefix and the pointer stays passive", () => {
   const css = source("pill/src/screen-glow.css");
   assert.doesNotMatch(css.match(/\.cue \{\s*display:[^}]+/)[0], /background|border|box-shadow/);

@@ -1,12 +1,134 @@
 import type { ManagedProviderEvent } from "./managed-provider-contract";
+import { spoken } from "./voice-identity";
 
 export function conversationPrompt(handle: string, instruction: string): string {
   return [
     `You are @${handle}. Reply in text here only, naturally in the first person singular. Speak directly, without speaker labels or a script.`,
-    "Each agent answers independently. Never invent another agent's reply, speak for the group or sign for anyone else.",
-    "A named audience is not a destination. Do not use tools, contact peers, publish, or resume previous work. Ask if an action is unclear.",
+    "Answer the person who asked. Lead with what changes the decision. Build on a teammate's point, challenge it with a reason, or identify the missing fact. Never invent another agent's reply, speak for the group or sign for anyone else.",
+    "A named audience is not a destination. Do not use tools, send messages, publish, or resume previous work. Ask if an action is unclear.",
     "", instruction,
   ].join("\n");
+}
+
+// Only consume a leading roster. Mentions inside the question are context.
+export function address(text:string, roster:string[]){
+  const source=text.trim().replace(/\bcode x\b/gi,"codex").replace(/\bopen code\b/gi,"opencode");
+  const tokens=[...source.matchAll(/[^\s,&:!?.]+/g)];
+  const words=tokens.map(t=>t[0].toLowerCase());
+  for(let i=0;i<3 && words[0]==="no";i++)words.shift();
+  if(words.slice(0,4).join(" ").replace("’","'")==="don't worry about that")words.splice(0,4);
+  if(["hey","hi","hello","ok","okay"].includes(words[0]??""))words.shift();
+  const names=new Set<string>();
+  while(words.length){
+    let word=words[0]!.replace(/^@/,"");
+    if(word==="cloud"||word==="clawed")word="claude";
+    if(["kodex","codecs","codexx","kodeks"].includes(word))word="codex";
+    if(!roster.includes(word))break;
+    names.add(word);words.shift();
+    if(words[0]==="and")words.shift();
+  }
+  return {names:[...names],rest:words.join(" "),instruction:names.size&&words.length?source.slice(tokens.at(-words.length)!.index):undefined};
+}
+
+// A question with a vocative, a standalone handle or a closed handoff phrase.
+export function handoff(text:string, peers:string[]){
+  const line=text.trim().toLowerCase().split(/(?<=[.!?])\s+/).at(-1)!;
+  const phrase=line.replace(/[.!?]+$/,"");
+  const peer=(target:string)=>{
+    const {names,rest}=address(target,peers);
+    if(names.length===1&&!rest)return names[0];
+  };
+  for(const cue of ["your turn","go ahead","next up","over to","back to"]){
+    if(phrase.endsWith(", "+cue))return peer(phrase.slice(0,-cue.length-2));
+    if(phrase.startsWith(cue+" ")||phrase.startsWith(cue+",")){
+      const target=phrase.slice(cue.length).replace(/^[, ]+/,"");
+      return target==="the user"?"user":peer(target);
+    }
+  }
+  if(line.endsWith("?")&&text.includes(",")){
+    const parts=phrase.split(",");
+    return peer(parts[0]!)??peer(parts.at(-1)!)??peer(text.split(",")[0]!);
+  }
+  if(phrase.startsWith("@"))return peer(phrase);
+}
+
+export type Reply={text:string;kind?:string;nextSpeaker?:string;replyToMessageId?:string;supersedesMessageId?:string};
+type Line={id:string;agent:string;text:string;dialogue?:{
+  audience:string[];conversationId:string;scope?:string;kind:string;replyToMessageId?:string;supersedesMessageId?:string;heard:boolean;progressFingerprint?:string;interrupted?:boolean;heardChars?:number;
+}};
+
+// Read the owner-visible thread. Never retain a second transcript or include provider drafts.
+export function discussion(thread:Line[],owner:Line,participants:string[],roster:()=>string[],replacing:boolean,board?:(id:string,party:string[])=>unknown){
+  const ids=[...new Set(owner.text.toUpperCase().match(/\bT[1-9]\d{0,11}\b/g))];
+  const scope=!board||ids.length>1?owner.id:ids[0];
+  const audience=[...participants];
+  const visible=(line:Line)=>line.dialogue && line.dialogue.scope===scope && audience.every(h=>line.dialogue!.audience.includes(h));
+  const previous=thread.findLast(line=>line.agent==="you"&&visible(line));
+  const conversationId=previous?.dialogue?.conversationId??owner.id;
+  const supersedesMessageId=replacing||previous?.dialogue?.interrupted?previous?.id:undefined;
+  // Keep routing on the existing entry, out of client snapshots and exported transcripts.
+  function attach(line:Line,value:NonNullable<Line["dialogue"]>){
+    Object.defineProperty(line,"dialogue",{value,configurable:true});
+  }
+  attach(owner,{conversationId,audience,scope,kind:supersedesMessageId?"correction":"owner",supersedesMessageId,heard:true});
+  const fingerprint=(text:string)=>text.trim().toLowerCase().replace(/[.!?]+$/,"").replace(/\s+/g," ");
+  const current=(id:string)=>!thread.some(t=>t.dialogue?.conversationId===conversationId&&t.dialogue.supersedesMessageId===id);
+  function priority(id:string){
+    const line=thread.find(t=>t.id===id)?.dialogue;
+    return line?.replyToMessageId!==owner.id?0:line.kind==="correction"?1:line.kind==="evidence"?2:3;
+  }
+  return {
+    interrupted(){if(owner.dialogue)owner.dialogue.interrupted=true;},
+    owner,roster,priority,current,invite(agent:string){if(!audience.includes(agent))audience.push(agent);},
+    allow(reply:Reply,parent:string){
+      if(!current(parent)||reply.kind==="pass"||!reply.text||reply.replyToMessageId&&reply.replyToMessageId!==parent)return false;
+      if(reply.supersedesMessageId&&(reply.kind!=="correction"||!current(reply.supersedesMessageId)||
+        !thread.some(t=>t.id===reply.supersedesMessageId&&visible(t)&&t.dialogue?.conversationId===conversationId&&t.agent!=="you")))return false;
+      const progress=fingerprint(reply.text);
+      return !thread.slice(thread.indexOf(owner)+1).some(t=>t.dialogue?.progressFingerprint===progress);
+    },
+    commit(line:Line,parent:string,reply:Reply,heard:boolean){
+      attach(line,{audience,conversationId,scope,kind:reply.kind??"answer",replyToMessageId:parent,
+        supersedesMessageId:reply.supersedesMessageId,progressFingerprint:fingerprint(line.text),heard});
+    },
+    played(id:string,members:string[],heardChars?:number){
+      const line=thread.find(t=>t.id===id);
+      if(line?.dialogue){
+        line.dialogue.heard=true;
+        if(heardChars!==undefined){
+          line.dialogue.heardChars=heardChars;
+          line.dialogue.kind="interrupted";
+          line.dialogue.supersedesMessageId=undefined;
+        }
+        for(const h of members)if(!audience.includes(h))audience.push(h);
+      }
+    },
+    context(parent:string,current?:string){
+      const lines=thread.filter(t=>visible(t)&&t.dialogue!.conversationId===conversationId&&
+        (t.dialogue!.heard||t.id===current||t.id===parent));
+      const superseded=new Set(lines.map(t=>t.dialogue!.supersedesMessageId));
+      const publicLines=lines.filter(t=>!superseded.has(t.id));
+      const view=(line:Line)=>({id:line.id,agent:line.agent,kind:line.dialogue!.kind,text:spoken(line.text).slice(0,line.dialogue!.heardChars)});
+      const turns=publicLines.filter(t=>t.agent!=="you");
+      return {conversationId,replyToMessageId:parent,supersedesMessageId,workspace:ids.length===1?board?.(ids[0]!,participants):undefined,
+        topic:publicLines.filter(t=>t.agent==="you"&&t!==owner).slice(-2).map(view),
+        openQuestions:turns.filter(t=>t.dialogue!.kind==="question"&&!lines.some(a=>a.dialogue!.replyToMessageId===t.id)).slice(-2).map(view),
+        decisions:turns.filter(t=>["correction","decision","evidence","resolved"].includes(t.dialogue!.kind)).slice(-3).map(view),
+        last3SpokenTurns:turns.slice(-3).map(view)};
+    }
+  };
+}
+
+export function readReply(raw:string):Reply{
+  const tail=raw.split("\n").at(-1)!.trim(),text=raw.slice(0,raw.lastIndexOf(tail)).trim();
+  if(/^@(claude|codex|opencode|user)$/i.test(tail))return {text,nextSpeaker:tail.slice(1).toLowerCase()};
+  if(tail.startsWith("{"))try{
+    const value=JSON.parse(tail);
+    const keys=Object.keys(value);
+    if(keys.length&&keys.every(k=>["kind","nextSpeaker","replyToMessageId","supersedesMessageId"].includes(k)&&typeof value[k]==="string"&&value[k].length<=128)
+      && (!value.kind||["question","answer","evidence","correction","decision","resolved","pass"].includes(value.kind)))return {...value,text};
+  }catch{ /* ordinary speech */ }
+  return {text:raw};
 }
 
 // A provider can still return a transcript. Keep only its explicitly attributed

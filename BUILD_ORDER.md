@@ -1,8 +1,89 @@
 # M9R engineering build order
 
 Temporary project tracker for the approved 00–14 plan. Read with [HANDOFF.md](HANDOFF.md) before work. Update the row, evidence and next action after each pass. Remove this file and its handoff link only after final acceptance. Keep release history and test evidence.
-**Current position** - Phase 06 pushed and installed at 3703f513 (HTTP 200, worker ready, 183/183 hashes). Phase 07 Embodied Notch is dev-tested only. Pause here for review. Browser, voice, turn-taking, interruption and recovery acceptance remain open.
+**Current position** — 8.0 captured and 8A, 8B and 8C dev-tested on `38d3e55e`. [Timing and visual evidence](.workcache/cut8a/evidence.md). Physical display transfer and installed acceptance remain open. [8B test evidence](.workcache/cut8b/evidence.md). [8C conversation evidence](.workcache/cut8c/evidence.md). [8D source checks](.workcache/cut8d/evidence.md) passed. Next is the installed conversation proof. The [Cut 7 handoff](HANDOFF.md#cut-7--2026-12-22-utc--38d3e55eed0e6b160f63149b5ddfdadabf91c590) records 3/3 installed desktop tasks in 19,714 ms with scripted MCP clients. Real provider conversation, audio and simultaneous work still need independent proof.
 **Completion rule** — Record source checks, installed identity and live scenario outcomes separately. A green test run or health response alone cannot close a live scenario. The end goal is one hour of independent and collaborative desktop work in a call with no silent failures, duplicated actions or unwanted conversations.
+
+## Cut 8 build order
+
+**First milestone** — Hear Claude and Codex reason together while OpenCode keeps working. Interrupt them, correct one fact, move to typing and hang up. The right person should answer once, the correction should stick and the authorized work should finish. Prove this with the current visuals before investing in character polish.
+
+This is the execution order for Stage 6B. The [00–14 roadmap](#original-0014-roadmap) retains earlier evidence and wider acceptance goals. Cut 8 letters identify checkpoints, each made of separately tested changes.
+
+### 8.0 · Capture the baseline
+
+- [x] **Trace one exchange.** T1127 → T1128. Scribe reported 73 ms. Routing to Claude’s queued reply took 12,777 ms. Codex’s acknowledgement queued 2,949 ms after Claude’s playback release. Connection request, mic readiness, speech end, provider start, first safe phrase, first audio, display and actual cutoff times remain unknown.
+- [x] **Choose a repeatable conversation.** Give Claude and Codex different parts of a release checklist. Ask if the release is ready. Include a blocker known to only one agent. Let OpenCode edit a disposable note. Both orders in the isolated bridge fixture started only one provider before the first reply. Repeat with real providers in 8D and 8G.
+- [x] **Capture the visual failure.** A native caption reproduced the screenshot gradient within two RGB levels on 1,020 samples. Style changes restored the caption. Removing the hover clip during activation changes still exposed frame paint after the first fix.
+
+### 8A · Fix the Notch boundary
+
+- [x] **First failing test.** [WebView hover and transport](scripts/notch-controls.test.mjs#L10) and [native shoulders](overlay/src-tauri/src/main.rs#L2233) reproduced the false hits. The same expanded geometry now reaches the renderer and GDI.
+- [x] Derive interactive geometry from the visible shape at the current scale. Suppress native caption painting on the frameless Notch only. Refresh the origin on move and scale events.
+- [ ] WebView2 dev probe passed 150/150 samples each for pixels, Win32, UIA and styles at 1×, 1.25× and 1.5× simulated scale. It exercised focusability, activation messages, glow, resize boundaries and collapse. Negative monitor coordinates passed in Rust. Still verify a physical mixed-DPI display transfer and an actual resize drag on the installed app.
+
+### 8B · Separate the call from the work
+
+- [x] [Solo and huddle](scripts/voice.test.ts#L576) both keep the task before and after receipt. A duplicate result and a late text fragment produce one silent result. Explicit Stop still cancels exactly once.
+- [x] [Call teardown](pill/src/core/live-call.ts#L387) releases playback, mic and pending audio. [The floor](src/lib/native/voice-floor.ts#L74) separates owner controls from speech. [Emergency pause](scripts/web-ui-bridge.test.ts#L616) clears the detached target and denies pending approvals.
+- [x] [Active desktop routing](src/lib/native/web-ui-bridge.ts#L1352) sends a named question to the addressed teammate. Voice, typed, split and prefixed forms, ambient speech, local reflex, correction and Stop passed.
+- [x] [Managed-owner proof](scripts/managed-provider-owner-queue.test.ts#L333) held one task while Codex answered in a reply-only session. Claude returned one result after hang-up. [Call test](scripts/voice.test.ts#L534) rejected stale audio, room frames and disconnects. Providers and devices were simulated. Installed proof follows 8D.
+
+### 8C · Make concurrent conversation work in the Notch
+
+1. [x] **Shared context.** Reuse [existing reply and supersession IDs](src/lib/native/mcp-server.ts#L1073), the [workspace board](src/lib/native/workspace-board.ts#L15) and owner thread. Project the current topic, open questions, decisions, corrections and evidence into bounded context. Keep task-scoped threads distinct. Carry context across speech and typing.
+2. [x] **Parallel preparation.** Give eligible peers the owner's request and committed public contributions early. They can prepare independent answers while another agent speaks. Share no private drafts. Never create work, operate tools or grant permission from speculative speech. Preserve one active provider turn per occupied session. A busy agent can respond at a safe checkpoint.
+3. [x] **Choose who contributes.** Prioritize the user, then direct questions, material corrections and new verified findings. Silence is valid. Keep one audible speaker and one ready audio successor. Recheck relevance, membership and the latest correction before speaking. Drop stale or duplicate replies on interruption, supersession or a solved question.
+4. [x] **Bound the discussion.** Use explicit reply relationships, progress and a finite time/turn budget. End on resolution, no new contribution, user yield or exhaustion. Preserve duplicate protection and stop controls. Never force a roster rotation, scripted acknowledgement or agreement. A teammate cannot impersonate another.
+5. [x] **Prove overlap.** Hold both provider replies until both have started, then release them in either order. Verify one speaker at a time. In a separate run, let Claude ask Codex a follow-up without owner relay. Inject a correction, replay a message and time out a peer. Assert no repeated action, unsolicited reply or stuck floor. Repeat as typed messages.
+
+[Overlap in both orders](scripts/managed-provider-owner-queue.test.ts#L289), [busy teammate](scripts/managed-provider-owner-queue.test.ts#L249), [barge-in, corrections and direct questions](scripts/voice.test.ts#L430) passed with isolated connections. The [test record](.workcache/cut8c/evidence.md) covers 17 new cases. Real conversational quality and audible timing remain open for 8D.
+
+### 8D · Make speech and text arrive together
+
+1. [x] **Delivery.** Preserve [speaker attribution](src/lib/native/conversation-reply.ts#L131). Stream only safe, stable phrases. For final-only providers wait for validated output. During calls reveal speech in the existing Notch against playback. Typed replies stay immediate. Keep full results accessible even after an interruption or audio failure.
+2. [ ] **Interruption.** Duck and flush locally on VAD. Invalidate old synthesis, queued audio, stale captions and prepared replies together. Preserve the heard prefix. Resume the correct owner request through the existing ambient, reflex or steering routes. Measure the last audible sample.
+3. [x] **Connection.** Parallelize required setup after call initiation. Move optional fallback warmups off the critical path. Play soft ringback only during real connection delay. Stop on ready, failure or hang-up. Start the timer at readiness. Remove per-reply chimes. Do not capture mic audio before consent.
+4. [ ] **Voices.** Keep stable Claude, Codex and OpenCode identities. Compare expressive ElevenLabs v4 Turbo with the existing Flash path under real account and token constraints. Retain distinct offline voices. On failure, avoid repeating played words or swapping speakers. Test missing key, mid-stream loss, device loss and recovery.
+
+[Playback, barge-in, reconnection and stream loss](scripts/voice.test.ts#L355) passed in controlled tests. Keep interruption and voice acceptance open for measured output and account checks.
+
+**First installed conversation proof after 8D** — Use real BYOS sessions and the existing Notch for five minutes. Ask two teammates to assess the same decision independently while the third edits a disposable document. Give one a new fact, interrupt the answer, correct it in text and ask about it after several turns. End the call during the edit. Verify preparation overlapped, the correction displaced stale replies, silence followed resolution, and the edit finished once. Record the actual words heard and displayed using consented test material. A scripted desktop run alone cannot pass this checkpoint.
+
+### 8E · Build one real-time character, then the cast
+
+- [ ] Make one full-body 3D character from the original M9R reference. Validate the translucent surface, glowing eyes, small visible sculpted mouth and silhouette in portrait and face crops before adapting the rig to the other two agents. Use Visi as a gesture reference only.
+- [ ] Reuse the [60 Hz speaker-tagged worklet](pill/src/core/mic-worklet.js#L19) and [existing jaw and gaze signals](pill/src/views/call-characters.ts#L33). Add blink, breath, listening, thinking, interruption, work and completion. Use alignment where available. Apply gentle, staggered glances toward a sustained speaker and respect reduced motion.
+- [ ] Verify one identity per face, voice and task through rapid handoffs. Measure three characters in WebView2. Keep audio independent of rendering and recover from lost graphics context. Enable Gemini and Hermes only after artwork and distinct voice profiles are assigned.
+
+### 8F · Ship two call views
+
+- [ ] **Focus** shows one full character with other participants as tappable faces. Manual focus stays pinned. Resize snaps to small, regular or large, approximately 188 × 320, 272 × 470 and 412 × 708 logical pixels. Keep speaker, mic and hang-up icons reachable at every size.
+- [ ] **Compact** shows animated faces, speaker, elapsed time, mute and hang-up. A labeled, keyboard-accessible top-right button switches views in one action. Keep conversation history in the Notch. Remove the duplicate in-composer cast once the new surface works. No vertical panel.
+- [ ] Mic mute disables capture. Speaker mute silences playback and keeps text visible. A muted or disconnected speaker must never strand the room waiting for an audio acknowledgement. Pinning a face changes the view only. Recipient selection still belongs to the owner.
+- [ ] **Placement** uses a tightly bounded call surface sharing the existing session. Snap the group to the nearest of four monitor work-area corners on release. Retain size, corner and mode. Handle taskbar, Notch collisions, DPI and monitor removal. No edge centers or free resting positions.
+- [ ] Repeat 8A hit tests beside both views and between visible controls. Verify that moving, focusing, muting, collapsing the Notch and toggling modes never creates another mic, audio stream or provider turn.
+
+### 8G · Installed acceptance
+
+- [ ] Repeat 8D with visuals. Run real Codex on standard Chrome for YouTube latest and theater mode, Claude on Edge for an HN headline and verified scroll, and OpenCode on disposable Notepad text for three lines and replacement. Require 3/3 independently verified outcomes, correct speaker/task identity, zero physical pointer moves, false success, duplicate actions or transparent hit interceptions.
+- [ ] Compare cold and warm solo and group calls. Report sample sizes, p50/p95 and worst cases. Separate provider generation, synthesis, playback and rendering. Check [feature proofs](scripts/feature-map.json), muted and offline operation, loss of one provider, explicit stop, sleep/wake and a one-hour mixed conversation/work soak.
+
+| Proposed measurement | Target |
+|---|---|
+| Click to visible call UI / warm group ready | ≤100 ms / <1 s |
+| VAD detection to last audible sample / local reflex dispatch | Each <100 ms |
+| Mouth timing / first Notch text relative to audio | Within 50 ms / 100 ms |
+| Prepared speaker handoff | Aim for 150–500 ms without inserting delays. Report unprepared waits separately. |
+| Visible character motion | 60 fps target. Record frame intervals and dropped frames under load. |
+| Hang-up, permissions and routing | Zero work cancellations on hang-up, unauthorized actions, stale audio or misattributed replies |
+
+### Rules for each change
+
+- Stay on `main`. No new dependencies, higher ceilings, second floor, polling loop or messaging registry. Keep new helpers ≤400 lines and each bug fix under 250 net lines. Preserve owner authorization, scheduling, fencing, receipts, replay protection, approvals and SQLite schema. Leave website files alone.
+- Stub only external effects during failing-first tests. No real desktops, provider calls or writes to the owner's profile during these reproductions. Finish one fix and verify its tests before starting another.
+- Reproduce first across real module boundaries with isolated effects. Run `npx tsc --noEmit -p .` and focused tests after each change. Include `npm --prefix pill run typecheck` for pill work and the affected Cargo tests/checks for native changes. Record failures and recovery. Run guardrails and `git diff --check` before closing a checkpoint.
+- For installed proofs follow [the build flow](BUILD_INSTALL_FLOW.md). Run `npm run verify:push`, retain the pre-push hook, check CI, use a clean tagged trunk and `npm run install:dev`. Match the installed manifest's source commit to HEAD and its build ID to `/health`. Keep source tests, installed evidence and candidate release acceptance separate.
 
 ## What already exists
 
@@ -10,7 +91,7 @@ Temporary project tracker for the approved 00–14 plan. Read with [HANDOFF.md](
 - Dec 16–17 releases added native cursor tracking, sketching, local Eyes, document traversal and reflexes, roles and commit-and-reveal, typed input checks, owner authorization, ephemeral Codex sessions, retention and verified incremental builds.
 - Stage 6A and the voice patches added local dictation, VAD, Kokoro assets, voice profiles, call controls, floor ownership, routing and diagnostics. Live calls still showed text without audible speech and unsolicited replies. Treat these as open acceptance issues.
 
-## One ordered plan
+## Original 00–14 roadmap
 
 | Phase | State | Work and expected improvement | Proof required before closing |
 |---|---|---|---|
@@ -22,7 +103,7 @@ Temporary project tracker for the approved 00–14 plan. Read with [HANDOFF.md](
 | 04 Conversation | Installed 9ad5db9d, live acceptance pending | Use leading rosters, direct peer questions and explicit handoffs. Keep work separate from spoken replies. One audible speaker and at most one prepared peer. No incidental mentions or forced replies. Bound games and discussions. | Claude asks Codex, Codex answers, silence. Solo question wakes only Claude. Authorized debate stops on request. [104 focused and 939 native tests](.workcache/code-check/2026-12-18T23-10-12-747Z-native-65119742/report.json). [65 seconds of silence](.workcache/phase04/silence.log) with 2, 3 and 6 roster entries. Only three voices are supported. |
 | 05 One durable writer | Installed with Phase 06 | Compare receipts under the existing writer lock. Skip unchanged stage/computer writes and encode only changed mutation rows. No schema migration. Real stage/computer changes still serialize the base row. | [941 native tests](.workcache/code-check/2026-12-18T23-37-07-631Z-native-e22bfe0c/report.json), [58 focused](.workcache/phase05/test.log), [4 performance](.workcache/phase05/perf.log). Peak loop delay 21.74 ms. [120-call fixture](.workcache/phase05/measure.mjs) went from 120 to 40 revisions. |
 | 06 Desktop latency | Installed 3703f513 | Retain the non-focusing UIA client per worker, validate window ownership inside each native read, prefer complete app trees with popup checks, and shorten frozen task lookups. | [3,912 full tests](.workcache/code-check/2026-12-19T04-08-58-914Z-full-28c076d9/report.json) and 943 native. [Measurements and limits](.workcache/phase06/report.md). [Push CI passed](https://github.com/ayaanali-ai/M9R/actions/runs/50442672054). Installed YouTube and provider timing pending. |
-| 07 Embodied Notch | Dev-tested locally | One playback worklet and one canvas loop for all speakers. Keep audio scheduling and barge-in independent. | [Isolated Chromium](.workcache/phase07/report.md) measured 60 Hz and identical audio samples. Still verify visible WebView2 pacing and audible handoffs in an installed call. |
+| 07 Embodied Notch | Installed at b2457b4c, live acceptance pending | One playback worklet and one canvas loop for all speakers. Keep audio scheduling and barge-in independent. | [Isolated Chromium](.workcache/phase07/report.md) measured 60 Hz and identical audio samples. Still verify visible WebView2 pacing and audible handoffs in an installed call. |
 | Multiplayer (previously 07) | Pending | Keep full messages and attachments, bounded retrieval, accepted through acknowledged delivery states, passive updates, safe checkpoints and exactly one wake for an outstanding reply. Preserve roles, barriers, pause and cancel. | Claude answers 500 ms after Codex finishes. Full answer arrives once, work finishes and both stop. |
 | 08 Real-time speech | Pending | Stable partial STT, semantic endpoints, warm sessions, stream useful clauses into TTS and prepare one authorized speaker. Compare supported streaming transports while preserving authentication and subscription choice. | Five-minute conversation with measured endpoint, provider, synthesis, output and handoff timing. |
 | 09 Interruptions | Pending | Continuous local listening with echo cancellation, distinguish acknowledgments, cancel generation then fade and flush output. Support push-to-talk, mute, device switching, Bluetooth, sleep and resource cleanup. | Interrupt Claude and redirect to Codex. Old audio and actions stay canceled. |

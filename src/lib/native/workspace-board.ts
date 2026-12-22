@@ -21,6 +21,17 @@ function row(t:Task){
     summary:(t.resultSummary??t.completion?.summary??t.delivery?.error??t.receipt?.error??"").slice(0,320)};
 }
 
+function groupRows(store:Pick<Store,"tasksFrom">,key:string){
+  return (store.tasksFrom?.("you")??[]).filter(t=>eligible(t)&&group(t)===key).map(row);
+}
+
+export function conversationBoard(store:Partial<Pick<LocalStore,"getTask"|"tasksFrom">>,id:string,participants:string[]){
+  const t=store.getTask?.(id);
+  if(!t||t.from!=="you"||!eligible(t)||!participants.includes(t.to))return [];
+  const key=group(t);
+  return (key?groupRows(store,key):[row(t)]).filter(item=>participants.includes(item.agentId)).slice(-8);
+}
+
 export async function workspace(store:Store,identity:VerifiedIdentity,token:string,request:Record<string,unknown>,windows?:Windows){
   const {handle,sessionId}=identity;
   function snapshot(){
@@ -28,7 +39,7 @@ export async function workspace(store:Store,identity:VerifiedIdentity,token:stri
     const current=mine.filter(t=>eligible(t) && isTaskLifecycleActive(t) && (t.deliveredSession??t.lifecycle?.sessionId)===sessionId)
       .sort((a,b)=>b.seq-a.seq)[0];
     const key=current && group(current);
-    const rows=key?(store.tasksFrom?.("you")??[]).filter(t=>eligible(t) && group(t)===key).map(row):[];
+    const rows=key?groupRows(store,key):[];
     const version=createHash("sha256").update(JSON.stringify([rows,mine.at(-1)?.id])).digest("hex");
     return {rows,version};
   }

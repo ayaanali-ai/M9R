@@ -523,7 +523,7 @@ test("huddle serializes finalized replies, rejects stale releases and yields to 
   assert.equal(ui.snapshot().voice?.turn,undefined);
   sessions.port.deliverOwnerTurn=()=>({ok:true,mode:"started",taskId:"T1"});
   ui.handleExtensionMessage({type:"ui-command",text:"Claude and Codex, say hello",context:{}});
-  for(const handle of ["claude","codex","claude"])ui.onSessionEvent({kind:"result",handle,provider:handle,text:"Ready.",isError:false,runId:handle});
+  for(const handle of ["claude","codex","claude"])ui.onSessionEvent({kind:"result",handle,provider:handle,text:handle+" ready.",isError:false,runId:handle});
   const first=ui.snapshot().voice!;
   assert.equal(first.activeSpeaker,"claude");
   assert.deepEqual(first.floorQueue,["codex"]);
@@ -558,20 +558,21 @@ function party(names:string[],text:string) {
  sessions.port.cancelOwnerTurn=(h,id)=>{canceled.push(h+":"+id);return true;};
  ui.voice({mode:"huddle",members:names});
  ui.handleExtensionMessage({type:"ui-command",text,recipients:names,context:{}});
- const reply=(handle:string,line:string)=>ui.onSessionEvent({kind:"result",handle,provider:handle,text:line,isError:false,runId:String(calls.length),completedTaskId:"T"+calls.length});
+ const reply=(handle:string,line:string,n=calls.lastIndexOf(handle)+1)=>ui.onSessionEvent({kind:"result",handle,provider:handle,text:line,isError:false,runId:String(n),completedTaskId:"T"+n});
  return {ui,calls,prompts,canceled,reply};
 }
 test("party limits roster and prepares the exact next reply during playback",async()=>{
  const p=party(["opencode","claude","codex"],"Claude and Codex, talk.");
- assert.deepEqual(p.calls,["claude"]);
+ assert.deepEqual(p.calls,["claude","codex"]);
  p.reply("claude","Green square.");
  assert.deepEqual(p.calls,["claude","codex"]);
- assert.match(p.prompts[1]!,/Green square\./);
+ assert.doesNotMatch(p.prompts[1]!,/Green square\./);
  const first=p.ui.snapshot().voice!;
  p.reply("codex","Blue circle. Claude, your turn.");
  assert.equal(p.ui.snapshot().voice!.activeSpeaker,"claude");
  p.ui.voice({release:first.turn!.id});
  assert.equal(p.ui.snapshot().voice!.activeSpeaker,"codex");
+ assert.match(p.prompts[2]!,/Green square\..*Blue circle\./);
  p.ui.voice({user:true});
  await new Promise(resolve=>setImmediate(resolve));
  assert.deepEqual(p.canceled,["claude:T3"]);
@@ -587,7 +588,7 @@ test("party routes a named handoff only to its addressee",()=>{
 });
 test("party stops after four passes or an explicit yield",()=>{
  const p=party(["codex","claude"],"Discuss");
- for(let i=0;i<5;i++){p.reply(p.calls[i]!,i%2?"@codex":"@claude");p.ui.voice({release:p.ui.snapshot().voice!.turn!.id});}
+ for(let i=0;i<5;i++){p.reply(p.calls[i]!,"Point "+i+".\n"+(i%2?"@codex":"@claude"));p.ui.voice({release:p.ui.snapshot().voice!.turn!.id});}
  assert.equal(p.calls.length,5);
  const q=party(["codex","claude"],"Discuss");
  q.reply("codex","Over to the user.");
@@ -612,6 +613,22 @@ test("an interrupted prepared answer never enters the next spoken context",()=>{
   p.ui.close();
 });
 
+test("8B emergency pause clears the detached owner and denies outstanding approvals",t=>{
+  const {ui,sessions}=bridgeWith(),denied:string[]=[],canceled:string[]=[];
+  t.after(()=>ui.close());
+  sessions.port.deliverOwnerTurn=()=>({ok:true,mode:"started",taskId:"T1"});
+  sessions.port.cancelOwnerTurn=(_,id)=>{canceled.push(id!);return true;};
+  ui.attachBroker({pendingApprovals:()=>[{id:"a",taskId:"T1",actor:"codex",action:"click"}],decideApproval:(id,decision)=>{denied.push(id+decision);return true;}});
+  ui.voice({mode:"solo",members:["codex"]});
+  ui.handleExtensionMessage({type:"ui-command",text:"@codex open Chrome",context:{}});
+  ui.voice({mode:"off"});
+  ui.handleExtensionMessage({type:"ui-stop-all",source:"user-pause"});
+  assert.deepEqual(sessions.stopped,["claude","codex"]);assert.deepEqual(denied,["adeny"]);
+  ui.voice({mode:"solo",members:["codex"]});ui.voice({user:true});
+  assert.equal(ui.voice({user:false,transcript:"Stop."}),true);
+  assert.deepEqual(canceled,[]);
+});
+
 test("solo call ignores previous work and reads only the requested reply",()=>{
   const {ui,sessions}=bridgeWith();
   sessions.port.deliverOwnerTurn=()=>({ok:true,mode:"started",taskId:"T2"});
@@ -625,13 +642,13 @@ test("solo call ignores previous work and reads only the requested reply",()=>{
   ui.close();
 });
 
-test("the second invited speaker receives the owner's request and the real first reply",()=>{
+test("independent invited speakers receive the owner request before either can supply a draft",()=>{
   const p=party(["claude","codex","opencode","gemini","hermes","other"],"Claude and Codex, say hi to Product Hunt.");
   try{
     p.reply("claude","Hi from me.");
     assert.deepEqual(p.calls,["claude","codex"]);
     assert.match(p.prompts[1]!,/Product Hunt/);
-    assert.match(p.prompts[1]!,/Hi from me/);
+    assert.doesNotMatch(p.prompts[1]!,/Hi from me/);
     p.reply("codex","Hey there!");
     assert.equal(p.ui.snapshot().voice?.upcoming?.agent,"codex");
   }finally{p.ui.close();}

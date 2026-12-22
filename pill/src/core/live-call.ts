@@ -1,11 +1,12 @@
 import { flash, scribe } from "./eleven";
 import { spoken, voiceFor } from "../../../src/lib/native/voice-identity";
-import { endDelay, interruptAudio } from "./call-audio";
+import { endDelay, interruptAudio, ringback } from "./call-audio";
 import { stopSpeaking } from "./voice";
+import {CallCaptions,type Alignment} from "./call-captions";
 
 type Mode="solo"|"huddle";
 type Seat={id:string;agent:string;voiceId:string;text:string};
-type Room={activeSpeaker:string|null;thinking?:string;turn?:Seat;upcoming?:Seat;floorQueue:string[];callMode:Mode};
+type Room={callId?:string;pendingIds?:string[];activeSpeaker:string|null;thinking?:string;turn?:Seat;upcoming?:Seat;floorQueue:string[];callMode:Mode};
 type Invoke=(name:string,args?:Record<string,unknown>)=>Promise<unknown>;
 export const voiceTelemetry=new EventTarget();
 let live:Call|undefined;
@@ -14,9 +15,15 @@ export function disconnectVoice(){live?.close();}
 export function preemptTyped(){
   if(!live)return;
   live.version++;live.frames=[];live.speaking=false;live.quiet=0;
-  live.cut();
+  live.interrupt(false);
 }
 export function calling(){return Boolean(live);}
+export function visibleThread<T extends {id:string;text:string}>(thread:T[],room?:Room){
+  if(!live||!room?.pendingIds?.length||room.callId!==live.callId)return thread;
+  const captions=live.captions;
+  return thread.flatMap(line=>!room.pendingIds!.includes(line.id)?[line]:
+    captions?.id===line.id&&captions.visible?[{...line,text:captions.visible}]:[]);
+}
 export function playbackVoice(agentId:unknown, voiceId:unknown){
   const expected=voiceFor(agentId);
   return expected && expected===voiceId ? expected : undefined;
@@ -24,6 +31,7 @@ export function playbackVoice(agentId:unknown, voiceId:unknown){
 type Level={agent:string;id:string;rms:number;low:number;mid:number;high:number;at:number};
 export const voiceMotion:{level?:Level;thinking?:string;interrupted?:string;until:number}={until:0};
 class Call {
+  readonly callId=crypto.randomUUID();
   audio=new AudioContext({sampleRate:16000});
   stream?:MediaStream;
   tap?:AudioWorkletNode;
@@ -38,7 +46,8 @@ class Call {
   next=0;
   room?:Room;
   current?:string;
-  staged?:{id:string;audio:Float32Array[];done:boolean};
+  captions?:CallCaptions;
+  staged?:{id:string;audio:{pcm:Float32Array;phrase?:string;alignment?:Alignment}[];done:boolean;controller?:AbortController};
   last?:string;
   ready=false;
   muted=false;
@@ -65,12 +74,8 @@ class Call {
     this.mode=mode;this.members=members;this.invoke=invoke;this.send=send;this.ended=ended;
     this.bus.connect(this.audio.destination);
   }
-  control(body:Record<string,unknown>){return this.invoke("voice_control",{body});}
-  chime(hz:number){
-    const osc=this.audio.createOscillator(),gain=this.audio.createGain(),t=this.audio.currentTime;
-    osc.frequency.value=hz;gain.gain.setValueAtTime(0,t).linearRampToValueAtTime(.036,t+.014).linearRampToValueAtTime(0,t+.14);
-    osc.connect(gain).connect(this.audio.destination);osc.start();osc.stop(t+.15);
-  }
+  control(body:Record<string,unknown>){return this.invoke("voice_control",{body:body.voiceToken?body:{...body,callId:this.callId}});}
+  stopRing?:()=>void;
   worker(kind:string,restarting=false){
     const worker=new Worker(new URL("./call-worker.js",import.meta.url),{type:"module"});
     this.workers.set(kind,worker);
@@ -96,7 +101,8 @@ class Call {
           }).catch(e=>this.close(String(e)));
           return;
         }
-        reject(Error(why));this.close("Local voice unavailable. "+why.slice(0,110));
+        if(initialized&&kind==="vad")this.close("Speech detection stopped. Reconnect to resume.");
+        reject(Error(why));
       };
       if(kind==="tts")this.synthesisTimer=window.setTimeout(()=>fail("Voice warmup timeout"),60000);
       worker.onerror=e=>fail(e.message||"Worker could not load");
@@ -111,7 +117,7 @@ class Call {
         }
         if(kind==="vad"){this.pendingFrames--;this.micLevel=m.level;if(!this.muted)this.frame(m.audio,m.score);}
         else if(this.staged?.id===m.id && this.staged){
-          if(m.pcm)this.staged.audio.push(m.pcm);
+          if(m.pcm)this.staged.audio.push({pcm:m.pcm});
           if(m.done)this.staged.done=true;
         }else if(m.id===this.current){
           if(m.pcm)this.play(m.pcm);
@@ -124,36 +130,47 @@ class Call {
   async start(){
     stopSpeaking();
     await this.audio.resume();
-    await Promise.all([this.worker("vad"),...this.members.map(async agent=>{
-      const voice=voiceFor(agent);
-      if(voice==="bm_george")return this.worker("tts");
-      if(voice)await this.nativePcm(voice,"Ready.");
-    }),
-      this.audio.audioWorklet.addModule(new URL("./mic-worklet.js?no-inline",import.meta.url))]);
     if(live!==this)return;
-    const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:{exact:true},noiseSuppression:true,channelCount:1}});
-    if(live!==this){stream.getTracks().forEach(t=>t.stop());return;}
-    this.stream=stream;
+    this.stopRing=ringback(this.audio);
+    const [config]=await Promise.all([this.control({mode:this.mode,members:this.members}),this.worker("vad"),
+      this.audio.audioWorklet.addModule(new URL("./mic-worklet.js?no-inline",import.meta.url)),
+      navigator.mediaDevices.getUserMedia({audio:{echoCancellation:{exact:true},noiseSuppression:true,channelCount:1}}).then(stream=>{
+        if(live!==this){stream.getTracks().forEach(t=>t.stop());return;}
+        this.stream=stream;
+        for(const track of stream.getTracks()){
+          track.enabled=!this.muted;
+          track.onended=()=>this.close("Microphone disconnected");
+        }
+      })]);
+    if(live!==this||!this.stream)return;
     this.tap=new AudioWorkletNode(this.audio,"m9r-frame");
     this.tap.port.onmessage=({data})=>{
       if(this.muted||live!==this||this.pendingFrames>=3)return;
       this.pendingFrames++;
       this.workers.get("vad")!.postMessage({audio:data},[data.buffer]);
     };
-    const config=await this.control({mode:this.mode,members:this.members});
     if(typeof config==="string"&&config.startsWith("{"))this.voices=JSON.parse(config).voices;
-    if(live!==this)return;
+    this.audio.createMediaStreamSource(this.stream).connect(this.tap).connect(this.audio.destination);
+    this.stopRing();
     this.ready=true;
-    this.audio.createMediaStreamSource(stream).connect(this.tap).connect(this.audio.destination);
-    this.chime(260);
+    const readyAt=performance.now();
+    for(const agent of this.members){
+      const voice=voiceFor(agent);
+      if(voice==="bm_george")void this.worker("tts").catch(e=>{
+        this.workers.get("tts")?.terminate();this.workers.delete("tts");
+        if(this.current&&this.room?.turn?.voiceId===voice&&!this.speech)this.failAudio(this.current,e);
+      });
+      else if(voice&&!this.voices?.[agent])void this.nativePcm(voice,"Ready.").catch(()=>{});
+    }
     this.meterTimer=window.setInterval(()=>{
+      if(this.captions?.advance(this.audio.currentTime))voiceTelemetry.dispatchEvent(new Event("caption"));
       const level=voiceMotion.level;
       const speaker=this.room?.activeSpeaker;
       const amplitudes=Object.fromEntries(this.members.map(m=>[m,m===speaker&&level?.agent===m&&performance.now()-level.at<100?level.rms:0]));
       const speakingState=this.playing.size?"speaking":this.speaking&&this.decoding?"transcribing":
         this.speaking?"listening":this.current||this.room?.thinking?"thinking":"listening";
       voiceTelemetry.dispatchEvent(new CustomEvent("frame",{detail:{callMode:this.mode,activeSpeaker:speaker??null,
-        floorQueue:this.room?.floorQueue??[],speakingState,retry:!this.speaking&&performance.now()<this.retryUntil,
+        floorQueue:this.room?.floorQueue??[],readyAt,speakingState,retry:!this.speaking&&performance.now()<this.retryUntil,
         rms:{...amplitudes,you:this.muted?0:this.micLevel}}}));
     },50);
     if(this.room)this.update(this.room);
@@ -168,28 +185,43 @@ class Call {
   async synthesize(seat:Seat,voice:string){
     const {id}=seat,text=spoken(seat.text);
     const remote=this.voices?.[seat.agent];
-    if(remote && this.current===id){
-      const controller=this.speech=new AbortController();
-      const ok=await flash(this.token,remote,text,controller.signal,pcm=>this.play(pcm));
-      if(controller.signal.aborted||this.current!==id)return;
+    if(remote){
+      const controller=new AbortController();
+      if(this.current===id)this.speech=controller;
+      else if(this.staged?.id===id)this.staged.controller=controller;
+      else return;
+      const ok=await flash(this.token,remote,text,controller.signal,(pcm,alignment)=>{
+        if(this.current===id)this.play(pcm,undefined,alignment);
+        else if(this.staged?.id===id)this.staged.audio.push({pcm,alignment});
+      });
+      if(controller.signal.aborted)return;
+      if(this.current!==id){
+        if(this.staged?.id===id){
+          if(ok===true)this.staged.done=true;
+          else this.staged=undefined;
+        }
+        return;
+      }
       this.speech=undefined;
+      if(ok==="partial")return this.failAudio(id,"Voice stream interrupted. Full reply available in chat.");
       if(ok)return this.finishAudio(id);
       console.warn("[voice-director] Flash unavailable, using local speech");
-      if(this.playing.size)this.flush(25);
     }
     if(this.voices && this.current===id){
       void this.control({localFallback:seat.agent}).catch(e=>console.warn("[voice-director]",e));
       voiceTelemetry.dispatchEvent(new CustomEvent("fallback",{detail:seat.agent}));
     }
     if(voice==="bm_george"){
-      this.workers.get("tts")!.postMessage({id,text,voice});
+      const worker=this.workers.get("tts");
+      if(!worker){if(this.current===id)this.failAudio(id,"Local voice unavailable");else this.staged=undefined;return;}
+      worker.postMessage({id,text,voice});
       return;
     }
     try{
       for(const clause of text.split(/(?<=[,;:!?.])\s+/)){
         const pcm=await this.nativePcm(voice,clause);
-        if(this.current===id)this.play(pcm);
-        else if(this.staged?.id===id)this.staged.audio.push(pcm);
+        if(this.current===id)this.play(pcm,clause);
+        else if(this.staged?.id===id)this.staged.audio.push({pcm,phrase:clause});
         else return;
       }
       if(this.current===id)this.finishAudio(id);
@@ -205,6 +237,7 @@ class Call {
     this.releaseFailed(id);
   }
   update(room?:Room){
+    if(room?.callId && room.callId!==this.callId)return;
     this.room=room;
     if(!this.ready)return;
     if(!room){this.close();return;}
@@ -222,17 +255,19 @@ class Call {
         return;
       }
       if(!spoken(turn.text))return this.failAudio(turn.id,"No speakable text");
-      this.chime(190);
+      this.captions=new CallCaptions(turn.id,spoken(turn.text));
       const staged=this.staged;
       this.staged=undefined;
       if(staged?.id===turn.id){
-        for(const pcm of staged.audio)this.play(pcm);
+        this.speech=staged.controller;
+        for(const {pcm,phrase,alignment} of staged.audio)this.play(pcm,phrase,alignment);
         if(staged.done)this.finishAudio(turn.id);
-      }else void this.synthesize(turn,voice);
+      }else {staged?.controller?.abort();void this.synthesize(turn,voice);}
     }
     const next=room.upcoming;
     const nextVoice=next && playbackVoice(next.agent,next.voiceId);
-    if(next && nextVoice && !this.voices?.[next.agent] && !this.staged && spoken(next.text)){
+    if(this.staged&&this.staged.id!==next?.id){this.staged.controller?.abort();this.staged=undefined;}
+    if(next && nextVoice && !this.staged && spoken(next.text)){
       this.staged={id:next.id,audio:[],done:false};
       void this.synthesize(next,nextVoice);
     }
@@ -259,7 +294,7 @@ class Call {
     }
     voiceMotion.level=undefined;
   }
-  play(pcm:Float32Array){
+  play(pcm:Float32Array,phrase?:string,alignment?:Alignment){
     const source=this.audio.createBufferSource();
     const buffer=this.audio.createBuffer(1,pcm.length,24000);
     buffer.getChannelData(0).set(pcm);
@@ -270,6 +305,7 @@ class Call {
       if(this.playing.delete(source)&&!this.playing.size&&this.complete===id)this.release(id);
     };
     this.next=Math.max(this.next,this.audio.currentTime+.008);
+    this.captions?.schedule(this.next,buffer.duration,phrase,alignment);
     source.start(this.next);this.next+=buffer.duration;
     // Keep visualization off the audible path, even if a worklet fails.
     try{
@@ -287,12 +323,20 @@ class Call {
       if(this.current===id&&this.playing.size)this.failAudio(id,"Playback stalled");
     },(this.next-this.audio.currentTime)*1000+2000);
   }
+  interrupt(onset:boolean){
+    const heardId=this.current,heardChars=this.captions?.visible.length??0;
+    this.cut();
+    if(onset||heardId)void this.control({heardId,heardChars,...(onset?{user:true}:{})})
+      .catch(()=>{if(onset)this.close("Floor unavailable");});
+  }
   cut(){
+    this.captions=undefined;
     clearTimeout(this.timer);
     clearTimeout(this.playbackTimer);
     this.stopMeter();
     this.current=this.complete=undefined;
     voiceMotion.thinking=undefined;
+    this.staged?.controller?.abort();
     this.staged=undefined;
     this.speech?.abort();this.speech=undefined;
     this.recognition?.close();this.recognition=undefined;
@@ -319,14 +363,13 @@ class Call {
         this.speaking=true;
         voiceMotion.interrupted=voiceMotion.level?.agent??this.room?.turn?.agent;
         voiceMotion.until=performance.now()+150;
-        this.cut();
+        this.interrupt(true);
         if(this.voices){
           this.recognition=scribe(this.token,()=>{
             if(live===this && this.speaking && !this.muted)void this.control({prep:true}).catch(()=>{});
           });
           this.frames.forEach(frame=>this.recognition!.push(frame));
         }
-        void this.control({user:true}).catch(()=>this.close("Floor unavailable"));
       }
       this.version++;clearTimeout(this.timer);this.timer=undefined;this.quiet=0;
     }else if(!this.speaking){
@@ -383,13 +426,12 @@ class Call {
   close(message?:string){
     if(live!==this)return;
     voiceMotion.interrupted=undefined;voiceMotion.until=0;
-    live=undefined;this.cut();clearInterval(this.meterTimer);clearTimeout(this.synthesisTimer);
+    live=undefined;this.stopRing?.();this.cut();clearInterval(this.meterTimer);clearTimeout(this.synthesisTimer);
     this.tap?.disconnect();
     this.stream?.getTracks().forEach(t=>t.stop());
     this.workers.forEach(w=>w.terminate());
     void this.control({mode:"off"}).catch(()=>{});
-    this.chime(155);
-    window.setTimeout(()=>{void this.audio.close().catch(()=>{});},160);
+    void this.audio.close().catch(()=>{});
     voiceTelemetry.dispatchEvent(new CustomEvent("frame",{detail:{callMode:"off",activeSpeaker:null,floorQueue:[],speakingState:"off",rms:{}}}));
     this.ended(message);
   }

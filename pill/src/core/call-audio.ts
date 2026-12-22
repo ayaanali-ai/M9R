@@ -2,6 +2,25 @@ export function voiceAssetRoot(origin: string) {
   return new URL("/voice/", origin).href;
 }
 
+// A soft rising pair. Schedule on the audio clock so setup never waits for the tone.
+export function ringback(audio:AudioContext){
+  const sounds=new Set<OscillatorNode>();
+  function ring(){
+    const t=audio.currentTime+.14;
+    for(const [i,hz] of [392,494].entries()){
+      const at=t+i*.17,osc=audio.createOscillator(),gain=audio.createGain();
+      osc.frequency.value=hz;
+      gain.gain.setValueAtTime(0,at).linearRampToValueAtTime(.018,at+.05).linearRampToValueAtTime(0,at+.48);
+      osc.connect(gain).connect(audio.destination);
+      sounds.add(osc);
+      osc.onended=()=>{if(sounds.delete(osc)&&!sounds.size)ring();};
+      osc.start(at);osc.stop(i?t+2.55:at+.49);
+    }
+  }
+  ring();
+  return ()=>{for(const osc of sounds){osc.onended=null;osc.stop();}sounds.clear();};
+}
+
 export function configureLocalVoice(env: {
   allowLocalModels: boolean; allowRemoteModels: boolean; localModelPath: string;
 }, origin: string) {

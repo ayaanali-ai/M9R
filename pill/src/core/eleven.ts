@@ -3,13 +3,13 @@ const root="wss://api.elevenlabs.io/v1/";
 const encode=(x:Float32Array)=>btoa(String.fromCharCode(...new Uint8Array(
   Int16Array.from(x,v=>Math.max(-32768,Math.min(32767,v*32767))).buffer)));
 
-export function flash(token:Token,voice:string,text:string,signal:AbortSignal,play:(pcm:Float32Array)=>void){
-  return new Promise<boolean>(resolve=>{
+export function flash(token:Token,voice:string,text:string,signal:AbortSignal,play:(pcm:Float32Array,alignment?:import("./call-captions").Alignment)=>void){
+  return new Promise<boolean|"partial">(resolve=>{
     let socket:WebSocket|undefined,done=false,played=false;
     const finish=(ok=false)=>{
       if(done)return;
       done=true;clearTimeout(timer);signal.removeEventListener("abort",abort);
-      socket?.close();resolve(ok);
+      socket?.close();resolve(!ok&&played?"partial":ok);
     };
     const abort=()=>finish(true);
     let timer=setTimeout(()=>finish(),6000);
@@ -18,7 +18,7 @@ export function flash(token:Token,voice:string,text:string,signal:AbortSignal,pl
     void token("tts_websocket").then(key=>{
       if(done||!key)return finish();
       const ws=socket=new WebSocket(root+"text-to-speech/"+encodeURIComponent(voice)+
-        "/stream-input?model_id=eleven_flash_v2_5&output_format=pcm_24000&single_use_token="+encodeURIComponent(key));
+        "/stream-input?model_id=eleven_flash_v2_5&output_format=pcm_24000&sync_alignment=true&single_use_token="+encodeURIComponent(key));
       ws.onerror=ws.onclose=()=>finish();
       ws.onopen=()=>{
         if(done)return;
@@ -34,7 +34,7 @@ export function flash(token:Token,voice:string,text:string,signal:AbortSignal,pl
           if(m.audio){
             const pcm=new Int16Array(Uint8Array.from(atob(m.audio),c=>c.charCodeAt(0)).buffer);
             if(!pcm.length)return finish();
-            play(Float32Array.from(pcm,x=>x/32768));played=true;
+            play(Float32Array.from(pcm,x=>x/32768),m.alignment);played=true;
             clearTimeout(timer);timer=setTimeout(()=>finish(),5000);
           }
           if(m.isFinal||m.is_final)finish(played);

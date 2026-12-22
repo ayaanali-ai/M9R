@@ -23,9 +23,6 @@ import { h, svg } from "../views/dom";
 import { ICONS } from "../views/icons";
 import { IslandStateMachine } from "./fsm";
 
-/** Margin around the island that still counts as "over it" (the host uses the same value for click-through). */
-const HIT_MARGIN = 14;
-
 const modeOrder = (m: IslandMode) => (m === "hidden" ? 0 : m === "compact" ? 1 : 2);
 /** Room around the island for the edge glow's halo. */
 const GLOW_PAD = 40;
@@ -59,7 +56,7 @@ const unit = (v: number) => Math.min(1, Math.max(0, v));
  * continuous function of (width, height) and is clamped so the outline never
  * crosses itself.
  */
-function notchShapePath(width: number, height: number): string {
+function notchShapePath(width: number, height: number) {
   const lip = Math.min(LIP_W, width);
   const reach = Math.max(0, (width - lip) / 2);
   const expansion = unit((height - LIP_H) / 100);
@@ -71,17 +68,18 @@ function notchShapePath(width: number, height: number): string {
   const shoulderY = Math.max(0, Math.min(15 + 12 * expansion, room - corner));
   const neckY = Math.min(NECK_FLARE, shoulderY);
   const topInset = Math.max(0, reach - NECK_FLARE);
-  const topRight = width - topInset;
-  return [
-    `M ${topInset} 0 Q ${reach} 0 ${reach} ${neckY}`,
-    `Q ${reach} ${shoulderY} ${reach - flare} ${shoulderY}`,
-    `H ${corner} Q 0 ${shoulderY} 0 ${shoulderY + corner}`,
-    `V ${height - bottom} Q 0 ${height} ${bottom} ${height}`,
-    `H ${width - bottom} Q ${width} ${height} ${width} ${height - bottom}`,
-    `V ${shoulderY + corner} Q ${width} ${shoulderY} ${width - corner} ${shoulderY}`,
-    `H ${width - reach + flare} Q ${width - reach} ${shoulderY} ${width - reach} ${neckY}`,
-    `Q ${width - reach} 0 ${topRight} 0 Z`,
-  ].join(" ");
+  // Send only the left-hand quadratic segments. The right edge mirrors them.
+  const edge = [
+    [topInset, 0, reach, 0, reach, neckY],
+    [reach, neckY, reach, shoulderY, reach - flare, shoulderY],
+    [corner, shoulderY, 0, shoulderY, 0, shoulderY + corner],
+    [0, height - bottom, 0, height, bottom, height],
+  ];
+  const path = edge.map(([x,y,cx,cy,endX,endY],i) =>
+    `${i ? "L" : "M"} ${x} ${y} Q ${cx} ${cy} ${endX} ${endY}`).join(" ") + " " +
+    edge.slice().reverse().map(([x,y,cx,cy,endX,endY]) =>
+      `L ${width-endX} ${endY} Q ${width-cx} ${cy} ${width-x} ${y}`).join(" ") + " Z";
+  return { path, edge };
 }
 
 /** Your voice first, then your music, then an agent that needs you, then one that's working; otherwise no glow. */
@@ -715,7 +713,7 @@ export class Island {
     this.islandEl.style.height = `${hh}px`;
     this.islandEl.classList.toggle("expanded", State.mode === "expanded");
     this.islandEl.style.borderRadius = `0 0 ${r}px ${r}px`;
-    const outline = notchShapePath(w, hh);
+    const {path: outline, edge} = notchShapePath(w, hh);
     this.islandEl.style.clipPath = `path('${outline}')`;
     this.islandEl.style.transform = `translateX(-50%)`;
     this.applyContentBox(w);
@@ -735,9 +733,9 @@ export class Island {
 
     const rect = { x: (this.panelWidth() - w) / 2, y: 0, w, h: hh };
     const p = this.pushedRect;
-    if (Math.abs(p.x - rect.x) > 0.5 || Math.abs(p.w - rect.w) > 0.5 || Math.abs(p.h - rect.h) > 0.5) {
+    if (p.x !== rect.x || p.w !== rect.w || p.h !== rect.h) {
       this.pushedRect = rect;
-      this.transport.setIslandRect?.(rect.x, rect.y, rect.w, rect.h);
+      this.transport.setIslandRect?.(rect.x, rect.y, rect.w, rect.h, edge);
     }
   }
 
@@ -926,22 +924,20 @@ export class Island {
 
   /** Takes the cursor from the page's mouse events; leaving the window is reported as a cursor far away. */
   followPageCursor() {
-    window.addEventListener("mousemove", (e) => this.onCursor(e.clientX, e.clientY));
+    // WebView hit-tests the actual clip path and retains captured resize drags.
+    window.addEventListener("mousemove", (e) => this.onCursor(e.clientX, e.clientY, e.composedPath()));
     window.addEventListener("mouseout", (e) => {
-      if (e.relatedTarget == null) this.onCursor(-10_000, -10_000);
+      if (e.relatedTarget == null) this.onCursor(-10_000, -10_000, []);
     });
   }
 
   /** Cursor in window-logical coordinates. */
-  onCursor(x: number, y: number) {
+  onCursor(x: number, y: number, path: EventTarget[]) {
     State.mouse = { x, y };
     const rect = this.islandRect();
     State.mouseInIsland = { x: x - rect.x, y: y - rect.y };
 
-    const inIsland =
-      x >= rect.x - HIT_MARGIN && x <= rect.x + rect.w + HIT_MARGIN &&
-      y >= rect.y - HIT_MARGIN && y <= rect.y + rect.h + HIT_MARGIN;
-
+    const inIsland = path.includes(this.islandEl);
     if (inIsland && !this.wasInIsland) {
       this.fsm.mouseEntered();
       this.homeCollapseAt = null;

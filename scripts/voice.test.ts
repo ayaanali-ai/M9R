@@ -5,6 +5,7 @@ import { interruptAudio, clauseStream, endDelay, vadFrame } from "../pill/src/co
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import * as call from "../pill/src/core/live-call.ts";
+import { createDesktopTransport } from "../pill/src/shells/desktop.ts";
 
 test("playback worklet emits 60 speaker-tagged RMS and band frames per second without forwarding PCM",()=>{
   type Level={id:string;agent:string;rms:number;low:number;mid:number;high:number};
@@ -254,29 +255,416 @@ test("voice worker enables only installed models from the pill origin",async()=>
   assert.deepEqual(env,{allowLocalModels:true,allowRemoteModels:false,localModelPath:"http://tauri.localhost/voice/"});
 });
 
-import {createWebUiBridge, type SessionsPort} from "../src/lib/native/web-ui-bridge.ts";
+import {createWebUiBridge, type OwnerTurnDelivery, type SessionsPort} from "../src/lib/native/web-ui-bridge.ts";
 
-function director(text:string, roster=["claude","codex","opencode"],activeWindow:()=>string|undefined=()=>"Chrome"){
-  const prompts:string[]=[], calls:string[]=[], logs:Record<string,unknown>[]=[], canceled:string[]=[];
-  const ui=createWebUiBridge({activeWindow,voiceLog:(line:string)=>{
+function director(text:string, roster=["claude","codex","opencode"],activeWindow:()=>string|undefined=()=>"Chrome",late=false){
+  const prompts:string[]=[],calls:string[]=[],logs:Record<string,unknown>[]=[],canceled:string[]=[],local:string[]=[];
+  const deliveries:Parameters<NonNullable<SessionsPort["deliverOwnerTurn"]>>[0][]=[];
+  const receipts:((value:OwnerTurnDelivery)=>void)[]=[];
+  const ui=createWebUiBridge({activeWindow,localCommand:async name=>{local.push(name);return true;},voiceLog:line=>{
     assert.ok(line.startsWith("[voice-director] "));
     logs.push(JSON.parse(line.slice(17)));
   }});
   ui.attachSessions({
-    handles:()=>roster, snapshot:()=>[],stop:()=>true, secrets:()=>["secret-value"],
-    cancelOwnerTurn:(_agent:string,id:string)=>{canceled.push(id);return true;},
-    deliverOwnerTurn:({handle,text}:{handle:string;text:string})=>{
-      prompts.push(text);
-      calls.push(handle);return {ok:true,mode:"started",taskId:"T"+calls.length};
+    handles:()=>roster,snapshot:()=>[],secrets:()=>["secret-value"],
+    deliver:()=>assert.fail("Unexpected session send"),stop:()=>true,stopAll:()=>assert.fail("Unexpected global stop"),
+    cancelOwnerTurn:(agent,id)=>{assert.equal(agent,calls[Number(id?.slice(1))-1]);canceled.push(id!);return true;},
+    deliverOwnerTurn:input=>{
+      deliveries.push(input);calls.push(input.handle);prompts.push(input.text);
+      return late?new Promise<OwnerTurnDelivery>(resolve=>receipts.push(resolve)):{ok:true,mode:"started",taskId:"T"+calls.length};
     },
-  } as unknown as SessionsPort);
-  ui.voice({mode:"huddle",members:roster});
-  ui.handleExtensionMessage({type:"ui-command",text,context:{},recipients:roster});
-  function finish(line:string,agent=calls.at(-1)!){
-    ui.onSessionEvent({kind:"result",handle:agent,provider:agent,text:line,isError:false,runId:String(calls.length),sourceTaskId:"T"+calls.length});
+  });
+  const connect=()=>ui.voice({mode:roster.length===1?"solo":"huddle",members:roster});
+  const type=(text:string)=>ui.handleExtensionMessage({type:"ui-command",text,context:{},recipients:roster});
+  const say=(transcript:string)=>{ui.voice({user:true});return ui.voice({user:false,transcript});};
+  const accept=(n=1)=>new Promise<void>(resolve=>{
+    receipts[n-1]?.({ok:true,mode:"started",taskId:"T"+n});setImmediate(resolve);
+  });
+  function finish(line:string,agent=ui.snapshot().voice?.thinking??calls.at(-1)!,n=calls.lastIndexOf(agent)+1||calls.length){
+    ui.onSessionEvent({kind:"result",handle:agent,provider:agent,text:line,isError:false,runId:String(n),sourceTaskId:"T"+n});
     return ui.snapshot().voice?.turn;
   }
-  return {ui,calls,logs,canceled,finish,prompts};
+  connect();type(text);
+  return {ui,calls,logs,canceled,finish,prompts,connect,type,say,accept,deliveries,local};
+}
+
+function workingCall(mode:"solo"|"huddle",late=false){
+  const d=director("Claude, open YouTube",mode==="solo"?["claude"]:["claude","codex"],undefined,late);
+  return {...d,calls:d.deliveries,result:(n:number,text:string)=>d.finish(text,d.calls[n-1],n)};
+}
+
+function discussion(voice:boolean){
+  const members=["claude","codex","opencode"],calls:Parameters<NonNullable<SessionsPort["deliverOwnerTurn"]>>[0][]=[],stops:string[]=[];
+  const ui=createWebUiBridge({voiceLog:()=>{}});
+  ui.attachSessions({handles:()=>members,snapshot:()=>[],secrets:()=>["private-value"],stop:()=>true,stopAll(){},
+    deliver:()=>assert.fail("No work delivery"),cancelOwnerTurn:(_,id)=>{stops.push(id!);return true;},
+    deliverOwnerTurn(input){calls.push(input);return {ok:true,mode:"started",taskId:"conversation-"+calls.length};}});
+  const connect=()=>ui.voice({mode:"huddle",members});
+  if(voice)connect();
+  const ask=(text:string)=>ui.handleExtensionMessage({type:"ui-command",text,context:{}});
+  function answer(n:number,text:string){
+    const handle=calls[n-1]!.handle;
+    ui.onSessionEvent({kind:"result",handle,provider:handle,text,isError:false,sourceTaskId:"conversation-"+n,runId:"r"+n});
+  }
+  const replies=()=>ui.snapshot().thread.filter(line=>line.kind==="say"&&line.agent!=="you");
+  const play=()=>{if(ui.snapshot().voice?.turn)ui.voice({release:ui.snapshot().voice!.turn!.id});};
+  return {ui,connect,ask,answer,replies,play,calls,stops,members};
+}
+
+function callRig(t:import("node:test").TestContext,remote=false){
+  t.mock.timers.enable({apis:["setTimeout","setInterval"]});
+  const d=discussion(false),saved=new Map<string,PropertyDescriptor|undefined>();
+  const tracks=[{enabled:true,onended:()=>{},stop(){this.enabled=false;}}];
+  const starts:number[]=[],stops:number[]=[],tones:number[]=[],synth:string[]=[],commands:Record<string,unknown>[]=[];
+  const workers:Worker[]=[],clock={time:0,hold:false,requests:0};
+  const node={connect:()=>node,disconnect(){},frequency:{value:0},start(){},stop(){},
+    gain:{cancelScheduledValues(){},setValueAtTime:()=>node.gain,linearRampToValueAtTime:()=>node.gain}};
+  for(const [key,v] of Object.entries({window:globalThis,WebSocket:Socket,
+    Worker:class{onmessage!:(e:{data:unknown})=>void;postMessage(m:{init?:string}){if(m.init){workers.push(this as unknown as Worker);if(!clock.hold||m.init==="vad")this.onmessage({data:{ready:true}});}}terminate(){}},
+    AudioWorkletNode:class{port={postMessage(){}};connect(){}disconnect(){}},
+    navigator:{mediaDevices:{getUserMedia:async()=>{clock.requests++;return {getTracks:()=>tracks};}}},
+    AudioContext:class{get currentTime(){return clock.time;}audioWorklet={addModule:async()=>{}};async resume(){}async close(){}
+      createBufferSource=()=>({...node,start(at:number){starts.push(at);},stop(at:number){stops.push(at);}});
+      createBuffer=()=>({duration:1,getChannelData:()=>new Float32Array(100)});
+      createGain=()=>node;createMediaStreamSource=()=>node;createOscillator=()=>({...node,start(){tones.push(clock.time);}});}})){
+    saved.set(key,Object.getOwnPropertyDescriptor(globalThis,key));Object.defineProperty(globalThis,key,{value:v,configurable:true});
+  }
+  const tick=async(ms=0)=>{clock.time+=ms/1000;t.mock.timers.tick(ms);await new Promise(r=>setImmediate(r));};
+  const invoke=async(name:string,args?:Record<string,unknown>)=>{
+    if(name==="voice_synthesize"){synth.push(String(args?.text));return new Int16Array([500]).buffer;}
+    if(name==="voice_control"){
+      const body=args!.body as Record<string,unknown>;commands.push(body);
+      if(body.voiceToken)return "test";
+      const accepted=d.ui.voice(body);
+      if(remote&&body.mode==="huddle")return JSON.stringify({voices:{claude:"Alice",codex:"Bob"}});
+      return accepted;
+    }
+  };
+  let frame:(e:{payload:string})=>void=()=>{},shown:string[]=[];
+  const transport=createDesktopTransport(invoke,(async(name:string,fn:typeof frame)=>{
+    if(name==="pill-state")frame=fn;return ()=>{};
+  }) as never);
+  const off=transport.subscribe(s=>{shown=s.thread.filter(x=>x.from!=="you").map(x=>x.text);});
+  const sync=()=>frame({payload:JSON.stringify(d.ui.snapshot())});
+  const start=()=>startCall("huddle",d.members,invoke,async()=>{},()=>{});
+  const interrupt=()=>workers[0]!.onmessage!({data:{audio:new Float32Array(512),score:1}} as MessageEvent);
+  t.after(()=>{off?.();disconnectVoice();d.ui.close();for(const [k,v] of saved)if(v)Object.defineProperty(globalThis,k,v);else Reflect.deleteProperty(globalThis,k);});
+  return {...d,clock,start,commands,tick,tracks,workers,tones,starts,stops,synth,sync,interrupt,shown:()=>shown};
+}
+
+test("8D Notch tracks audio time, hides queued speech and retains the full result",async t=>{
+  const d=callRig(t);d.start();await d.tick();
+  d.ask("Claude and Codex, is it ready?");
+  const full="Build passed. Rollback still needs testing.";
+  d.answer(1,full);d.answer(2,"There is a blocker.");d.sync();await d.tick();
+  assert.deepEqual(d.shown(),[]);
+  await d.tick(60);assert.match(d.shown()[0]!,/^Build/);
+  assert.doesNotMatch(d.shown().join(" "),/Rollback|blocker/);
+  await d.tick(1000);assert.match(d.shown()[0]!,/Rollback/);
+  disconnectVoice();d.sync();assert.deepEqual(d.shown(),[full,"There is a blocker."]);
+});
+
+for(const via of ["speech","typed"])test(`8D ${via} cuts audio locally and preserves only the heard prefix in the next prompt`,async t=>{
+  const d=callRig(t);d.start();await d.tick();
+  d.ask("Claude and Codex, is it ready?");
+  d.answer(1,"Tests passed. This part was never spoken.");d.answer(2,"Hidden successor.");
+  d.sync();await d.tick();await d.tick(950);
+  assert.equal(d.shown()[0],"Tests passed.");
+  if(via==="speech")d.interrupt();else call.preemptTyped();
+  assert.ok(d.stops.length===2&&d.stops.every(at=>at-d.clock.time<.1));
+  if(via==="speech")d.ui.voice({user:false});
+  d.ask("Claude and Codex, which tests?");
+  assert.match(d.calls.at(-1)!.text,/Tests passed/);
+  assert.doesNotMatch(d.calls.at(-1)!.text,/never spoken|Hidden successor/);
+  assert.equal(d.starts.length,2);
+});
+
+test("8D call readiness bypasses stalled fallback warmup and rings only while connecting",async t=>{
+  const d=callRig(t,true);d.clock.hold=true;
+  const states:string[]=[];
+  const listen=(e:Event)=>states.push((e as CustomEvent).detail.speakingState);
+  voiceTelemetry.addEventListener("frame",listen);t.after(()=>voiceTelemetry.removeEventListener("frame",listen));
+  assert.equal(d.clock.requests,0);
+  d.start();await d.tick();await d.tick(60);
+  assert.ok(states.includes("listening"));
+  assert.equal(d.clock.requests,1);
+  assert.ok(!d.synth.includes("Ready."));
+  const tones=d.tones.length;
+  assert.ok(tones>0);
+  d.ask("Claude, hello");d.answer(1,"Hello.");d.sync();await d.tick(100);
+  assert.equal(d.tones.length,tones);
+  d.tracks[0]!.onended();assert.equal(calling(),false);
+  assert.equal(d.tracks[0]!.enabled,false);
+  d.start();await d.tick();await d.tick(60);assert.equal(calling(),true);
+});
+
+test("8D a broken stream cannot repeat spoken words locally and a fresh turn recovers",async t=>{
+  const d=callRig(t,true);d.start();await d.tick();
+  const full="Build passed. Hold the release.";
+  d.ask("Claude, any news?");d.answer(1,full);d.sync();await d.tick();
+  const ws=sockets.at(-1)!;
+  ws.emit({audio:"AEA=",alignment:{chars:[..."Build passed."],charStartTimesMs:Array.from({length:13},(_,i)=>i*65)}});
+  await d.tick(100);assert.equal(d.shown()[0],"Build");
+  ws.close();await d.tick();
+  assert.equal(d.starts.length,1);
+  assert.ok(!d.synth.includes("Build passed."));
+  assert.equal(d.replies()[0]?.text,full);
+  d.ask("Codex, are you there?");d.answer(2,"Yes.");d.sync();await d.tick();
+  assert.match(sockets.at(-1)!.url,/Bob/);
+  sockets.at(-1)!.emit({audio:"AEA=",isFinal:true});await d.tick(50);assert.equal(d.starts.length,2);
+});
+
+test("8D remote successor prepares silently and both streams stop on barge-in",async t=>{
+  const d=callRig(t,true);d.start();await d.tick();
+  const base=sockets.length;
+  d.ask("Claude and Codex, any news?");d.answer(1,"The build passed.");d.answer(2,"The installer failed.");
+  d.sync();await d.tick();
+  const pair=sockets.slice(base);assert.equal(pair.length,2);
+  pair[1]!.emit({audio:"AEA="});assert.equal(d.starts.length,0);
+  pair[0]!.emit({audio:"AEA="});assert.equal(d.starts.length,1);
+  d.interrupt();assert.ok(pair.every(ws=>ws.closed));
+  for(const ws of pair)ws.emit({audio:"AEA=",isFinal:true});
+  assert.equal(d.starts.length,1);
+});
+
+test("8C real barge-in replaces the interrupted premise and never exposes routing metadata in the Notch",t=>{
+  const d=discussion(true);t.after(()=>d.ui.close());
+  d.ask("Claude and Codex, is beta ready?");
+  d.answer(1,"Only the smoke test is green.");
+  d.ui.voice({user:true});d.ui.voice({user:false});
+  d.ask("Claude and Codex, is production ready?");
+  assert.match(d.calls[2]!.text,/supersedesMessageId/);
+  assert.doesNotMatch(d.calls[2]!.text,/beta ready|smoke test/);
+  assert.doesNotMatch(JSON.stringify(d.ui.snapshot().thread),/progressFingerprint|dialogue/);
+});
+
+test("8C plain teammate questions work during parallel review without a JSON trailer",t=>{
+  const d=discussion(false);t.after(()=>d.ui.close());
+  d.ask("Claude and Codex, are there any blockers?");
+  d.answer(1,"Codex, what failed in staging?");d.answer(2,"The release build passed.");
+  assert.equal(d.calls[2]?.handle,"codex");
+  assert.match(d.calls[2]!.text,/openQuestions.*what failed in staging/);
+});
+
+test("8C queued corrections replace stale audio and departing speakers lose their slot",t=>{
+  const d=discussion(true);t.after(()=>d.ui.close());
+  d.ask("Claude, Codex and Open Code, any news?");
+  d.answer(1,"The build passed.");d.answer(2,"The certificate expired.");
+  const stale=d.replies()[1]!.id;
+  d.answer(3,'The certificate was renewed.\n'+JSON.stringify({kind:"correction",supersedesMessageId:stale}));
+  assert.equal(d.ui.snapshot().voice?.upcoming?.agent,"opencode");
+  d.play();assert.equal(d.ui.snapshot().voice?.turn?.agent,"opencode");d.play();
+  d.ask("Claude and Codex, should it ship?");
+  assert.doesNotMatch(d.calls[3]!.text,/certificate expired/);
+  d.answer(4,"A canary first.");d.answer(5,"Only after staging.");
+  d.members.splice(1,1);d.play();assert.equal(d.ui.snapshot().voice?.turn,undefined);
+});
+
+test("8C delayed receipts cannot publish an older conversation into the Notch",async t=>{
+  const d=discussion(false);t.after(()=>d.ui.close());
+  const receipts:((v:Awaited<ReturnType<NonNullable<SessionsPort["deliverOwnerTurn"]>>>)=>void)[]=[];
+  d.ui.attachSessions({handles:()=>d.members,snapshot:()=>[],secrets:()=>[],stop:()=>true,stopAll(){},deliver:()=>assert.fail(),
+    deliverOwnerTurn(input){d.calls.push(input);return new Promise(resolve=>receipts.push(resolve));}});
+  d.ask("Claude, how about red?");d.ask("Claude, how about blue?");
+  d.answer(1,"Red.");d.answer(2,"Blue.");
+  receipts[1]!({ok:true,mode:"started",taskId:"conversation-2"});receipts[0]!({ok:true,mode:"started",taskId:"conversation-1"});
+  await new Promise(r=>setImmediate(r));
+  assert.deepEqual(d.replies().map(e=>e.text),["Blue."]);
+});
+
+for(const voice of [true,false]){
+  const mode=voice?"voice":"typed";
+  test(`8C ${mode} preserves a direct question asked during a parallel review`,t=>{
+    const d=discussion(voice);t.after(()=>d.ui.close());
+    d.ask("Claude and Codex, any blockers?");
+    d.answer(1,'Codex, can we roll back?\n{"kind":"question","nextSpeaker":"codex"}');
+    d.answer(2,"The build passed.");d.play();
+    assert.equal(d.calls.length,3);assert.equal(d.calls[2]!.handle,"codex");
+    assert.match(d.calls[2]!.text,/can we roll back/);
+    d.answer(3,'The migration is irreversible.\n{"kind":"resolved"}');d.play();d.play();
+    assert.equal(d.calls.length,3);assert.equal(d.replies().length,3);
+  });
+  test(`8C ${mode} asks a peer directly and carries a decision across modes`,t=>{
+    const d=discussion(voice);t.after(()=>d.ui.close());
+    d.ask("Claude, is the release ready?");
+    d.ui.onSessionEvent({kind:"say",handle:"claude",provider:"claude",runId:"r1",draft:true,text:"hidden draft"});
+    const line='The upgrade passed. Codex, what about rollback?\n{"nextSpeaker":"codex","kind":"question"}';
+    d.answer(1,line);d.answer(1,line);
+    assert.deepEqual(d.calls.map(c=>[c.handle,c.intent]),[["claude","conversation"],["codex","conversation"]]);
+    const prompt=d.calls[1]!.text;
+    assert.ok(prompt.includes(d.replies()[0]!.id));assert.match(prompt,/replyToMessageId/);
+    assert.match(prompt,/what about rollback/);assert.doesNotMatch(prompt,/hidden draft/);
+    d.answer(2,'Rollback failed. Hold the release.\n{"kind":"decision"}');
+    d.play();d.play();
+    if(voice)d.ui.voice({mode:"off"});else d.connect();
+    d.ask("Claude and Codex, what did we decide?");
+    for(const c of d.calls.slice(2))assert.match(c.text,/Rollback failed/);
+    assert.deepEqual(d.replies().map(r=>r.text),[line.split("\n")[0],"Rollback failed. Hold the release."]);
+    assert.equal(d.calls.length,4);
+  });
+  test(`8C ${mode} correction supersedes a stale reply, allows silence and ends on resolution`,t=>{
+    const d=discussion(voice);t.after(()=>d.ui.close());
+    d.ask("Claude and Codex, is version one ready?");
+    d.ask("Claude and Codex, correction: version two. Is that ready?");
+    assert.equal(d.calls.length,4);assert.match(d.calls[2]!.text,/supersedesMessageId/);
+    d.answer(1,"Stale answer.");d.answer(2,"Late.\n@opencode");
+    d.answer(3,'{"kind":"pass"}');
+    d.answer(4,'Version two passed.\n{"kind":"resolved"}');
+    d.play();
+    assert.deepEqual(d.replies().map(r=>r.text),["Version two passed."]);
+    d.ask("Claude and Codex, how about shipping?");
+    d.answer(5,'Already shipped.\n{"kind":"resolved"}');d.answer(6,"Maybe later.");
+    assert.equal(d.calls.length,6);assert.equal(d.replies().length,2);
+    assert.deepEqual(d.stops,["conversation-1","conversation-2","conversation-6"]);
+  });
+  test(`8C ${mode} duplicate contributions, expired peers and replay stay quiet`,t=>{
+    t.mock.timers.enable({apis:["setTimeout","Date"]});
+    const d=discussion(voice);t.after(()=>d.ui.close());
+    d.ask("Claude and Codex, any blockers?");
+    d.answer(1,"The build failed.");d.answer(2,"The build failed!");d.play();
+    assert.equal(d.replies().length,1);
+    d.ask("Claude, why?");d.answer(3,"Codex, what failed?");d.play();
+    t.mock.timers.tick(31000);d.answer(4,"Late.");d.answer(4,"Late.");
+    assert.equal(d.replies().length,2);assert.equal(d.ui.snapshot().voice?.thinking,undefined);
+    d.ask("Claude, are you there?");d.answer(5,"Yes.");
+    assert.equal(d.replies().at(-1)?.text,"Yes.");assert.equal(d.calls.length,5);
+  });
+}
+
+test("8B real call disconnect stops mic, current and prepared audio and rejects stale reconnect frames",async()=>{
+  const d=workingCall("huddle"),saved=new Map<string,PropertyDescriptor|undefined>();
+  let stopped=0,closed=0,started=0,workers=0;
+  const wait=()=>new Promise(resolve=>setImmediate(resolve)),late:((value:ArrayBuffer)=>void)[]=[];
+  const node={connect:()=>node,disconnect(){},frequency:{},start(){},stop(){},
+    gain:{cancelScheduledValues(){},setValueAtTime:()=>node.gain,linearRampToValueAtTime:()=>node.gain}};
+  const connect=()=>startCall("huddle",["claude","codex"],async(name,args)=>{
+    if(name==="voice_control")return d.ui.voice(args!.body as Record<string,unknown>);
+    if(args?.text==="Next.")return new Promise<ArrayBuffer>(resolve=>late.push(resolve));
+    return new Int16Array([1200]).buffer;
+  },async()=>assert.fail("unexpected transcript"),()=>{});
+  try{
+    for(const [key,value] of Object.entries({window:globalThis,
+      Worker:class{onmessage!:(e:unknown)=>void;constructor(){workers++;}postMessage(){this.onmessage({data:{ready:true}});}terminate(){workers--;}},
+      AudioWorkletNode:class{port={postMessage(){}};connect(){}disconnect(){}},
+      navigator:{mediaDevices:{getUserMedia:async()=>({getTracks:()=>[{stop(){stopped++;}}]})}},
+      AudioContext:class{currentTime=0;audioWorklet={addModule:async()=>{}};async resume(){}async close(){closed++;}
+        createBufferSource=()=>({...node,start(){started++;}});createBuffer=()=>({duration:1,getChannelData:()=>new Float32Array(1)});
+        createGain=()=>node;createMediaStreamSource=()=>node;createOscillator=()=>node;}})){
+      saved.set(key,Object.getOwnPropertyDescriptor(globalThis,key));Object.defineProperty(globalThis,key,{value,configurable:true});
+    }
+    connect();await wait();d.type("Claude and Codex, say hello");
+    d.result(2,"Hello.");d.result(3,"Next.");
+    const prior=d.ui.snapshot().voice!;
+    syncVoice(prior);await wait();assert.deepEqual([started,late.length],[1,1]);
+    disconnectVoice();late[0]!(new Int16Array([1200]).buffer);await wait();
+    assert.deepEqual([stopped,workers,started],[1,0,1]);
+    connect();syncVoice(prior);await wait();syncVoice(prior);await wait();
+    assert.equal(started,1,"the old room was replayed in the new call");
+    assert.equal(closed,1);
+    assert.equal(d.ui.voice({mode:"off",callId:prior.callId}),false);
+    assert.ok(d.ui.snapshot().voice);
+    disconnectVoice();connect();disconnectVoice();await wait();
+    assert.equal(workers,0,"a call closed during audio.resume must not create workers");
+  }finally{
+    disconnectVoice();d.ui.close();
+    for(const [key,v] of saved)if(v)Object.defineProperty(globalThis,key,v);else Reflect.deleteProperty(globalThis,key);
+  }
+});
+
+for(const mode of ["solo","huddle"] as const){
+  for(const late of [false,true]){
+    test(`8B ${mode} hang-up ${late?"before":"after"} receipt keeps work and reports one silent result`,async t=>{
+      const d=workingCall(mode,late);t.after(()=>d.ui.close());
+      if(!late)d.ui.stageProgress("T1",true);
+      assert.equal(d.ui.voice({mode:"off"}),true);
+      if(late)await d.accept();
+      assert.deepEqual(d.canceled,[]);
+      d.result(1,"Opened.");d.result(1,"Opened.");
+      d.ui.onSessionEvent({kind:"say",handle:"claude",provider:"claude",runId:"1",text:"Opened."});
+      assert.equal(d.ui.snapshot().voice,undefined);
+      assert.equal(d.ui.snapshot().thread.filter(e=>e.text==="Opened.").length,1);
+      assert.equal(d.calls.length,1);
+    });
+  }
+  test(`8B ${mode} Stop before receipt cancels only the accepted job once`,async t=>{
+    const d=workingCall(mode,true);t.after(()=>d.ui.close());
+    assert.equal(d.say("Stop."),"handled");
+    d.ui.voice({mode:"off"});await d.accept();
+    assert.deepEqual(d.canceled,["T1"]);
+  });
+}
+
+for(const via of ["voice","split","typed","prefix"]){
+  test(`8B ${via} side question reaches only Codex and preserves Claude's work`,async t=>{
+    const d=workingCall("huddle");t.after(()=>d.ui.close());await d.accept();
+    d.ui.stageProgress("T1",true);
+    if(via==="typed")d.type("@codex How would you explain a tab?");
+    else if(via==="split"){
+      assert.equal(d.say("Codecs."),"handled");
+      assert.equal(d.calls.length,1);
+      assert.equal(d.say("How would you explain a tab?"),"handled");
+    }else assert.equal(d.say((via==="prefix"?"No, no, no. Okay, codecs":"Codex")+", how would you explain a tab?"),"handled");
+    assert.deepEqual(d.calls.map(c=>[c.handle,c.intent]),[["claude","work"],["codex","conversation"]]);
+    assert.doesNotMatch(d.calls[1]!.text,/use m9r_spatial_overlay/i);
+    d.result(2,"A page inside the browser.");
+    assert.equal(d.ui.snapshot().voice?.turn?.agent,"codex");
+    d.result(1,"Opened.");
+    assert.equal(d.ui.snapshot().voice?.turn?.agent,"codex");
+    assert.equal(d.ui.snapshot().thread.filter(e=>e.text==="Opened.").length,1);
+    assert.deepEqual(d.canceled,[]);
+  });
+}
+
+test("8B an aside preserves the exact owner for a correction then Stop",async t=>{
+  const d=workingCall("huddle");t.after(()=>d.ui.close());await d.accept();
+  d.say("Codex, why is it blue?");assert.equal(d.calls[1]?.handle,"codex");
+  // A rejected tool attempt from a reply-only session cannot acquire the owner's controls.
+  d.ui.onSessionEvent({kind:"tool",handle:"codex",provider:"codex",name:"m9r_stage_app",sourceTaskId:"T2",acknowledgement:"Looking."});
+  d.result(2,"Scattering.");
+  assert.equal(d.say("No, the latest one."),"handled");await d.accept(3);
+  assert.equal(d.calls[2]?.intent,"steer");assert.equal(d.calls[2]?.expectedTaskId,"T1");
+  assert.equal(d.calls[2]?.handle,"claude");
+  assert.equal(d.say("Stop."),"handled");
+  assert.deepEqual(d.canceled,["T3"]);
+});
+
+test("8B ambient speech and local reflex never turn into a side request",async t=>{
+  const d=workingCall("huddle");t.after(()=>d.ui.close());await d.accept();
+  for(const text of ["background noise","What did Codex say?","Actually, why is it blue?","And why is it blue?","Skip the ad."])assert.equal(d.say(text),"handled");
+  assert.deepEqual(d.local,["skip ad"]);assert.equal(d.calls.length,1);
+  assert.deepEqual(d.canceled,[]);
+});
+
+test("8B a spoken alias without a comma still carries explicit owner work",t=>{
+  const d=workingCall("huddle");t.after(()=>d.ui.close());
+  d.say("Codecs open Notepad");
+  assert.equal(d.calls[1]?.intent,"work");assert.equal(d.calls[1]?.handle,"codex");assert.deepEqual(d.canceled,[]);
+});
+
+test("8B reconnect cannot speak a prior task while the new receipt is outstanding",async t=>{
+  const d=workingCall("solo",true);t.after(()=>d.ui.close());
+  d.connect();d.type("Claude, hello");
+  d.result(1,"Old work.");
+  assert.equal(d.ui.snapshot().voice?.turn,undefined);
+  d.result(2,"New answer.");
+  await d.accept(2);await d.accept(1);
+  assert.equal(d.ui.snapshot().voice?.turn?.text,"New answer.");
+  assert.deepEqual(d.canceled,[]);
+});
+
+for(const reason of ["failed","rejected","close"]){
+  test(`8B acknowledgement ${reason} releases playback without stopping the task`,async()=>{
+    const d=workingCall("huddle");await d.accept();
+    d.ui.onSessionEvent({kind:"tool",name:"m9r_computer_action",sourceTaskId:"T1",handle:"claude",provider:"claude",acknowledgement:"Opening it."});
+    const id=d.ui.snapshot().voice!.turn!.id;
+    if(reason!=="close"){
+      assert.ok(d.ui.voice({release:id,[reason]:true}));
+      assert.equal(d.ui.snapshot().voice?.turn,undefined);
+    }
+    d.ui.close();
+    assert.equal(d.ui.snapshot().voice,undefined);
+    assert.deepEqual(d.canceled,[]);
+  });
 }
 
 test("T1120 holds Codex at speech onset across a 4800ms follow-up", t=>{
@@ -325,8 +713,8 @@ test("huddle stops after the requested replies without rotating through the room
     const d=director(text);
     try{
       for(const agent of expected){
-        assert.equal(d.calls.at(-1),agent);
-        const turn=d.finish("Hello there!")!;
+        assert.equal(d.ui.snapshot().voice?.thinking,agent);
+        const turn=d.finish("Hello from "+agent+"!")!;
         assert.ok(d.ui.voice({release:turn.id}));
       }
       t.mock.timers.tick(61000);
@@ -343,7 +731,7 @@ test("director scopes Cloud and Codex and caps explicitly named handoffs at four
   try{
     for(let i=0;i<5;i++){
       assert.equal(d.calls[i],i%2?"codex":"claude");
-      const turn=d.finish(i%2?"Your turn, Claude":"Your turn, Codex")!;
+      const turn=d.finish("Finding "+i+". "+(i%2?"Your turn, Claude":"Your turn, Codex"))!;
       assert.equal(turn.voiceId,i%2?"david":"zira");
       assert.ok(d.ui.voice({release:turn.id}));
     }
@@ -446,15 +834,16 @@ test("an incidental peer name grants no turn and no second answer after 65 secon
     }finally{d.ui.close();}
   }
 });
-test("one prepared peer at a time and no automatic repeat after a greeting",()=>{
+test("three independent greetings expose one audio successor and never repeat",()=>{
   const d=director("Claude, Codex and Open Code, say hi");
   try{
     const first=d.finish("Hello")!;
     d.finish("Hi there!");
-    assert.deepEqual(d.calls,["claude","codex"]);
-    d.ui.voice({release:first.id});
     assert.deepEqual(d.calls,["claude","codex","opencode"]);
-    d.finish("I agree with Claude.");
+    d.finish("Good morning.");
+    assert.deepEqual(d.ui.snapshot().voice?.floorQueue,["codex"]);
+    d.ui.voice({release:first.id});
+    assert.equal(d.ui.snapshot().voice?.upcoming?.agent,"opencode");
     d.ui.voice({release:d.ui.snapshot().voice!.turn!.id});
     d.ui.voice({release:d.ui.snapshot().voice!.turn!.id});
     assert.equal(d.calls.length,3);
@@ -481,12 +870,14 @@ test("pause clears a pending handoff immediately and late results stay silent",a
     assert.deepEqual(d.canceled,["T2"]);
   }finally{d.ui.close();}
 });
-test("a failed result before its delivery receipt clears the requested speaker",async()=>{
-  const d=director("Claude and Codex");
+test("a failed result before its delivery receipt clears only that speaker",async()=>{
+  const d=director("Claude and Codex",["claude","codex"],undefined,true);
   try{
     d.ui.onSessionEvent({kind:"result",handle:"claude",provider:"claude",text:"",isError:true,sourceTaskId:"T1"});
-    await new Promise(resolve=>setImmediate(resolve));
-    assert.equal(d.ui.snapshot().voice?.thinking,undefined);
+    await d.accept(1);
+    assert.equal(d.ui.snapshot().voice?.thinking,"codex");
+    await d.accept(2);
+    assert.equal(d.finish("Still here.")?.agent,"codex");
   }finally{d.ui.close();}
 });
 
@@ -671,6 +1062,8 @@ test("control-only user yield and observation payloads never become spoken text"
   try{
     const turn=d.finish('Back to you.\n{"nextSpeaker":"user"}')!;
     assert.equal(turn.text,"Back to you.");
-    assert.deepEqual(d.calls,["claude"]);
+    assert.deepEqual(d.calls,["claude","codex"]);
+    assert.deepEqual(d.canceled,["T2"]);
+    assert.equal(d.ui.snapshot().voice?.thinking,undefined);
   }finally{d.ui.close();}
 });

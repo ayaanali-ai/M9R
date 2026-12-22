@@ -1,4 +1,4 @@
-import {syncVoice,disconnectVoice} from "../core/live-call";
+import {syncVoice,disconnectVoice,visibleThread,voiceTelemetry} from "../core/live-call";
 // Desktop shell: the pill running in the Tauri window. State is the engine's feed (read by the Rust side, which already
 // merges feed.json and web-activity.json); owner decisions go to the same commands the current overlay uses. No npm
 // dependency: Tauri's invoke is on the window object.
@@ -96,6 +96,9 @@ export function createDesktopTransport(invoke: Invoke, eventListen: typeof liste
         lastPillState = "";
         listener({ agents: [], approvals: [], thread: [], connection, connectionOnly: true });
       };
+      let render:(()=>void)|undefined;
+      const caption=()=>{if(active&&connection==="connected")render?.();};
+      voiceTelemetry.addEventListener("caption",caption);
       const receive = (pillState: string | null) => {
         if (!active || !pillState || (pillState === lastPillState && connection === "connected")) return;
         lastPillState = pillState;
@@ -103,8 +106,8 @@ export function createDesktopTransport(invoke: Invoke, eventListen: typeof liste
         try {
           const parsed = JSON.parse(pillState);
           syncVoice(parsed.voice);
-          const snapshot = fromUiState(parsed as UiState);
-          listener({ ...snapshot, connection });
+          render=()=>listener({...fromUiState({...parsed,thread:visibleThread(parsed.thread??[],parsed.voice)} as UiState),connection});
+          render();
         } catch { transitionDisconnected(); }
       };
       const stateEvent = eventListen<string>("pill-state", ({ payload }) => receive(payload));
@@ -119,6 +122,7 @@ export function createDesktopTransport(invoke: Invoke, eventListen: typeof liste
       }).catch(() => transitionDisconnected());
       return () => {
         active = false;
+        voiceTelemetry.removeEventListener("caption",caption);
         void stateEvent.then((unlisten) => unlisten()).catch(() => undefined);
         void disconnectedEvent.then((unlisten) => unlisten()).catch(() => undefined);
       };
@@ -185,8 +189,8 @@ export function createDesktopTransport(invoke: Invoke, eventListen: typeof liste
         else handlers.leave();
       });
     },
-    setIslandRect(x, y, width, height) {
-      void invoke("pill_set_rect", { x, y, width, height }).then(() => {
+    setIslandRect(x, y, width, height, edge) {
+      void invoke("pill_set_rect", { x, y, width, height, ...(edge && {edge}) }).then(() => {
         hitAreaError = "";
       }, error => {
         const detail = String(error);

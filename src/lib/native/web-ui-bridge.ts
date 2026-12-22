@@ -1,4 +1,4 @@
-import { createVoiceFloor, voiceResult, type VoiceSnapshot } from "./voice-floor";
+import { createVoiceFloor, type VoiceSnapshot } from "./voice-floor";
 import { workspaceAnnotations, type Cue } from "./workspace-annotations";
 import { notchPulse, type CursorEmergence } from "./cursor-notch-spawn";
 import { ownerWorkflowExecution } from "./owner-workflow";
@@ -448,7 +448,8 @@ export interface SessionsPort {
   /** broadcastId: shared across every recipient of one multi-agent owner message, so a later teammate
    * delegation can recognize the recipient already has equivalent work in flight. */
   deliver(handle: string, text: string, taskId?: string, broadcastId?: string): Promise<{ ok: true; mode: "sent" | "interrupted" | "started" | "restarted-worker" } | { ok: false; error: string }> | { ok: true; mode: "sent" | "interrupted" | "started" | "restarted-worker" } | { ok: false; error: string };
-  deliverOwnerTurn?(input: { voice?:boolean; handle: string; text: string; intent: OwnerTurnIntent; requestId: string;
+  conversationBoard?(id:string,party:string[]):ReturnType<typeof import("./workspace-board").conversationBoard>;
+  deliverOwnerTurn?(input: { voice?:boolean; handle: string; text: string; intent: OwnerTurnIntent; requestId: string; prepareReply?:()=>string|undefined;
     broadcastId?: string; broadcastRecipients?: readonly string[]; expectedTaskId?: string }): Promise<OwnerTurnDelivery> | OwnerTurnDelivery;
   deliverOwnerWorkflow?(input: { agents: string[]; text: string; requestId: string; execution?: "parallel" | "ordered" }): Promise<void>;
   ownerWorkflowAnswers?(): UiThreadEntry[];
@@ -526,6 +527,7 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
   // bounded short-lived receipt so a lost owner-pipe response cannot inject
   // the same conversational turn twice. This id never enters the UI thread.
   const seenCommandIds = new Map<string, number>();
+  const completedRuns = new Set<string>();
   const stateSubscribers = new Set<(state: UiState) => void>();
   let statePushTimer: ReturnType<typeof setTimeout> | null = null;
   let desktopPill = false;
@@ -804,12 +806,13 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
   }
 
   function onSessionEvent(event: SessionEvent): void {
+    const runKey = "runId" in event && event.runId ? `${event.handle}\0${event.runId}` : event.handle;
+    if (event.kind !== "system" && completedRuns.has(runKey)) return;
     if (event.kind !== "state") providers.set(event.handle, event.provider);
     switch (event.kind) {
       case "say": {
         // Keep conversation drafts out of both immediate and idle-flushed bubbles.
         if (event.draft) return;
-        const runKey = event.runId ? `${event.handle}\0${event.runId}` : event.handle;
         if (event.delta) {
           // Raw stream chunks carry their own spacing and may be a single
           // character ("M", "9", "R") or a mid-word piece ("Tube"). Trimming
@@ -896,7 +899,7 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
       case "tool": {
         if(event.sourceTaskId){
           floor.progress(event.sourceTaskId);
-          const draft=liveSay.get(event.runId?event.handle+"\0"+event.runId:event.handle);
+          const draft=liveSay.get(runKey);
           const line=event.acknowledgement??draft?.raw;
           if(line)floor.acknowledge(event.handle,event.sourceTaskId,redact(line));
         }
@@ -907,6 +910,11 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
         return;
       }
       case "result": {
+        if(floor.defer(event.handle,event.sourceTaskId,()=>onSessionEvent(event)))return;
+        if(event.runId){
+          completedRuns.add(runKey);
+          if(completedRuns.size>256)completedRuns.delete(completedRuns.values().next().value!);
+        }
         doing.delete(event.handle);
         blocked.delete(event.handle);
         if (event.isError) {
@@ -922,32 +930,25 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
         }
         else {
           const raw = event.text.trim();
-          const {text,nextSpeaker}=floor.awaiting(event.handle)?voiceResult(raw):{text:raw,nextSpeaker:undefined};
+          const reply=floor.reply(event.handle,event.sourceTaskId??event.completedTaskId,raw);
+          if(!reply){clearTimeout(liveSay.get(runKey)?.flushTimer);liveSay.delete(runKey);return;}
+          const {text}=reply;
           const completedTaskId = event.completedTaskId && /^T[0-9]{1,12}$/.test(event.completedTaskId) ? event.completedTaskId : undefined;
-          const runKey = event.runId ? `${event.handle}\0${event.runId}` : event.handle;
           const streamed = liveSay.get(runKey);
           const lastOwn = [...thread].reverse().find((e) => e.agent === event.handle && e.kind === "say");
-          if (streamed?.flushTimer) {
-            clearTimeout(streamed.flushTimer);
-            streamed.flushTimer = undefined;
-          }
+          if (!text && streamed?.flushTimer) clearTimeout(streamed.flushTimer);
+          let entry: UiThreadEntry | undefined;
           if (text && streamed) {
-            // Provider stream fragments are already one live bubble. The
-            // canonical result is its close, not a second message; replacing
-            // it also handles the common case where the final wording differs
-            // from the last streamed fragment.
+            // Final wording replaces the streamed bubble, even when it differs.
             streamed.raw = text;
-            streamed.lastFragment = text;
-            streamed.lastAt = now();
-            const entry = flushLiveSay(runKey);
-            if(entry) floor.finish(entry,event.runId?runKey:entry.id,event.sourceTaskId??completedTaskId,event.nextSpeaker??nextSpeaker);
+            entry = flushLiveSay(runKey);
             if (entry && completedTaskId) { entry.completedTaskId = completedTaskId; changed(); }
           } else if (text && (event.runId || !lastOwn || redact(text).trim() !== lastOwn.text.trim())) {
-            const entry=push({ kind: "say", agent: event.handle, provider: event.provider, to: "you", text: text.slice(0, SAY_CHARS),
+            entry=push({ kind: "say", agent: event.handle, provider: event.provider, to: "you", text: text.slice(0, SAY_CHARS),
               ...(completedTaskId ? { completedTaskId } : {}) });
-            floor.finish(entry,event.runId?runKey:entry.id,event.sourceTaskId??completedTaskId,event.nextSpeaker??nextSpeaker);
           } else changed();
           liveSay.delete(runKey);
+          if(entry)floor.finish(entry,event.sourceTaskId??completedTaskId,event.nextSpeaker?{...reply,nextSpeaker:event.nextSpeaker}:reply);
         }
         return;
       }
@@ -977,7 +978,7 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
     const agent=taskId && sessions?.snapshot().find(s=>s.activeTaskId===taskId)?.handle;
     return agent?{agent,taskId}:undefined;
   }
-  function command(message: Extract<UiInbound, { type: "ui-command" }>): void {
+  function command(message: Extract<UiInbound, { type: "ui-command" }>, unaddressedSpeech=false): void {
     if (message.requestId) {
       if (sessions?.hasOwnerTurnRequest?.(message.requestId)) return;
       const at = now();
@@ -1002,27 +1003,30 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
     const active=activeDesktop();
     const follow=active && (!mentioned.length || (mentioned.length===1 && mentioned[0]===active.agent))?active:undefined;
     const text=message.text.trim(), phrase=text.toLowerCase().replace(/[.!]+$/,"").replace(/,\s*/g," ");
+    const addressed = floor.instruction(text) || (!typedMentions.length && plainAddress(text,known)?.instruction) || text;
+    const intent = ownerTurnIntent(addressed);
     const correction=["wrong video","not that one","no the latest","no the latest one","no the newest one"].includes(phrase);
     const recipient=follow?.agent??oneSelected??(lastAddressed.length===1?lastAddressed[0]:known.length===1?known[0]:undefined);
     if(correction && recipient)void options.correctVideo?.(recipient).catch(()=>system("Could not invalidate the corrected routine.",recipient));
     if((follow || options.activeDesktopTask?.()) && !typedMentions.length && floor.runLocal(text))return;
     if(follow && /^(?:please )?(?:stop|cancel)(?: (?:the |this |current )?task)?$/.test(phrase)){
-      if(floor.working())floor.stopWork();
+      if(floor.active())floor.stopWork();
       else sessions?.cancelOwnerTurn?.(follow.agent,follow.taskId);
       return;
     }
+    const addition=/^(?:also|and|plus)\s+(.+)$/.exec(phrase)?.[1];
     if(follow?.taskId && sessions?.deliverOwnerTurn && !typedMentions.length &&
-      (correction || /^(?:also|and|instead|actually|no|plus)\s+/.test(phrase) || ownerTurnIntent(text)==="steer" && !/\btask T\d+/i.test(text))){
+      (correction || addition && (ownerTurnIntent(addition)!=="conversation" || addition.startsWith("put it in ")) || intent==="steer" && !/\btask T\d+/i.test(text))){
       const {agent,taskId}=follow;
       push({kind:"say",agent:"you",provider:"you",to:agent,text});
       void Promise.resolve(sessions.deliverOwnerTurn({handle:agent,text:floor.prompt(text,agent),expectedTaskId:taskId,
-        voice:!!floor.working(),intent:"steer",requestId:message.requestId??newId()})).then(result=>{
+        voice:!!floor.snapshot(),intent:"steer",requestId:message.requestId??newId()})).then(result=>{
           if(!result.ok)system(result.error,agent);
           else {notchPulse("steer",true,cursorEmerged);if(result.taskId)floor.redirected(agent,taskId,result.taskId);}
         }).catch(()=>system("Failed to deliver the refinement.",agent));
       return;
     }
-    if(follow && !floor.working() && ownerTurnIntent(text)==="work" && !typedMentions.length)
+    if(follow && !floor.active() && intent==="work" && !typedMentions.length)
       sessions?.cancelOwnerTurn?.(follow.agent,follow.taskId);
     const exactStop = /^\s*(?:@([A-Za-z0-9][A-Za-z0-9_.-]{0,39})\s+)?(?:stop|pause)\s+(T[0-9]{1,12})[.!\s]*$/i.exec(message.text);
     const exactStopHandle = exactStop?.[1]?.toLowerCase() ?? oneSelected;
@@ -1115,17 +1119,11 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
       return;
     }
     let targets = everyone ? [...known] : findAddressed(message.text, known, selected);
-    // Composer-selected recipients (chips) fill `mentioned` from message.recipients even when the
-    // owner typed no literal @mention, but the typed text can still carry a plain-name address
-    // ("Codex, open Calculator...") -- that leading address is still routing clutter for intent
-    // classification. Gate on typedMentions (actual @-syntax in the text), not mentioned, so a
-    // chip-selected send doesn't suppress stripping a plain-name prefix the owner actually typed.
-    const addressed = (!typedMentions.length && plainAddress(message.text, known)?.instruction) || message.text;
-    const intent = ownerTurnIntent(addressed);
     const replyText = ownerInstruction(addressed) || message.text;
     const steer = /^\s*(?:@([\w-]+)\s+)?(?:update|change) task (T[0-9]{1,12}):/i.exec(message.text);
     const exactSteer = steer && (steer[1] || oneSelected) ? steer : null;
     const cancel = /^(?:@[\w-]+[\s,:]*)*(?:please\s+)?cancel(?: (?:the |this |current )?(?:task|work(?: item)?)|\s+(T[0-9]{1,12}))?(?:\s+@[\w-]+)?[.!\s]*$/i.exec(message.text);
+    if(unaddressedSpeech && intent==="conversation" && !cancel)return;
     if (sessions?.deliverOwnerTurn && (intent === "steer" || cancel)) {
       const explicit = parseMentions((/^\s*(?:@[\w-]+[\s,:]*)+/.exec(message.text)?.[0] ?? "").trim());
       if (explicit.length) targets = explicit.includes("all") && everyone ? [...known] : explicit.filter((handle) => known.includes(handle));
@@ -1141,7 +1139,7 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
     const selection=!cancel ? floor.participants(message.text,selected,known) : undefined;
     const party=selection?.active;
     if(party)targets=party;
-    if (!cancel) push({ kind: "say", agent: "you", provider: "you", to: targets.join(",") || undefined, text: message.text });
+    const ownerLine=cancel?undefined:push({ kind: "say", agent: "you", provider: "you", to: targets.join(",") || undefined, text: message.text });
     for (const handle of unknown) {
       system(`There is no agent called @${handle} here. ${known.length ? `You can talk to ${known.map((h) => `@${h}`).join(", ")}.` : "No agents are set up."} Add more in agents.json in your M9R folder.`);
     }
@@ -1200,23 +1198,28 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
       if (message.requestId && failedDeliveries >= targets.length) seenCommandIds.delete(message.requestId);
     };
     const port=sessions;
-    if(selection && party){
+    const group=selection??(intent==="conversation"&&port?.deliverOwnerTurn?{active:targets,addressed:true,discussion:false}:undefined);
+    if(group && ownerLine){
       if(!port?.deliverOwnerTurn){system("Huddle delivery is unavailable.");return;}
-      let first=true;
-      floor.start(selection,intent === "conversation" ? replyText : composeAgentMessage(message.text,message.context,party,party[0]!,known),async(handle,text)=>{
-        const initial=first;
-        if(!initial)text+="\nOwner request for this conversation: "+replyText;
-        const id=initial?requestId:newId();
-        first=false;
+      const initial=intent==="conversation"?replyText:composeAgentMessage(message.text,message.context,targets,targets[0]!,known);
+      floor.start(group,initial,async(handle,text,accepted,followup,current)=>{
+        const conversation=followup||intent==="conversation";
+        if(followup)text+="\nOwner request for this conversation: "+replyText;
         try{
-          const result=await port.deliverOwnerTurn!({handle,voice:true,text:floor.prompt(text,handle),intent:initial && exactSteer?"steer":"work",requestId:id,
-            ...(initial && exactSteer ? {expectedTaskId:exactSteer[2]!.toUpperCase()}: {})});
-          if(result.ok)return result.taskId;
+          const prompt=()=>floor.prompt(text,handle,conversation);
+          const delivery=port.deliverOwnerTurn!({handle,voice:!!selection,text:prompt(),
+            prepareReply:conversation?()=>current()?prompt():undefined:undefined,
+            intent:conversation?"conversation":exactSteer?"steer":"work",requestId:followup?newId():requestId,
+            ...(!followup && exactSteer ? {expectedTaskId:exactSteer[2]!.toUpperCase()}: {})});
+          const result=delivery instanceof Promise?await delivery:delivery;
+          if(result.ok)return accepted(result.taskId);
+          if(conversation&&!current())return;
           system(result.error,handle);
-        }catch{system("Voice handoff failed.",handle);}
-        seenCommandIds.delete(id);
-        throw Error("Voice handoff failed");
-      },intent!=="conversation");
+        }catch{system("Conversation delivery failed.",handle);}
+        if(!followup)deliveryFailed();
+        throw Error("Conversation delivery failed");
+      },intent!=="conversation",{thread,owner:ownerLine,roster:()=>sessions?.handles()??[],
+        board:(id,party)=>port.conversationBoard?.(id,party).map(row=>({...row,summary:redact(row.summary)}))});
       return;
     }
     const execution = intent === "work" && targets.length > 1 ? ownerWorkflowExecution(message.text, targets) : undefined;
@@ -1232,7 +1235,7 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
     // signal before the managed owner should create a workflow.
     const broadcastId = !sessions?.deliverOwnerTurn && targets.length > 1 ? requestId : undefined;
     for (const handle of targets) {
-      const text = floor.prompt(intent === "conversation" && sessions?.deliverOwnerTurn ? replyText : composeAgentMessage(message.text, message.context, targets, handle, known),handle);
+      const text = floor.prompt(composeAgentMessage(message.text, message.context, targets, handle, known),handle);
       if (sessions?.deliverOwnerTurn) {
         void Promise.resolve(sessions.deliverOwnerTurn({ handle, text, intent, requestId, broadcastId,
           ...(broadcastId ? { broadcastRecipients: targets } : {}), ...(exactSteer ? { expectedTaskId: exactSteer[2]!.toUpperCase() } : {}) })).then((outcome) => {
@@ -1319,6 +1322,7 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
         return true;
       }
       case "ui-stop-all":
+        floor.withdraw();
         floor.command({mode:"off"},[]);
         workspace.clear();
         for (const p of broker?.pendingApprovals() ?? []) broker?.decideApproval(p.id, "deny");
@@ -1345,8 +1349,8 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
       const agent=activeDesktop()?.agent;
       if(body.user===false && agent && typeof body.transcript==="string" && body.transcript.trim()){
         const text=body.transcript.trim();
-        if(ownerTurnIntent(text)!=="conversation" || /^(?:also|and|plus|wrong video|not that one|no|instead|actually|(?:please )?(?:stop|cancel))\b/i.test(text))
-          command({type:"ui-command",text,context:{},recipients:[agent]});
+        const recipients=floor.duringWork(text);
+        command({type:"ui-command",text,context:{},recipients:recipients??[agent]},!recipients);
         return "handled" as const;
       }
       return true;

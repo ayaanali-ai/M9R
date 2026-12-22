@@ -53,7 +53,7 @@ export interface PillTransport {
   /** Native file drops with real paths (the desktop shell). Without it the pill falls back to the page's own drop events. */
   onFileDrop?(handlers: FileDropHandlers): void;
   /** Window-level hooks; no-ops in the browser shell. */
-  setIslandRect?(x: number, y: number, width: number, height: number): void;
+  setIslandRect?(x: number, y: number, width: number, height: number, edge?: number[][]): void;
   setCollapsed?(collapsed: boolean): void;
   /** Mirrors the pill's current edge-light state onto the desktop's click-through screen frame. */
   setScreenGlow?(glow: { visible: boolean; style: "status" | "rainbow"; color: string; live: boolean }): void;

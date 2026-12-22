@@ -246,6 +246,126 @@ for (const initiallyBusy of [false, true]) {
   });
 }
 
+test("8C busy teammate skips obsolete questions and reads fresh scoped evidence at the checkpoint",async()=>{
+  const root=mkdtempSync(join(tmpdir(),"m9r-checkpoint-")),store=createLocalStore(root),ui=createWebUiBridge();
+  const peers=new Map<string,ReturnType<typeof gatedConnection>>();
+  const owner=createManagedProviderOwner({storeRoot:root,repoRoot:root,brokerPort:0,store,env:{},onEvent:ui.onSessionEvent,
+    agents:[{handle:"claude",provider:"claude-code",folder:root},{handle:"codex",provider:"codex",folder:root}],
+    createConnection(profile){
+      const peer=gatedConnection(profile),send=peer.connection.send.bind(peer.connection);
+      peers.set(profile.handle,peer);
+      peer.connection.send=async function*(task){
+        for await(const e of send(task))yield e.kind==="result"?{...e,text:profile.handle==="claude"?'Migration passed.\n{"kind":"evidence"}':"Checks finished."}:e;
+      };
+      return peer.connection;
+    }});
+  ui.attachSessions(owner);
+  const ask=(text:string,requestId?:string)=>ui.handleExtensionMessage({type:"ui-command",text,requestId,context:{}});
+  try{
+    ask("@codex edit the disposable release note.");
+    await waitForOwnerTurn(()=>!!peers.get("codex")?.sent.length);
+    const codex=peers.get("codex")!;
+    ask("Codex, is T99 ready for beta?","obsolete");
+    await waitForOwnerTurn(()=>!!owner.hasOwnerTurnRequest?.("obsolete"));
+    ask("Claude and Codex, is T1 ready for production?");
+    await waitForOwnerTurn(()=>!!peers.get("claude")?.sent.length);
+    peers.get("claude")!.release();
+    await waitForOwnerTurn(()=>ui.snapshot().thread.some(e=>e.text.includes("Migration passed")));
+    assert.equal(codex.sent.length,1);
+    codex.release();
+    await waitForOwnerTurn(()=>codex.sent.some(e=>e.prompt.includes("production?")));
+    assert.equal(codex.sent.length,2);
+    assert.doesNotMatch(codex.sent[1]!.prompt,/T99|beta/);
+    assert.match(codex.sent[1]!.prompt,/Migration passed/);
+    assert.match(codex.sent[1]!.prompt,/"workspace":\[\{"agentId":"codex","taskId":"T1"/);
+    assert.equal(store.snapshot().tasks.length,1);
+  }finally{
+    for(const peer of peers.values())peer.release();
+    ui.close();await owner.shutdown();store.close();rmSync(root,{recursive:true,force:true});
+  }
+});
+
+for(const mode of ["huddle","typed"])for(const first of ["claude","codex"]){
+  test(`8C ${mode} prepares both reviews before ${first} answers`,async()=>{
+    const root=mkdtempSync(join(tmpdir(),"m9r-overlap-")),store=createLocalStore(root),ui=createWebUiBridge();
+    const peers=new Map<string,ReturnType<typeof gatedConnection>>();
+    const owner=createManagedProviderOwner({storeRoot:root,repoRoot:root,brokerPort:0,store,env:{},onEvent:ui.onSessionEvent,
+      agents:[{handle:"claude",provider:"claude-code",folder:root},{handle:"codex",provider:"codex",folder:root},{handle:"opencode",provider:"opencode",folder:root}],
+      createConnection(profile){
+        const peer=gatedConnection(profile),send=peer.connection.send.bind(peer.connection);
+        peers.set(profile.handle,peer);
+        peer.connection.send=async function*(task){
+          for await(const event of send(task))yield event.kind==="result"?{...event,text:profile.handle==="claude"?"Upgrade passed.":profile.handle==="codex"?"Installer is blocked.":"Note edited."}:event;
+        };
+        return peer.connection;
+      }});
+    ui.attachSessions(owner);
+    const say=(text:string)=>ui.handleExtensionMessage({type:"ui-command",text,requestId:text.includes("ready")?"release":"edit",context:{}});
+    try{
+      say("@opencode edit the disposable release note.");
+      await waitForOwnerTurn(()=>!!peers.get("opencode")?.sent.length);
+      if(mode==="huddle")ui.voice({mode,members:["claude","codex","opencode"]});
+      const question="Claude and Codex, is the release ready?";
+      say(question);say(question);
+      await waitForOwnerTurn(()=>!!peers.get("claude")?.sent.length&&!!peers.get("codex")?.sent.length);
+      const second=first==="claude"?"codex":"claude";
+      for(const name of [first,second]){
+        const peer=peers.get(name)!;assert.match(peer.sent[0]!.prompt,/Do not use tools[\s\S]*release ready/);
+        peer.release();await waitForOwnerTurn(()=>ui.snapshot().thread.some(e=>e.kind==="say"&&e.agent===name));
+      }
+      if(mode==="huddle"){
+        const room=ui.snapshot().voice!;
+        assert.equal(room.activeSpeaker,first);assert.equal(room.upcoming?.agent,second);
+        ui.voice({release:room.turn!.id});assert.equal(ui.snapshot().voice?.activeSpeaker,second);
+        ui.voice({mode:"off"});
+      }else assert.equal(ui.snapshot().voice,undefined);
+      peers.get("opencode")!.release();
+      await waitForOwnerTurn(()=>ui.snapshot().thread.some(e=>e.text.startsWith("Note edited.")));
+      assert.equal(store.snapshot().tasks.length,1);
+      assert.deepEqual([...peers.values()].map(p=>p.sent.length),[1,1,1]);
+    }finally{
+      for(const p of peers.values())p.release();
+      ui.close();await owner.shutdown();store.close();rmSync(root,{recursive:true,force:true});
+    }
+  });
+}
+
+test("8B managed owner keeps one work item across a reply-only aside and hang-up",async()=>{
+  const root=mkdtempSync(join(tmpdir(),"m9r-voice-owner-")),store=createLocalStore(root);
+  const ui=createWebUiBridge(), peers=new Map<string,ReturnType<typeof gatedConnection>>();
+  const results=()=>ui.snapshot().thread.filter(e=>e.agent==="claude"&&e.kind==="say");
+  let session="";
+  const owner=createManagedProviderOwner({
+    agents:[{handle:"claude",provider:"claude-code",folder:root},{handle:"codex",provider:"codex",folder:root}],
+    storeRoot:root,repoRoot:root,brokerPort:0,store,env:{},onEvent:ui.onSessionEvent,
+    createConnection(profile,context){
+      const peer=gatedConnection(profile);peers.set(profile.handle,peer);
+      if(profile.handle==="codex")session=context.sessionId;
+      return peer.connection;
+    },
+  });
+  ui.attachSessions(owner);
+  try{
+    ui.voice({mode:"huddle",members:["claude","codex"]});
+    ui.handleExtensionMessage({type:"ui-command",text:"Claude, open Chrome",context:{}});
+    await waitForOwnerTurn(()=>!!peers.get("claude")?.sent.length);
+    ui.voice({user:true});
+    assert.equal(ui.voice({user:false,transcript:"Codex, why is the sky blue?"}),"handled");
+    await waitForOwnerTurn(()=>!!peers.get("codex")?.sent.length);
+    assert.equal(store.isOwnerConversationSession(session),true);
+    peers.get("codex")!.release();
+    await waitForOwnerTurn(()=>ui.snapshot().voice?.turn?.agent==="codex");
+    ui.voice({mode:"off"});peers.get("claude")!.release();
+    await waitForOwnerTurn(()=>!!results().length);
+    assert.equal(store.snapshot().tasks.length,1);assert.equal(results().length,1);assert.equal(ui.snapshot().voice,undefined);
+    assert.notEqual(store.getTask("T1")?.receipt?.state,"canceled");
+    assert.equal(peers.get("claude")!.sent.length,1);
+  }finally{
+    for(const peer of peers.values())peer.release();
+    ui.close();await owner.shutdown();store.close();rmSync(root,{recursive:true,force:true});
+  }
+});
+
 test("single speaker per conversation keeps group scripts out of the Notch and huddle", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-speaker-"));
   const store = createLocalStore(root);
@@ -299,9 +419,10 @@ test("single speaker per conversation keeps group scripts out of the Notch and h
     send("@claude and @codex, say hello");
     await waitForOwnerTurn(() => !!ui.snapshot().voice?.upcoming);
     const first = ui.snapshot().voice!.turn!;
-    assert.deepEqual([first.agent, first.text], ["claude", replies[2]]);
-    assert.equal(ui.snapshot().voice!.upcoming?.agent, "codex");
-    assert.ok(prompts[3]!.includes(replies[2]!));
+    const second=ui.snapshot().voice!.upcoming!;
+    assert.deepEqual([first.agent,second.agent].sort(),["claude","codex"]);
+    assert.deepEqual([first.text,second.text],[replies[2],replies[3]]);
+    assert.ok(prompts[3]!.includes("say hello")&&!prompts[3]!.includes(replies[2]!));
     send("@claude what do you think?");
     await waitForOwnerTurn(() => prompts.length === 5 && !ui.snapshot().voice?.thinking);
     assert.equal(ui.snapshot().voice?.turn, undefined);
@@ -321,7 +442,8 @@ test("single speaker per conversation keeps group scripts out of the Notch and h
     await waitForOwnerTurn(()=>prompts.length===9 && ui.snapshot().thread.some(m=>m.text.includes("connection lost")));
     assert.equal(ui.snapshot().voice?.thinking,undefined);
     assert.deepEqual(drafts, []);
-    assert.equal(store.snapshot().tasks.length, 7,"only the seven live-call turns have tool-capable work items");
+    assert.equal(store.snapshot().tasks.length, 0,"conversational huddle turns must stay reply-only");
+    assert.ok(prompts.slice(2).every(prompt=>prompt.includes("Do not use tools")&&!prompt.includes("work-turn boundary")));
   } finally {
     ui.close(); await owner.shutdown(); store.close(); rmSync(root, { recursive: true, force: true });
   }
