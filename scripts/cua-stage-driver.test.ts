@@ -894,7 +894,8 @@ function stageDependencies(root: string): NonNullable<CuaStageDriverDependencies
         return { ok: true };
       }
       if (["postClickToWindow", "postScrollToWindow"].includes(String(request.op))) {
-        return { ok: true, dispatchState: "dispatched", route: "PostMessageW", target: "exact-window" };
+        if(request.verify && fixture.state?.swallowed && !request.retryStamp)return {ok:false,retryStamp:"123",dispatchState:"dispatched"};
+        return { ok: true,moved:request.verify===true && !fixture.state?.phantom, dispatchState: "dispatched", route: "PostMessageW", target: "exact-window" };
       }
       return { ok: true, window: { pid: Number(request.pid), windowId: String(request.windowId) } };
     },
@@ -3706,4 +3707,43 @@ test("Cut6 explicit foreground scroll still uses one targeted wheel without poin
  const ops=nativeFixture(root).calls.map(c=>c.op);
  assert.equal(ops.filter(op=>op==="postScrollToWindow").length,1);
  assert.ok(!ops.includes("sendScroll"));
+}));
+
+test("Cut7 targeted scroll cannot accept a bare PostMessage receipt",async()=>withRoot(async root=>{
+  await registerStage(root);
+  const driver=createCuaStageDriver({stage:stageDependencies(root),loadSdk:async()=>makeSdk({testRoot:root,calls:[],state:{phantom:true}}) as never});
+  try{await assert.rejects(driver.scroll("stage",42,24,"down"),/movement/i);}
+  finally{await driver.shutdown();}
+}));
+
+test("Cut7 swallowed background scroll leases once, verifies movement and releases",async()=>withRoot(async root=>{
+  await registerStage(root);
+  let leases=0,held=false;
+  const driver=createCuaStageDriver({stage:stageDependencies(root),foregroundLease:{async run(_owner,_signal,run){
+    leases++; held=true;try{return await run();}finally{held=false;}
+  }},loadSdk:async()=>makeSdk({testRoot:root,calls:[],state:{swallowed:true}}) as never});
+  try{
+    const proof=await driver.scroll("stage",42,24,"down");
+    assert.match(proof.outcome.summary??"",/Verified viewport movement/);
+    assert.deepEqual(nativeFixture(root).calls.filter(c=>c.op==="postScrollToWindow").map(c=>c.retryStamp),[undefined,"123"]);
+    assert.equal(leases,1);assert.equal(held,false);
+  }finally{await driver.shutdown();}
+}));
+
+test("Cut7 tiled Notepad document survives a lost rooted path with the same RuntimeId",async()=>withRoot(async root=>{
+  await registerStage(root);
+  const stage=stageDependencies(root);
+  const editor={role:"Document",label:"Text editor",runtimeId:[42,55],actions:["set_value","read_value"],value:"",frame:{x:120,y:70,w:400,h:300}};
+  setNativeFixture(root,{responses:{listOwnedPopups:{ok:true,windows:[]}},state:{elementsComplete:true,valueConfirmed:true,elements:[
+    editor,...Array.from({length:48},(_,i)=>({role:"TabItem",label:"note-"+i,runtimeId:[42,100+i]}))
+  ]}});
+  const driver=createCuaStageDriver({stage:{...stage,invokeNative:async request=>request.root?{ok:false,error:"subtree moved"}:stage.invokeNative!(request)}});
+  try{
+    const before=await driver.readStructure("stage",undefined,true);
+    await driver.replaceElement("stage",before.elements[0]!.ref,"new text",undefined,{deliveryMode:"owner-preview"});
+    assert.equal(nativeFixture(root).calls.filter(c=>c.action==="setValue").length,1);
+    editor.runtimeId=[42,99];
+    await assert.rejects(driver.replaceElement("stage",before.elements[0]!.ref,"wrong tab"));
+    assert.equal(nativeFixture(root).calls.filter(c=>c.action==="setValue").length,1);
+  }finally{await driver.shutdown();}
 }));

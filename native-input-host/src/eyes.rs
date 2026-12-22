@@ -181,7 +181,7 @@ fn compile(v: &Value) -> Result<Vec<Step>, String> {
     items
         .iter()
         .map(|s| {
-            if s["playFirstVideo"]==true {return Ok(Step::Resolve(s.clone()));}
+            if s["playFirstVideo"]==true || s.get("reflex").is_some() {return Ok(Step::Resolve(s.clone()));}
             if ["navigate","waitFor","verify","type","scroll"].iter().any(|k| s.get(k).is_some()) || s["click"].is_object() {
                 plan::validate(s)?;
                 return Ok(Step::Resolve(s.clone()));
@@ -319,7 +319,7 @@ fn focus(hwnd: HWND, pid: u32) -> Option<usize> {
 #[path="eyes_plan.rs"]
 mod plan;
 #[path="browser_plan.rs"]
-mod browser;
+pub(crate) mod browser;
 #[path="waypoint.rs"] pub(crate) mod waypoint;
 #[path="omnibox.rs"] mod omnibox;
 use omnibox::navigate_omnibox;
@@ -331,7 +331,7 @@ fn dispatch(hwnd: HWND, pid: u32, step: &Step) -> Result<(), String> {
         Step::Target(x,y,ref key,lines) => crate::shell_accessibility::editor::checked(hwnd,x,y,key,|element| {
             waypoint::element(element,if lines==0{"click"}else{"scroll"},lines);
             if lines==0 {crate::shell_accessibility::editor::activate(element,||dispatch(hwnd,pid,&Step::Click(x,y)))}
-            else {crate::win32::post_scroll_to_window(hwnd.0 as _,pid,x,y,-lines,false).map_err(|e|e.message)}
+            else {browser::wheel::verified(hwnd.0 as _,pid,x,y,-lines,false,None).map_err(|e|e.message)?.map_or(Ok(()),|_|Err("No scroll movement".into()))}
         }),
         Step::Navigate(x,y,ref key,ref url) => {
             crate::shell_accessibility::editor::write(hwnd,x,y,key,url,true,None)?;

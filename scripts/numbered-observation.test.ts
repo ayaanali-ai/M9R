@@ -113,7 +113,7 @@ async function fixture(options: { numbered?: boolean } = {}) {
         ...(desktopWindows ? { scope: "desktop", windows: desktopWindows } : {}),
         elements: [{ ref: `uia:${++structureReadCount}`, stableIdentity: "a".repeat(64), label: unlabeled ? "" : observedLabel,
           role: controlRole ?? (nativeFocus === undefined ? "Button" : "Edit"), focused: nativeFocus,
-          enabled: controlEnabled, ...(selectedState === undefined ? {} : { selected: selectedState }), actions: controlActions, rect: { x: 1, y: 2, width: 50, height: 20 } }], fallbackCapture: capture() } };
+          ...(controlRole==="Document"?{canReplaceValue:true,value:""}:{}), enabled: controlEnabled, ...(selectedState === undefined ? {} : { selected: selectedState }), actions: controlActions, rect: { x: 1, y: 2, width: 50, height: 20 } }], fallbackCapture: capture() } };
       if (failure === "before") return { ok: false, error: "Owner pointer is active", dispatchState: "not-dispatched", gateCode: "foreground-lease" };
       if (failure === "uncertain") throw new Error("Response lost after input");
       if (action.kind === "type_then_enter") return { ok: true, result: { capture: capture(), outcome: { status: "confirmed" },
@@ -296,4 +296,14 @@ test("a paste right after the agent's own clipboard write is not refused as out 
     const paste = await f.call("m9r_computer_action", { action: { ...base, kind: "keys", keys: ["Ctrl+V"], operationId: "paste-1" } });
     assert.equal(paste.result.dispatchStatus, "dispatched", JSON.stringify(paste.result));
   } finally { f.close(); }
+});
+
+test("Cut7 blank document advertises a usable text locator without pixels",async()=>{
+ const f=await fixture({numbered:true});
+ try{
+  f.setCompleteStructure();f.setControlType("Document",["setValue"]);
+  const result=await f.call("m9r_computer_observe",{target:"app-window",appWindowHandle,mode:"background"});
+  const editor=(result.observation as unknown as {editor:{empty:boolean;locator:{ref:string};mode:string}}).editor;
+  assert.equal(editor?.empty,true);assert.equal(editor.mode,"replace");assert.equal(editor.locator.ref,"1");
+ }finally{f.close();}
 });

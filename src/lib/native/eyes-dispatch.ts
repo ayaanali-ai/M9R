@@ -6,7 +6,7 @@ import { desktopWindowMutationTarget, type MultiplayerDispatchFence } from "./mu
 import type { MultiplayerRuntime } from "./multiplayer-runtime";
 import type { StageApprovalRequest } from "./web-broker-core";
 import type { EyesHost } from "./eyes-host";
-import { worldSchema,reflexSchema,type Reflex } from "./eyes";
+import { playerSteps,worldSchema,reflexSchema,type Reflex } from "./eyes";
 import type { Task } from "./inbox-core";
 
 type Identity={handle:string;provider:string;sessionId:string};
@@ -127,7 +127,8 @@ export function eyesDispatch(deps:{
         const skill=await prepareSkill(host.root,v,{handle:identity.handle,goal:task.goal,sessionId:identity.sessionId});
         try {
           const first=v.steps[0]!;
-          if("reflex" in first){
+          if(playerSteps(v.steps))reply=await native(v.steps);
+          else if("reflex" in first){
             reply=await dispatchLocalReflex(host,window,first.reflex,point);
             notchPulse(first.reflex,!!reply.hit,deps.feedback);
             if(!reply.hit){

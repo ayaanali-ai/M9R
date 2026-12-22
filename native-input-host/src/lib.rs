@@ -198,3 +198,11 @@ mod tests {
         );
     }
 }
+
+#[test]
+fn cut7_no_unfiltered_uia_hit_paths(){
+    for code in [include_str!("eyes_editor.rs"),include_str!("shell_accessibility.rs")]{
+        assert!(!code.contains(".ElementFromPoint("),"raw UIA can return the covering WebView2");
+        assert!(code.contains("hit_test::underlying("));
+    }
+}

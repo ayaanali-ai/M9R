@@ -21,6 +21,7 @@ import { StageInputNotDispatchedError, serializeStageFailure } from "./stage-err
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { VerifiedIdentity } from "./identity-core";
+import { workspace,type Windows } from "./workspace-board";
 import type { LocalStore } from "./local-store";
 import type { WorkerLocalStore } from "./local-store-worker";
 import { readManagedWebBrokerIdentity, type RuntimeBuildIdentity } from "./runtime-build-identity";
@@ -164,15 +165,16 @@ export interface WebBrokerServerOptions {
   eyes?: (token:string,id:string,request:unknown)=>Promise<Record<string,unknown>>;
   /** Owner-hosted, task-authorized desktop preparation; absent means desktop access is unavailable. */
   taskStages?: { prepare(token: string, taskId: string, mode?: "background" | "owner-preview", options?: { bindForeground?: boolean }): Promise<unknown>; act?(token: string, taskId: string, action: unknown, mode?: "background" | "owner-preview", operationId?: string, expectedMutationRevision?: number, programDeadlineAt?: number, appWindowHandle?: string): Promise<unknown>;
-    launch?(token: string, taskId: string, appId: string, mode?: "background" | "owner-preview", operationId?: string, options?: { selectExisting?: boolean; windowTitle?: string }): Promise<unknown>; closeApp?(token: string, taskId: string, mode?: "background" | "owner-preview", appWindowHandle?: string): Promise<unknown>;
+    launch?(token: string, taskId: string, appId: string, mode?: "background" | "owner-preview", operationId?: string, options?: { selectExisting?: boolean; windowTitle?: string; manualLayout?:boolean }): Promise<unknown>; closeApp?(token: string, taskId: string, mode?: "background" | "owner-preview", appWindowHandle?: string): Promise<unknown>;
     cursorColor?(identity: Pick<VerifiedIdentity,"handle"|"sessionId">): readonly [number,number,number];
     spatialCursor?(identity: Pick<VerifiedIdentity,"handle"|"sessionId">, x:number, y:number, start:boolean): Promise<boolean>;
     primeCursor?(token: string, taskId: string): Promise<unknown>;
+    workspaceWindows?:Windows;
     hasObservedWindow?(identity: VerifiedIdentity, surfaceId: string): boolean;
     primeCursorForOwner?(taskId: string): Promise<unknown> };
   /** The owner process applies narrowly scoped MCP mutations after verifying the per-session token. */
   agentMcpStore?: Partial<ManagedWriter> & Pick<LocalStore, "verifyIdentity" | "addTask" | "delegationParentFor" | "setCursor" | "getTask" | "setResult" | "setDelivery" | "claimInboxTasks" | "recordTaskResult" | "markResultShown">
-    & Partial<Pick<LocalStore, "broadcastParentFor" | "claimOwnerWorkflowEvidence" | "recordOwnerProviderActivity">>
+    & Partial<Pick<LocalStore,"lifecycleEvents"|"tasksFrom"| "broadcastParentFor" | "claimOwnerWorkflowEvidence" | "recordOwnerProviderActivity">>
     & Partial<Pick<WorkerLocalStore, "workerStatus">>;
   /** Production owner broker has a native desktop route; no extension handshake is required. */
   nativeDesktopRoute?: boolean;
@@ -269,7 +271,7 @@ export async function applyAgentMcpStoreMutation(
   multiplayerRuntime?: MultiplayerRuntime,
   hasObservedWindow?: (identity: VerifiedIdentity, surfaceId: string) => boolean,
   spatial?: WebUiBridge["spatial"],
-  render?: ReturnType<typeof createRenderHost>["run"],
+  render?: ReturnType<typeof createRenderHost>["run"], windows?:Windows,
 ): Promise<AgentMcpStoreResult> {
   if (!input || typeof input !== "object" || Array.isArray(input)) return { status: 400, body: { ok: false, error: "request body must be an object" } };
   const value = input as Record<string, unknown>;
@@ -292,7 +294,7 @@ export async function applyAgentMcpStoreMutation(
       try { return {status:200,body:{ok:true,image:await render(value.input,ownHandle)}}; }
       catch(e) { return {status:400,body:{ok:false,error:e instanceof Error ? e.message : String(e)}}; }
     }
-    if(value.action==="board" && !inRoom)return {status:200,body:{ok:true}};
+    if(value.action==="board" && !inRoom)return {status:200,body:{ok:true,board:await workspace(store,identity,value.token,value,windows)}};
     if (value.action === "spatial") {
       const parsed = spatialSchema.safeParse(value.overlay);
       if (inRoom || !parsed.success || !spatial?.(ownHandle, parsed.data, identity.sessionId))
@@ -871,7 +873,7 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
           || !options.taskStages?.primeCursorForOwner) return { status: 503, body: { ok: false, error: "Task cursor presentation is unavailable on this broker." } };
         return { status: 200, body: { ok: true, result: await options.taskStages.primeCursorForOwner(value.taskId) } };
       }
-      const extraFields = path.endsWith("/launch") ? ["appId", "operationId", "selectExisting", "windowTitle"] : path.endsWith("/action") ? ["action", "operationId", "expectedMutationRevision", "programDeadlineAt", "appWindowHandle"] : path.endsWith("/prepare") ? ["bindForeground"] : path.endsWith("/close") ? ["appWindowHandle"] : [];
+      const extraFields = path.endsWith("/launch") ? ["appId", "operationId", "selectExisting", "windowTitle","manualLayout"] : path.endsWith("/action") ? ["action", "operationId", "expectedMutationRevision", "programDeadlineAt", "appWindowHandle"] : path.endsWith("/prepare") ? ["bindForeground"] : path.endsWith("/close") ? ["appWindowHandle"] : [];
       const fields = path.endsWith("/prime-cursor") ? ["token", "taskId"] : ["token", "taskId", "mode", ...extraFields];
       if (!agentStagePaths.has(path) || Object.keys(value).some((key) => !fields.includes(key))
         || typeof value.token !== "string" || value.token.length > 128
@@ -900,7 +902,7 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
         if (value.windowTitle !== undefined && (typeof value.windowTitle !== "string" || !value.windowTitle.trim() || value.windowTitle.length > 256)) throw new Error("Invalid window title.");
         if (!options.taskStages.launch) return unavailable();
         return { status: 200, body: { ok: true, result: await options.taskStages.launch(value.token, value.taskId, value.appId, mode,
-          value.operationId as string | undefined, typeof value.windowTitle === "string" ? { selectExisting: true, windowTitle: value.windowTitle } : value.selectExisting === true ? { selectExisting: true } : undefined) } };
+          value.operationId as string | undefined, value.manualLayout===true || value.selectExisting===true || typeof value.windowTitle==="string" ? {...(value.manualLayout===true?{manualLayout:true}:{}),...(typeof value.windowTitle==="string"?{selectExisting:true,windowTitle:value.windowTitle}:value.selectExisting===true?{selectExisting:true}:{})}:undefined) } };
       }
       if (value.appWindowHandle !== undefined && (typeof value.appWindowHandle !== "string" || !/^[a-f0-9-]{36}$/i.test(value.appWindowHandle))) {
         throw new Error("Invalid app-window handle.");
@@ -973,9 +975,9 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
             if(overlay.expectedParticipants && (!room || overlay.expectedParticipants.some(h=>!options.ui?.roster().includes(h))))return false;
             const color=overlay.action!=="clear" ? options.taskStages?.cursorColor?.({handle,sessionId}) : undefined;
             return options.ui.spatial(handle,overlay,sessionId,color,room);
-          }, renders?.run);
+          }, renders?.run,options.taskStages?.workspaceWindows);
         const body = request.body && typeof request.body === "object" ? request.body as Record<string, unknown> : undefined;
-        if(result.body.ok && (body?.action==="board" || body?.action==="spatial"))result.body.board=options.board?.();
+        if(result.body.ok && (body?.action==="board" || body?.action==="spatial"))result.body.board={...options.board?.() as object,...result.body.board as object};
         if (result.body.ok && result.body.created === true && typeof result.body.taskId === "string"
           && body?.action === "send" && typeof body.token === "string") {
           void Promise.resolve(options.onAgentTaskCreated?.(body.token, result.body.taskId)).catch(() => undefined);

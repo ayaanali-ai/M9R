@@ -137,7 +137,7 @@ pub(crate) fn checked(
             }
             return Err("covered editor identity changed".into());
         }
-        let mut element = automation.ElementFromPoint(POINT { x, y }).map_err(|e|crate::eyes::plan_error("ElementFromPoint",e))?;
+        let mut element = hit_test::underlying(&automation,POINT { x,y },hwnd)?;
         for depth in 0..=64 {
             if element.CurrentIsPassword().map_err(err)?.as_bool() {
                 return Err("protected field".into());

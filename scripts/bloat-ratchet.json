@@ -1,8 +1,8 @@
 {
   "ceilings": {
     "src/lib/native/cua-stage-driver.ts": 4744,
-    "src/lib/native/computer-use-mcp.ts": 2428,
-    "src/lib/native/task-desktop-stage.ts": 2512,
+    "src/lib/native/computer-use-mcp.ts": 2422,
+    "src/lib/native/task-desktop-stage.ts": 2508,
     "src/lib/native/windows-desktop-stage.ts": 2510,
     "src/lib/native/mcp-server.ts": 1797,
     "src/lib/native/chrome-plan.ts": 193,

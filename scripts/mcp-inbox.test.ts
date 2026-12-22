@@ -1877,3 +1877,35 @@ test("OpenCode null result signs off the pinned claim before provider acknowledg
     assert.equal(t.store.getTask(task.id)?.resultSummary,"Paper won");
   }finally{t.store.close();t.done();}
 });
+
+test("Cut7 broker workspace isolates requests and pushes peer completion on commit",async()=>{
+ const t=await setup();
+ try{
+  const {codex,assign}=await sharedOwnerRequest(t);
+  await assign("codex","x1","private");
+  const {applyAgentMcpStoreMutation}=await import("@/lib/native/web-broker-server");
+  const read=async(after?:string)=>(await applyAgentMcpStoreMutation(t.store,{token:t.claude,action:"board",after,waitMs:after?5000:0})).body.board as {version:string;workspace:{taskId:string;status:string;summary:string}[]};
+  const before=await read();
+  assert.equal(before?.workspace.length,2);
+  assert.equal(before.workspace.find(r=>r.taskId===codex.id)?.status,"working");
+  const next=read(before.version);
+  await t.call("m9r_result",{token:t.codex,taskId:codex.id,summary:"Video playing",completion:{status:"completed",remainingWork:[]}});
+  const end=Date.now(),row=(await next).workspace.find(r=>r.taskId===codex.id);
+  assert.ok(Date.now()-end<300);
+  assert.equal(row?.status,"done");
+  assert.equal(row?.summary,"Video playing");
+ }finally{t.done();}
+});
+
+test("Cut7 overlapping agents tile but explicitly placed and independent windows stay put",async()=>{
+ const {zones}=await import("@/lib/native/workspace-board");
+ const area={x:-1920,y:0,width:1920,height:1040};
+ const pair=zones(area,[area,area]);
+ assert.equal(pair.length,2);
+ assert.equal(pair[0]!.x+pair[0]!.width,pair[1]!.x);
+ assert.deepEqual(zones(area,pair),[]);
+ assert.deepEqual(zones(area,[area,area],true),[]);
+ const three=zones(area,[...pair,area]);
+ assert.equal(three.length,3);
+ assert.equal(three[1]!.height+three[2]!.height,area.height);
+});

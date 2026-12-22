@@ -12,6 +12,7 @@ import { renameStateFile } from "./atomic-file";
 import { isAgentContext } from "./approval-core";
 import { isTaskLifecycleActive, normalizeHandle, type StageTimingPhase } from "./inbox-core";
 import type { LocalStore } from "./local-store";
+import { workspaceLayout,group } from "./workspace-board";
 import { createStageQueue, pointerRegionId, sharedWindowUse } from "./shared-window-input";
 import { persistFinalReceipt } from "./receipt-persistence";
 import { createWindowsDesktopStageManager, type WindowsStageDependencies } from "./windows-desktop-stage";
@@ -657,7 +658,7 @@ export function createTaskDesktopStageService(input: {
     windowId: string;
   };
   const ownedApps = new Map<string, OwnedStageApp>();
-  type AppAttachment = {
+  type AppAttachment = { sessionId:string;manual?:boolean;
     handle: string;
     scope: string;
     stageName: string;
@@ -686,7 +687,7 @@ export function createTaskDesktopStageService(input: {
     }
     retireAttachment(name);
     const handle = randomUUID();
-    appAttachments.set(handle, { handle, scope: cursorStageName(identity, mode), stageName: name, mode, provider: identity.provider,
+    appAttachments.set(handle, { handle,sessionId:identity.sessionId, scope: cursorStageName(identity, mode), stageName: name, mode, provider: identity.provider,
       pid: anchor.pid, windowId: anchor.windowId,
       processGeneration: anchor.processGeneration, ...(launchReceipt ? { launchReceipt } : {}) });
     appAttachmentByStage.set(name, handle);
@@ -1140,9 +1141,6 @@ export function createTaskDesktopStageService(input: {
     const authorized = authorize(token, taskId, defaultMode);
     await input.store.recordOwnerProviderActivity?.(taskId, token, "authenticated-active");
     const streamIdentity = authorized.identity;
-    // A coordination key groups app discovery, never input streams. Two agents
-    // collaborating on one goal retain independent action lanes; the target fence
-    // below arbitrates only their actual conflicting mutations.
     const isAppAction = action.view === "app" || action.view === "popup" || (action.view === undefined && appWindowHandle !== undefined);
     const requireAttachment = () => {
       const attachment = appWindowHandle ? attachmentForIdentity(appWindowHandle, streamIdentity) : undefined;
@@ -1152,6 +1150,7 @@ export function createTaskDesktopStageService(input: {
       return attachment;
     };
     const attachment = isAppAction ? requireAttachment() : undefined;
+    if(attachment && ["snap","window_frame","window_state"].includes(action.kind) && !operationId?.startsWith("tile."))attachment.manual=true;
     const mode = attachment?.mode ?? defaultMode;
     const stageName = attachment?.stageName ?? cursorStageName(streamIdentity, mode);
     if (!isAppAction && appWindowHandle !== undefined) {
@@ -1385,18 +1384,8 @@ export function createTaskDesktopStageService(input: {
             ?? (mutationRegionId ? observedRegions?.surfaceRevision : undefined);
           const observedSurfaceMutationRevision = mutationRegionId === undefined
             ? observedSurfaceMutationRevisions.get(name)?.get(fenceTarget.surfaceId) : undefined;
-          // P1-02: finish() no longer forgets target ownership after every action (see its
-          // comment in multiplayer-dispatch-fence.ts), so a stale owner from a different
-          // agent/session would otherwise block this target forever once this exact stage
-          // name has already mutated it once. The deliberate takeover boundary is a genuinely
-          // different agent/session mutating the same target -- release any prior ownership
-          // right here, once, rather than on every call from the agent that already owns it.
+          // Explicit takeover of a physical target between agent sessions.
           if (mutationRegionId === undefined) {
-            // Keyed by the physical target alone, not by this stage's own `name`: ownership
-            // conflicts are arbitrated globally per target (targetIdentityKey), and two different
-            // agent/session pairs attaching the *same* shared foreground window each get their
-            // own distinct stage `name` (see attachmentStage()'s hash) -- a per-name tracking key
-            // would never see the other stage's claim and would never know to forget it.
             const trackingKey = fenceTarget.surfaceId;
             const ownerKey = `${normalizeHandle(identity.handle)}\u0000${identity.sessionId}`;
             if (lastTargetOwnerKey.get(trackingKey) !== ownerKey) input.mutationFence.forgetTarget(fenceTarget);
@@ -1733,8 +1722,9 @@ export function createTaskDesktopStageService(input: {
     }
   }
 
+  const layout=workspaceLayout(input.store,appAttachments,ownedApps,manager,act);
   async function launch(token: string, taskId: string, appId: string, requestedMode?: TaskStageMode, operationId?: string,
-    options?: { selectExisting?: boolean; windowTitle?: string; unique?:boolean }): Promise<StageLaunchResult> {
+    options?: { selectExisting?: boolean; windowTitle?: string; manualLayout?:boolean; unique?:boolean }): Promise<StageLaunchResult> {
     if(appId.trim().toLowerCase()==="edge")appId="msedge";
     const requestedStageMode = stageMode(requestedMode);
     // An agent must not downgrade an explicit "use the existing window" task
@@ -2240,7 +2230,13 @@ export function createTaskDesktopStageService(input: {
       };
     const pending = inInputStream(initial.identity, taskId, "launch", ({signal}) =>
       enqueueTimedStage(queueName, taskId, "launch", operationId, () => run(signal), initial.name));
-    return pending;
+    const result=await pending;
+    const attached=result.appWindowHandle && appAttachments.get(result.appWindowHandle);
+    if(attached && options?.manualLayout)attached.manual=true;
+    const room=group(initial.task);
+    if(room && attached && input.mutationFence && mode==="owner-preview" && operationId && result.operationReceipt?.status==="applied")
+      await enqueueStage("layout:"+room,()=>layout.tile(taskId,operationId)).catch(e=>console.error("[workspace-layout]",String(e)));
+    return result;
   }
 
   async function closeApp(token: string, taskId: string, requestedMode?: TaskStageMode, appWindowHandle?: string) {
@@ -2508,5 +2504,5 @@ export function createTaskDesktopStageService(input: {
     revision:(window,surface)=>[observedSurfaceRevisions.get(window.stageName)?.get(surface),observedSurfaceMutationRevisions.get(window.stageName)?.get(surface)],
     approve:request=>input.approvals?.()?.requestApproval(request)??Promise.resolve(false),
   }):undefined;
-  return { eyes, prepare, cursorColor:driver.cursorColor, spatialCursor, primeCursor, primeCursorForOwner, act, launch, closeApp, close, hasObservedWindow, isWindowGone, inputStreamSnapshot: inputStreams.snapshot };
+  return { workspaceWindows:layout.workspaceWindows, eyes, prepare, cursorColor:driver.cursorColor, spatialCursor, primeCursor, primeCursorForOwner, act, launch, closeApp, close, hasObservedWindow, isWindowGone, inputStreamSnapshot: inputStreams.snapshot };
 }

@@ -6,18 +6,6 @@ const UPLOAD:&str="ytLockupMetadataViewModelTitle";
 const CHANNEL:&str="channel-link yt-simple-endpoint style-scope ytd-channel-renderer";
 const OWNER:&str="yt-simple-endpoint style-scope ytd-video-owner-renderer";
 
-fn search_box(label:&str,classes:&str)->bool{
-    matches!(label,"Search or ask a question"|"Search") ||
-        classes.split_whitespace().any(|c|c=="ytSearchboxComponentInput")
-}
-fn search_input(client:&IUIAutomation,doc:&IUIAutomationElement)->Option<IUIAutomationElement>{
-    unsafe {
-        let combo=client.CreatePropertyCondition(UIA_ControlTypePropertyId,&VARIANT::from(UIA_ComboBoxControlTypeId.0)).ok()?;
-        let el=doc.FindFirst(TreeScope_Descendants,&combo).ok()?;
-        let classes=el.CurrentClassName().unwrap_or_default().to_string();
-        (search_box("",&classes) || search_box(&name(&el).unwrap_or_default(),"")).then_some(el)
-    }
-}
 fn channel(el:&IUIAutomationElement)->Option<String>{
     let url=value(el)?;
     let handle=url.strip_prefix("https://www.youtube.com/@")?;
@@ -57,7 +45,7 @@ fn stale(age:&str)->bool{
     let count=number.parse::<u32>().unwrap_or(u32::MAX);
     unit.starts_with("month") || unit.starts_with('y') || (unit.starts_with('w') && count>4) || (unit.starts_with('d') && count>30)
 }
-fn invoke(element:&IUIAutomationElement)->Result<(),String>{
+pub(super) fn invoke(element:&IUIAutomationElement)->Result<(),String>{
     unsafe{element.GetCurrentPattern(UIA_InvokePatternId).and_then(|p|p.cast::<IUIAutomationInvokePattern>()).and_then(|p|p.Invoke())}
         .map_err(|e|plan_error("YouTube Invoke",e))
 }
@@ -180,6 +168,8 @@ impl Program {
         let mut work;
         let mut picked:Option<(String,String,String)>=None;
         let mut changed_mode=false;
+        let mut resumed=false;
+        let mut player_start=None;
         let mut selected_latest=false;
         let mut stage="search";
         details["mismatches"]=json!(0);
@@ -220,16 +210,27 @@ impl Program {
                                     return Err("Video identity or upload age mismatch. Inspect the channel before continuing.".into());
                                 }
                                 stage="active player";
-                                let wide=theater && button("Default view (t)").is_some();
+                                if player_start.get_or_insert_with(Instant::now).elapsed()>Duration::from_secs(3){return Err("Player not confirmed. Inspect this watch page without replaying search.".into());}
+                                if value(&doc).as_deref().and_then(video_id)!=Some(id){return Err("watch page changed".into());}
+                                let wide=theater && foreground::WIDE.into_iter().find_map(button).is_some();
                                 if theater && !wide && !changed_mode {
-                                    if let Some(control)=button("Theater mode (t)") {
+                                    if let Some(control)=foreground::THEATER.into_iter().find_map(button) {
                                         self.ready()?;
                                         waypoint::element(&control,"click",0);
                                         invoke(&control)?;
                                         changed_mode=true;
                                     }
                                 }
-                                if let Some(player)=button("Pause (k)").filter(|_|(!theater || wide) && value(&doc).as_deref()==Some(&url)){
+                                let playing=button("Pause (k)").or_else(||button("Pause"));
+                                if playing.is_none() && !resumed {
+                                    if let Some(play)=button("Play (k)").or_else(||button("Play")){
+                                        self.ready()?;
+                                        if value(&doc).as_deref().and_then(video_id)!=Some(id){return Err("video changed".into());}
+                                        invoke(&play)?;
+                                        resumed=true;
+                                    }
+                                }
+                                if let Some(player)=playing.filter(|_|(!theater || wide) && value(&doc).as_deref().and_then(video_id)==Some(id)){
                                     self.ready()?;
                                     waypoint::element(&player,"hover",0);
                                     details["watchUrl"]=json!(url);

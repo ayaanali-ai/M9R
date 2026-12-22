@@ -126,6 +126,17 @@ pub(crate) fn owner_capture_mode(hwnd: HWND) -> usize {
 
 #[cfg(windows)]
 pub fn capture_window(window: usize) -> Result<NativeWindowCapture, String> {
+    let (rect,width,height,pixels)=window_pixels(window)?;
+    Ok(NativeWindowCapture {
+        data_url: png_data_url(width as u32, height as u32, &pixels)?,
+        width: width as u32,
+        height: height as u32,
+        origin_x: rect.left,
+        origin_y: rect.top,
+    })
+}
+#[cfg(windows)]
+pub(crate) fn window_pixels(window:usize)->Result<(RECT,i32,i32,Vec<u8>),String>{
     let hwnd = HWND(window as *mut core::ffi::c_void);
     if hwnd.0.is_null() {
         return Err("no window handle was supplied for capture".into());
@@ -230,13 +241,7 @@ pub fn capture_window(window: usize) -> Result<NativeWindowCapture, String> {
     if read != height {
         return Err("Windows could not read the captured pixels".into());
     }
-    Ok(NativeWindowCapture {
-        data_url: png_data_url(width as u32, height as u32, &pixels)?,
-        width: width as u32,
-        height: height as u32,
-        origin_x: rect.left,
-        origin_y: rect.top,
-    })
+    Ok((rect,width,height,pixels))
 }
 
 #[cfg(windows)]

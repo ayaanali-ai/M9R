@@ -27,6 +27,7 @@ import { preDispatchRetry, recoveryDecision, type ComputerUseRetry } from "./com
 import { bindMcpTimingTask, recordComputerUseLatency, recordMcpRefusal } from "./computer-use-latency";
 import { compactObservationPayload } from "./observation-payload";
 import { persistFinalReceipt } from "./receipt-persistence";
+import { workspaceFields,editorFields } from "./workspace-board";
 import { buildNumberedList, createWindowNumbering, resolveNumberedActionRefs, type WindowNumbering } from "./observation-numbered-list";
 import { shouldDeliverActionImage } from "./stage-image-delivery";
 import { enterFocusMismatch, isOrdinaryReversibleAction, isTextInputControl, ordinaryActionEffectStatus, ordinaryActionMayContinue } from "./action-evidence";
@@ -1152,14 +1153,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       }
     }
     const logicalKey = input.logicalKey ?? `desktop:${input.taskId}:${input.mode}:${input.view}${input.appWindowHandle ? `:${input.appWindowHandle}` : ""}`;
-    // A pure visual ("capture") observation carries no accessibility tree at all
-    // (capture() is image-only by design -- see cua-stage-driver.ts), so `controls`
-    // built above has no canReplaceValue/focused for anything. Rather than silently
-    // reporting those capabilities as absent, carry them forward from the same
-    // target's last structured observation, matched by stageRef (the stable native
-    // element identity, not the per-call random `ref`), so a capture-only follow-up
-    // doesn't make a control the structured tree already proved editable/focused
-    // look read-only or unfocused.
+    // Reuse only matching prior accessibility metadata on image-only observations.
     if (!rawElements.length) {
       const priorTargetId = logicalTargets.get(`${identityKey(input.identity)}\0${logicalKey}`);
       const priorContext = priorTargetId ? records.get(priorTargetId)?.context : undefined;
@@ -1352,7 +1346,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
           ...(visibleCapture ? { capture: publicStageCapture(visibleCapture) } : {}), controls: publicControls };
     return {
       record,
-      observation: { ...compactObservationPayload(observation), ...(surfaceId ? { surfaceId } : {}) },
+      observation: { ...compactObservationPayload(observation),...editorFields(numberable,record.target.revision,numberedList?.byNumber),...await workspaceFields(deps.web,input.token), ...(surfaceId ? { surfaceId } : {}) },
       ...(image ? { image } : {}),
     };
     } finally {

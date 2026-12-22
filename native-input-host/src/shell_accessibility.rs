@@ -391,9 +391,8 @@ pub fn control_at_point(value: &Value, invoke: bool) -> Result<Value, crate::Inp
             "UI Automation could not disable implicit target focus; no control action was sent: {error}"
         ))
     })?;
-    let hit = unsafe { automation.ElementFromPoint(point) }.map_err(|e| e.to_string())?;
-    // A decorative, unnamed icon/glyph child is a common hit target for a
-    // normal toolbar/taskbar button (the visible, accessible control is its
+    let hit = hit_test::underlying(&automation,point,root)?;
+    // Decorative glyphs often have a named button as their
     // parent). Walk up a few ancestors for one that is named, enabled, and
     // whose bounds still contain the point, rather than failing the whole
     // activation because the exact leaf happened to be unnamed.
@@ -626,6 +625,7 @@ pub fn desktop_structure(value: &Value) -> Result<Value, String> {
 /// Reads a control-view tree rooted at one already validated HWND.  Unlike the
 /// desktop snapshot this never walks sibling application windows, so a stage
 /// observation cannot spend its budget on unrelated surfaces.
+#[path="hit_test.rs"] mod hit_test;
 #[path="eyes_editor.rs"]
 pub(crate) mod editor;
 pub(crate) fn focused_runtime_key() -> Option<String> {

@@ -388,3 +388,15 @@ test("Cut6 only reuse the exact verified channel during the same latest session"
   assert.equal(Reflect.get((await get("other"))!.steps[0]!,"navigate"),"https://www.youtube.com/results?search_query=other");
  }finally{removeTestFixtureRoot(root);}
 });
+
+test("Cut7 watch controls round trip without replaying search or inheriting its deadline",()=>{
+ const batch={appId:"chrome",operationId:"watch",timeoutMs:18000};
+ const steps=["play_pause","mute_toggle","skip_ad","theater_mode"].map(reflex=>({reflex}));
+ for(const controls of [steps,...steps.map(s=>[s]),[{playFirstVideo:true,theaterMode:true}]]){
+   const plan=reflexSchema.parse({...batch,steps:controls});
+   assert.ok(plan.timeoutMs<=3000);
+   assert.deepEqual(reflexSchema.parse(plan).steps,controls===steps||"reflex" in controls[0]! ? controls : [steps[3]]);
+ }
+ for(const invalid of [[...steps,{reflex:"tab_close"}],[{playFirstVideo:true}], [steps[0],{key:"Enter"}]])
+   assert.equal(reflexSchema.safeParse({...batch,steps:invalid}).success,false);
+});

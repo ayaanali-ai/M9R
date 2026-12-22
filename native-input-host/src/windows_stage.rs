@@ -390,7 +390,7 @@ pub fn handle_desktop_stage_request_with_drag_progress(value: &Value, _progress:
         },
         #[cfg(windows)]
         Some("postScrollToWindow") => match platform::post_scroll_to_window(value) {
-            Ok(()) => json!({"ok":true,"requestId":request_id,"dispatchState":"dispatched","route":"PostMessageW","target":"exact-window"}),
+            Ok(stamp) => json!({"ok":stamp.is_none(),"retryStamp":stamp,"moved":value["verify"]==true && stamp.is_none(),"requestId":request_id,"dispatchState":"dispatched","route":"PostMessageW","target":"exact-window"}),
             Err(error) => input_dispatch_failure(request_id, error),
         },
         #[cfg(windows)]
@@ -1203,8 +1203,8 @@ pub(crate) mod platform {
         if width <= 0 || height <= 0 {
             return Err("window frame width and height must be positive".into());
         }
-        const SWP_NOACTIVATE: u32 = 0x0010;
-        const SWP_SHOWWINDOW: u32 = 0x0040;
+        const SWP_NOACTIVATE:u32=0x0010; const SWP_SHOWWINDOW:u32=0x0040;
+        if unsafe{IsZoomed(window)}!=0{unsafe{ShowWindow(window,4);}}
         if unsafe {
             SetWindowPos(
                 window,
@@ -1976,9 +1976,8 @@ pub(crate) mod platform {
         crate::win32::post_click_to_window(window as usize, pid, x, y, button)
     }
 
-    /// Posts a bounded wheel event to a same-process target control without
-    /// moving the system pointer. The caller observes the app after dispatch.
-    pub(super) fn post_scroll_to_window(value: &serde_json::Value) -> Result<(), crate::InputDispatchError> {
+    /// Production driver verifies movement. Raw transport probes only test queuing.
+    pub(super) fn post_scroll_to_window(value: &serde_json::Value) -> Result<Option<String>, crate::InputDispatchError> {
         let (pid, handle) = super::parse_window_identity(value)?;
         let window = validate_window(pid, handle)?;
         let (x, y) = screen_point(value, "x", "y")?;
@@ -1991,7 +1990,8 @@ pub(crate) mod platform {
             "horizontal" => true,
             _ => return Err(crate::InputDispatchError::not_dispatched("scroll axis must be vertical or horizontal")),
         };
-        crate::win32::post_scroll_to_window(window as usize, pid, x, y, amount, horizontal)
+        if value["verify"]==true {crate::eyes::browser::wheel::verified(window as usize,pid,x,y,amount,horizontal,value["retryStamp"].as_str())}
+        else {crate::win32::post_scroll_to_window(window as usize,pid,x,y,amount,horizontal).map(|_|None)}
     }
 
     /// Sends a real click at an absolute screen point via `SendInput`, after

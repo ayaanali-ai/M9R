@@ -43,10 +43,20 @@ export const reflexFields = {
   control:z.string().trim().min(1).max(60).optional(),
   timeoutMs:z.number().int().min(50).max(18000).default(2000)
 };
+export function playerSteps(steps:z.infer<typeof step>[]){
+  return steps.length<=4 && steps.every(s=>"reflex" in s && ["play_pause","mute_toggle","theater_mode","skip_ad"].includes(s.reflex));
+}
 export const reflexSchema=z.object(reflexFields).strict().refine(v=>!(v.pixel && v.control),"One trigger per batch").refine(
   v=>!(v.appId && v.appWindowHandle) && (!v.windowTitle || !!v.appId),"Select a single application or attached window.")
+  .transform(v=>{
+    const [s]=v.steps;
+    if(v.steps.length===1 && s && "playFirstVideo" in s && s.theaterMode && !s.freshness)
+      v.steps=[{reflex:"theater_mode"}];
+    if(playerSteps(v.steps))v.timeoutMs=Math.min(v.timeoutMs,3000);
+    return v;
+  })
   .refine(v=>v.timeoutMs<=10000 || !!videoQuery(v.steps),"Only verified video plans may exceed 10 seconds")
-  .refine(v=>!v.steps.some(s=>"reflex" in s) || (v.steps.length===1 && !!(v.appId||v.appWindowHandle) && !v.pixel && !v.control),
+  .refine(v=>!v.steps.some(s=>"reflex" in s) || ((v.steps.length===1 || playerSteps(v.steps)) && !!(v.appId||v.appWindowHandle) && !v.pixel && !v.control),
     "Send a local reflex alone to one foreground window")
   .refine(v=>!v.steps.some(s=>"playFirstVideo" in s) || (!!videoQuery(v.steps) && !!(v.appId||v.appWindowHandle) && !v.pixel && !v.control),
     "Use an optional YouTube home navigation, then a YouTube search URL and playFirstVideo");

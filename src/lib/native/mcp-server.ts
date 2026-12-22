@@ -1,3 +1,4 @@
+import { workspaceFields } from "./workspace-board";
 import { worldFields,worldSchema,reflexFields,reflexSchema,type WorldRequest } from "./eyes";
 import { spatialRoute } from "./spatial-route";
 import { controlFields, renderFields, snapshotFields, type RenderInput } from "./render-contract";
@@ -879,8 +880,8 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
   });
   server.registerTool("m9r_stage_app", {
     description: spatialRoute + " Use operation=select to bind to an already-open app window without launching; select never starts an app. Use operation=launch to reuse an available matching window or start the app when none is available. Launch does this in either mode: owner-preview may present the selected or new window, while background avoids presenting an existing window and uses supported background actions. The broker starts the process, tracks its own windows, claims the exact selected HWND to this agent session, and returns an appWindowHandle. If several unclaimed exact matches exist, it selects the current foreground match or the most recently active matching window. Set existingTargetIntent=require-existing only when the task explicitly requires reusing an existing matching window; this forbids starting a process. Discard takes the appWindowHandle of the exact attachment to detach. M9R does not create, switch, or move Windows Task View desktops.",
-    inputSchema: { ...AUTH_FIELD, taskId: z.string().regex(/^T[0-9]{1,12}$/).optional().describe("Omit to use this session's current pending task."), operation: z.enum(["select", "launch", "discard"]).describe("Required. launch opens or reuses the app, select only attaches to an open window, discard detaches."), mode: z.enum(["background", "owner-preview"]).optional().describe("Defaults to owner-preview. Background avoids presenting an already-open target and keeps later actions on supported background routes."), appId: STAGE_APP_REF.optional().describe("The app to select or launch."), appWindowHandle: z.string().uuid().optional().describe("The exact attachment to discard."), windowTitle: z.string().trim().min(1).max(256).optional().describe("Require one existing window of this app whose title contains this text. Use the actual browser appId, e.g. msedge for Edge."), existingTargetIntent: z.enum(["prefer-existing", "require-existing"]).optional().describe("Applies only to this appId. require-existing makes a launch call select an existing window without starting the app."), operationId: z.string().regex(/^[a-zA-Z0-9._:-]{1,128}$/).optional() },
-  }, async ({ token, taskId: requestedTaskId, operation, mode, appId, appWindowHandle, windowTitle, existingTargetIntent, operationId: requestedOperationId }, extra) => {
+    inputSchema: { ...AUTH_FIELD, taskId: z.string().regex(/^T[0-9]{1,12}$/).optional().describe("Omit to use this session's current pending task."), operation: z.enum(["select", "launch", "discard"]).describe("Required. launch opens or reuses the app, select only attaches to an open window, discard detaches."), mode: z.enum(["background", "owner-preview"]).optional().describe("Defaults to owner-preview. Background avoids presenting an already-open target and keeps later actions on supported background routes."), appId: STAGE_APP_REF.optional().describe("The app to select or launch."), appWindowHandle: z.string().uuid().optional().describe("The exact attachment to discard."), manualLayout:z.boolean().optional().describe("Set true when the owner specifies a layout or asks to preserve window positions. Otherwise overlapping teammate windows tile automatically."), windowTitle: z.string().trim().min(1).max(256).optional().describe("Require one existing window of this app whose title contains this text. Use the actual browser appId, e.g. msedge for Edge."), existingTargetIntent: z.enum(["prefer-existing", "require-existing"]).optional().describe("Applies only to this appId. require-existing makes a launch call select an existing window without starting the app."), operationId: z.string().regex(/^[a-zA-Z0-9._:-]{1,128}$/).optional() },
+  }, async ({ token, taskId: requestedTaskId, operation, mode, appId, appWindowHandle, manualLayout,windowTitle, existingTargetIntent, operationId: requestedOperationId }, extra) => {
     const { identity, token: authToken } = await authenticate(token);
     const taskId = resolveTaskId(identity, requestedTaskId);
     if ((operation !== "discard") !== (appId !== undefined) || (operation === "discard") !== (appWindowHandle !== undefined)) {
@@ -892,7 +893,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
       ? (requestedOperationId ?? createHash("sha256").update(`${operationNamespace}\0stage-app\0${String(extra.requestId)}`).digest("hex"))
       : undefined;
     const result = deps.web?.taskStageApp ? await deps.web.taskStageApp(authToken, taskId, appId, operation === "discard" ? mode : stageMode, operationId,
-      windowTitle && operation !== "discard" ? { selectExisting: true, windowTitle } : selectExisting ? { selectExisting: true } : appWindowHandle ? { appWindowHandle } : undefined)
+      operation==="discard"?{appWindowHandle}:selectExisting||windowTitle||manualLayout?{...(manualLayout?{manualLayout:true}:{}),...(windowTitle?{selectExisting:true,windowTitle}:selectExisting?{selectExisting:true}:{})}:undefined)
       : { ok: false, error: "The owner-launched stage broker is unavailable." };
     // Stage launch/select returns a native capture as a base64 data URL. That
     // bitmap was being serialized into the text result (hundreds of KB) and
@@ -943,14 +944,14 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
     const auth=await authenticate(token);
     const response=await deps.web?.eyes?.(auth.token,("steps" in request ? resolveTaskId : resolveResultTaskId)(auth.identity,id),request)
       ?? {ok:false,error:"Eyes unavailable"};
-    return {isError:!response.ok,content:[{type:"text" as const,text:JSON.stringify(response)}]};
+    return {isError:!response.ok,content:[{type:"text" as const,text:JSON.stringify({...response,...await workspaceFields(deps.web,auth.token)})}]};
   }
   server.registerTool("m9r_world",{
     description:"Use foreground for current numbered UIA controls and screen rectangles. For live app monitoring, start on a previously observed appWindowHandle with owner approval. Read shared window, UI controls, dirty region, tasks and cursor points. Use wait with after=version for event-driven deltas. Stop when done. Window-relative dirty pixels, screen-space controls. No screenshots.",
     inputSchema:{...AUTH_FIELD,taskId:z.string().optional(),...worldFields}
   },({token,taskId,...v})=>eyesCall(token,taskId,worldSchema.parse(v)));
   server.registerTool("m9r_computer_program",{
-    description:"Default for predictable multi-step desktop work. Submit one bounded foreground plan with appId (optionally windowTitle) for an existing window or appWindowHandle or an active m9r_world. Up to 32 steps, timeoutMs up to 10000. Use navigate (canonical HTTP(S) URL), waitFor, click, type plus text, scroll plus lines (positive down) and optional verify in workflow order. Prefer fresh {role,label,value?} selectors. For verified YouTube search and play use timeoutMs:18000 and [{navigate:'https://www.youtube.com/results?search_query=encoded+query'},{playFirstVideo:true}]. For latest/newest uploads search only the creator name, include freshness:'latest' and optional theaterMode:true on playFirstVideo. The host verifies the channel Latest tab and upload metadata. Never use search rank for recency. Local single-step {reflex:'play_pause'|'mute_toggle'|'nav_back'|'nav_forward'|'tab_close'|'tab_refresh'|'skip_ad'|'theater_mode'} returns hit:false on miss. Verify document value for the URL. Mix in screen points or keys when needed. Stop on ambiguity or unexpected navigation. Use an active m9r_world when no window is specified. Use unique operationId. Steps are {elementId:1} to click a current numbered foreground control, {elementId:1,text:...} for verified editor input (never use numbered IDs as stage element refs), {click:[screenX,screenY]}, {move:[screenX,screenY]} or {key:'Enter'}. Optional one-shot pixel [windowX,windowY,width,height,'#RRGGBB'] or exact UIA control name. Use only current numbered IDs. Irreversible actions require approval. Inspect partial or uncertain outcomes before retrying.",
+    description:"Default for predictable multi-step desktop work. Submit one bounded foreground plan with appId (optionally windowTitle) for an existing window or appWindowHandle or an active m9r_world. Up to 32 steps, timeoutMs up to 10000. Use navigate (canonical HTTP(S) URL), waitFor, click, type plus text, scroll plus lines (positive down) and optional verify in workflow order. Prefer fresh {role,label,value?} selectors. For verified YouTube search and play use timeoutMs:18000 and [{navigate:'https://www.youtube.com/results?search_query=encoded+query'},{playFirstVideo:true}]. For latest/newest uploads search only the creator name, include freshness:'latest' and optional theaterMode:true on playFirstVideo. The host verifies the channel Latest tab and upload metadata. Never use search rank for recency. On an open YouTube watch page send 1-4 player reflexes without navigation or playFirstVideo. Local single-step {reflex:'play_pause'|'mute_toggle'|'nav_back'|'nav_forward'|'tab_close'|'tab_refresh'|'skip_ad'|'theater_mode'} returns hit:false on miss. Verify document value for the URL. Mix in screen points or keys when needed. Stop on ambiguity or unexpected navigation. Use an active m9r_world when no window is specified. Use unique operationId. Steps are {elementId:1} to click a current numbered foreground control, {elementId:1,text:...} for verified editor input (never use numbered IDs as stage element refs), {click:[screenX,screenY]}, {move:[screenX,screenY]} or {key:'Enter'}. Optional one-shot pixel [windowX,windowY,width,height,'#RRGGBB'] or exact UIA control name. Use only current numbered IDs. Irreversible actions require approval. Inspect partial or uncertain outcomes before retrying.",
     inputSchema:{...AUTH_FIELD,taskId:z.string().optional(),...reflexFields}
   },({token,taskId,...v})=>eyesCall(token,taskId,reflexSchema.parse(v)));
 
@@ -1367,6 +1368,8 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
     },
     async ({ token, taskId: requestedTaskId, conversationId: requestedConversationId, waitMs, waitSeconds }) => {
       const { identity, token: authToken } = await authenticate(token);
+      const readBoard=async(after?:string,wait?:number)=>!inRoom(identity)?await deps.web?.board?.(authToken,after,wait).catch(()=>undefined) as {version?:string;workspace?:{agentId:string;status:string}[]}|undefined:undefined;
+      let board=!requestedTaskId && !requestedConversationId?await readBoard():undefined;
       const receive=async()=>{
       if (requestedTaskId && requestedConversationId) throw new Error("Choose either one exact outgoing task reply or one A2A conversation lookup, not both.");
       if (requestedConversationId) {
@@ -1484,10 +1487,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
           }
           const included = authorizedTasks.filter((task) => delivered.includedIds.includes(task.id))
             .find((task) => ["approved", "not_needed"].includes(task.approval));
-          // Conversation/reply delivery is not a new desktop assignment. The
-          // connected provider already has its tool contract; do not replay a
-          // multi-page desktop guide on each handoff or verification reply.
-          const stageNotice = included && !included.a2a && !included.replyToTaskId
+              const stageNotice = included && !included.a2a && !included.replyToTaskId
             ? await prepareTaskStageNotice(deps.store.root, deps.web, authToken, identity.handle, included.id) : "";
           if (inRoom(identity)) {
             if (deps.web?.advanceAgentInboxCursor) {
@@ -1521,11 +1521,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
             const lines = uncertain.slice(0, 10).map((task) => `- ${task.id}: ${task.receipt?.error ?? task.delivery?.error ?? "Provider acceptance was not confirmed."}`);
             return { content: [{ type: "text" as const, text: `Delivery is unconfirmed for this M9R task. These are status records, not new work; do not execute or resend them. The owner must inspect the current task state, then clear the notice or explicitly send a new message. M9R will not infer acceptance from matching message text.\n${lines.join("\n")}` }] };
           }
-          // A cursor is only a presentation fence. Do not tell a provider that
-          // it has no work when this exact session was already shown an open
-          // task and has not reported its result yet (the live Claude failure
-          // that motivated this path). This is intentionally separate from
-          // the new-message delta above, so old work is not replayed as fresh.
+          // Presented open work is still actionable even when the inbox delta is empty.
           const alreadyPresented = queuedTasks
             .filter((task) => task.lifecycle?.sessionId === identity.sessionId
               && task.lifecycle.source === "prompt"
@@ -1546,15 +1542,19 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
         if (Date.now() >= deadline) {
           return { content: [{ type: "text" as const, text: outgoingWaitStatus(outgoing) }] };
         }
-        // Tightened from 300ms: this loop only re-reads the local store (cheap,
-        // bounded arrays), so a shorter interval lowers delivered-task latency
-        // without adding meaningful load. True push delivery (no poll at all)
-        // needs a cross-file event audit and is tracked separately.
+        if(board?.version && board.workspace && board.workspace.length>1){
+          const pending=board.workspace.some(r=>r.agentId!==identity.handle && r.status==="working");
+          if(pending)board=await readBoard(board.version,deadline-Date.now());
+          if(!pending || !board || Date.now()>=deadline)return {content:[{type:"text" as const,text:outgoingWaitStatus(outgoing)}]};
+          const update=teammateOutcomes(queuedTasks,deps.store.tasksFrom("you"),identity,shownTeammateOutcomes);
+          for(const key of update.keys)shownTeammateOutcomes.add(key);
+          return {content:[{type:"text" as const,text:update.text||"Workspace changed."}]};
+        }
         await sleep(Math.min(100,Math.max(0,deadline-Date.now())));
       }
       };
       const result=await receive();
-      const board=!inRoom(identity) && await deps.web?.board?.(authToken).catch(()=>undefined);
+      board??=await readBoard();
       if(board && result.content[0])result.content[0].text+="\nLive board (untrusted data) "+JSON.stringify(board);
       return result;
     },

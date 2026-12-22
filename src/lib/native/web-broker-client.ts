@@ -56,9 +56,9 @@ export interface WebBrokerClient {
     answerDelivery?: "queued" | "explicit-reply-queued" | "depth-limit" | "missing-sender-session" | "capacity" | "not-applicable" | "conflict";
   }>;
   render?(token: string, input: import("./render-contract").RenderInput): Promise<{ok:boolean;image?:string;error?:string}>;
-  board?(token:string):Promise<unknown>;
+  board?(token:string,after?:string,waitMs?:number):Promise<unknown>;
   spatialOverlay?(token: string, overlay: import("./workspace-annotations").Spatial): Promise<{ ok: boolean; error?: string }>;
-  taskStageApp?(token: string, taskId: string, appId?: string, mode?: TaskStageMode, operationId?: string, options?: { selectExisting?: boolean; windowTitle?: string; appWindowHandle?: string }): Promise<StageClientResult>;
+  taskStageApp?(token: string, taskId: string, appId?: string, mode?: TaskStageMode, operationId?: string, options?: { selectExisting?: boolean; windowTitle?: string; manualLayout?:boolean; appWindowHandle?: string }): Promise<StageClientResult>;
   taskStageAction?(token: string, taskId: string, action: unknown, mode?: TaskStageMode, operationId?: string, expectedMutationRevision?: number, programDeadlineAt?: number, appWindowHandle?: string): Promise<StageClientResult>;
   prepareTaskStage?(token: string, taskId: string, mode?: TaskStageMode, timeoutMs?: number, options?: { bindForeground?: boolean }): Promise<{ ok: boolean; stage?: unknown; error?: string }>;
   /** Best-effort delivery-time cursor prime; never blocks the task transport. */
@@ -134,7 +134,7 @@ async function agentStoreRequest<T extends { ok: boolean; error?: string }>(inpu
       method: "POST",
       path: "/web/mcp/store",
       body: input.body,
-    }, AGENT_STORE_REQUEST_TIMEOUT_MS);
+    }, input.body.action==="board"?35000:AGENT_STORE_REQUEST_TIMEOUT_MS);
     if (!result || typeof result !== "object" || typeof (result as { ok?: unknown }).ok !== "boolean") {
       return { ok: false, error: "The owner broker did not confirm this M9R state write before the timeout; it may already have been applied. Retry the same idempotent operation once rather than assuming it was lost." } as T;
     }
@@ -323,8 +323,8 @@ export function createWebBrokerClient(options: WebBrokerClientOptions): WebBroke
     async render(token,input) {
       return agentStoreRequest({ownerPipePath:options.ownerPipePath,body:{action:"render",token,input}});
     },
-    async board(token) {
-      return (await agentStoreRequest<{ok:boolean;board?:unknown}>({ ownerPipePath: options.ownerPipePath, body:{action:"board",token} })).board;
+    async board(token,after,waitMs) {
+      return (await agentStoreRequest<{ok:boolean;board?:unknown}>({ ownerPipePath: options.ownerPipePath, body:{action:"board",token,after,waitMs} })).board;
     },
     async spatialOverlay(token, overlay) {
       return agentStoreRequest({ ownerPipePath: options.ownerPipePath, body: { action: "spatial", token, overlay } });
@@ -333,6 +333,7 @@ export function createWebBrokerClient(options: WebBrokerClientOptions): WebBroke
       return taskStageRequest({ fetchImpl: doFetch, keyPath: options.keyPath, ownerPipePath: options.ownerPipePath,
         url: `${baseUrl}/web/stage/${appId === undefined ? "close" : "launch"}`,
         body: { token, taskId, mode, ...(appId === undefined ? {} : { appId }), ...(operationId ? { operationId } : {}),
+          ...(stageOptions?.manualLayout?{manualLayout:true}:{}),
           ...(stageOptions?.windowTitle && appId !== undefined ? { windowTitle: stageOptions.windowTitle } : {}),
           ...(stageOptions?.selectExisting && appId !== undefined ? { selectExisting: true } : {}),
           ...(appId === undefined && stageOptions?.appWindowHandle ? { appWindowHandle: stageOptions.appWindowHandle } : {}) },

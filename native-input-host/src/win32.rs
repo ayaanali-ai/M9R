@@ -413,7 +413,7 @@ fn keyboard_input(key: KeySpec, up: bool) -> Input {
 
 /// One attempt at `AttachThreadInput` + `SetForegroundWindow` for `window`.
 /// Returns true once `GetForegroundWindow()` actually reports `window`.
-fn try_raise_to_foreground(window: Hwnd) -> bool {
+pub(crate) fn try_raise_to_foreground(window: Hwnd) -> bool {
     unsafe {
         let foreground = GetForegroundWindow();
         let current_thread = GetCurrentThreadId();

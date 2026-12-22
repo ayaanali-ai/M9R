@@ -10,6 +10,12 @@ fn channel_page(url:&str)->bool{
        .is_some_and(|h|!h.is_empty() && h.bytes().all(|b|b.is_ascii_alphanumeric() || b"._-".contains(&b)))
 }
 pub(super) fn validate(items:&[Value])->Result<(),String>{
+    if items.iter().any(|s|s.get("reflex").is_some()){
+        return if items.len()<=4 && items.iter().all(|s|s.as_object().is_some_and(|o|o.len()==1) &&
+            matches!(s["reflex"].as_str(),Some("play_pause"|"mute_toggle"|"theater_mode"|"skip_ad"))){
+            Ok(())
+        }else{Err("expected bounded player controls".into())};
+    }
     if !items.iter().any(|s|s.get("playFirstVideo").is_some()){return Ok(());}
     let items=if items.len()==3 && items[0]["navigate"]==HOME {&items[1..]}else{items};
     if let [search,last]=items {
@@ -30,10 +36,23 @@ fn find(client:&IUIAutomation,doc:&IUIAutomationElement,kind:UIA_CONTROLTYPE_ID,
         doc.FindFirst(TreeScope_Descendants,&client.CreateAndCondition(&ty,&label).ok()?).ok()
     }
 }
+fn search_box(label:&str,classes:&str)->bool{
+    matches!(label,"Search or ask a question"|"Search") ||
+        classes.split_whitespace().any(|c|c=="ytSearchboxComponentInput")
+}
+fn search_input(client:&IUIAutomation,doc:&IUIAutomationElement)->Option<IUIAutomationElement>{
+    unsafe {
+        let combo=client.CreatePropertyCondition(UIA_ControlTypePropertyId,&VARIANT::from(UIA_ComboBoxControlTypeId.0)).ok()?;
+        let el=doc.FindFirst(TreeScope_Descendants,&combo).ok()?;
+        let classes=el.CurrentClassName().unwrap_or_default().to_string();
+        (search_box("",&classes) || search_box(&el.CurrentName().unwrap_or_default().to_string(),"")).then_some(el)
+    }
+}
 fn video_id(url:&str)->Option<&str>{
     url.strip_prefix(WATCH)?.split('&').next().filter(|id|id.len()==11 && id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_'))
 }
 
+#[path="wheel.rs"] pub(crate) mod wheel;
 #[path="foreground_slice.rs"] mod slice;
 #[path="youtube.rs"] mod youtube;
 type Element=windows::core::AgileReference<IUIAutomationElement>;
@@ -55,7 +74,7 @@ pub(super) fn player(frame:&Value)->Option<Player>{
     let button=|label|Element::new(&find(&client,&doc,UIA_ButtonControlTypeId,UIA_NamePropertyId,label)?).ok();
     let skip=frame["controls"].as_array()?.iter().find(|r|foreground::media(r)==Some("skip ad"))
         .and_then(|r|button(r["name"].as_str()?));
-    Some(Player{doc:Element::new(&doc).ok()?,id,theater:button("Theater mode (t)"),skip})
+    Some(Player{doc:Element::new(&doc).ok()?,id,theater:foreground::THEATER.into_iter().find_map(button),skip})
 }
 impl Player {
  pub(super) fn invoke(&self,hwnd:HWND,pid:u32,cmd:&str,fresh:impl Fn()->bool,attempted:&mut bool)->Option<()> {
@@ -96,6 +115,33 @@ impl Program {
     }
 
 
+    fn control(&self,cmd:&str,details:&mut Value,attempted:&mut bool)->Result<(),String>{
+        let client=crate::shell_accessibility::create_non_focusing_automation().map_err(|e|plan_error("player",e))?;
+        let root=unsafe{client.ElementFromHandle(self.hwnd)}.map_err(|e|plan_error("browser",e))?;
+        let cache=unsafe{client.CreateCacheRequest()}.map_err(|e|plan_error("cache",e))?;
+        let doc=foreground::visible_document(&client,&root,&cache,Some(Duration::from_millis(300))).map_err(|_|"missing watch document")?;
+        let url=value(&doc).ok_or("missing watch URL")?;
+        let id=video_id(&url).ok_or("expected open YouTube watch page")?;
+        if details["watchUrl"].as_str().and_then(video_id).is_some_and(|previous|previous!=id){return Err("video changed".into());}
+        let modes=[foreground::THEATER,foreground::WIDE].concat();
+        let labels:&[&str]=match cmd{
+            "theater_mode"=>&modes,
+            "play_pause"=>&["Pause (k)","Play (k)","Pause","Play"],
+            "mute_toggle"=>&["Mute (m)","Unmute (m)","Mute","Unmute"],
+            "skip_ad"=>&["Skip Ad","Skip ad","Skip ads","Skip","Skip Ads","Skip Ad (k)"],
+            _=>return Err("unknown player control".into())
+        };
+        let (label,el)=labels.iter().find_map(|&l|Some((l,find(&client,&doc,UIA_ButtonControlTypeId,UIA_NamePropertyId,l)?))).ok_or("player control unavailable")?;
+        self.ready()?;
+        if value(&doc).as_deref().and_then(video_id)!=Some(id) || unsafe{el.CurrentName()}.ok().map(|s|s.to_string()).as_deref()!=Some(label){return Err("player changed".into());}
+        details["watchUrl"]=json!(url);
+        if !foreground::WIDE.contains(&label){
+            waypoint::element(&el,"reflex",0);
+            *attempted=true;
+            youtube::invoke(&el)?;
+        }
+        Ok(())
+    }
     fn current_page(&self)->Option<String>{
         let client=crate::shell_accessibility::create_non_focusing_automation().ok()?;
         let root=unsafe{client.ElementFromHandle(self.hwnd)}.ok()?;
@@ -107,6 +153,7 @@ impl Program {
         self.ready()?;
         let browser=crate::windows_stage::platform::chromium(pid);
         if let Step::Resolve(v)=s {
+            if let Some(cmd)=v["reflex"].as_str(){return self.control(cmd,details,attempted);}
             if v["playFirstVideo"]==true {
                 let url=details["search"].take();
                 return self.watch(url.as_str().ok_or("missing search")?,v,details);

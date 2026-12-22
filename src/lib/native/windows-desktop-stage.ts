@@ -97,6 +97,7 @@ interface NativeStageResponse {
   ok: boolean;
   dispatchState?: "not-dispatched" | "dispatched" | "uncertain";
   route?: string;
+  moved?: boolean; retryStamp?: string;
   target?: string | { pid?: number | null; windowId?: string | null };
   type?: string;
   error?: string;
@@ -135,9 +136,6 @@ function throwNativeInputFailure(result: NativeStageResponse, fallback: string):
   if (result.dispatchState === "not-dispatched") {
     throw new DesktopInputNotDispatchedError(`${detail} No target input was sent.`, "native-dispatch-unavailable");
   }
-  // Missing dispatchState is treated conservatively. This can happen when an
-  // older helper is still running or a malformed response is received; neither
-  // case proves that SendInput accepted zero events.
   throw new DesktopInputOutcomeUnknownError(
     `${detail} The native helper did not prove that this input sequence sent zero events; inspect the target before retrying.`,
   );
@@ -579,7 +577,7 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
     const operation = String(request.op);
     const globalMediaInput = operation === "systemControl" && request.control === "media";
     let authorization: { restoreOwnerContext: boolean; ownerInputEpoch?: number; retainOwnerInputMonitor?: boolean } | void = undefined;
-    if (foregroundOperations.has(operation) || globalMediaInput) {
+    if (foregroundOperations.has(operation) || globalMediaInput || request.retryStamp) {
       const authorize = foregroundAuthority.getStore();
       if (!authorize) throw new DesktopInputNotDispatchedError(globalMediaInput
         ? "Global media input requires an owner-authorized task turn; no media key was sent."
@@ -1635,12 +1633,14 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
     if (!result.ok) throwNativeInputFailure(result, "Windows declined the scroll.");
   }
 
-  /** Posts a wheel message to the exact target HWND/child, without touching the OS pointer or foreground. */
   async function postScrollToWindow(pid: number, windowId: string, x: number, y: number, amount: number,
-    axis: "horizontal" | "vertical" = "vertical") {
-    assertWindows(); assertOwner();
-    parsePid(String(pid)); parseWindowId(windowId);
-    const result = await invokeNative({ op: "postScrollToWindow", pid, windowId, x, y, amount, axis });
+    axis: "horizontal" | "vertical" = "vertical", lease?: (run:()=>Promise<NativeStageResponse>)=>Promise<NativeStageResponse>) {
+    assertWindows(); assertOwner(); parsePid(String(pid)); parseWindowId(windowId);
+    const request={op:"postScrollToWindow",pid,windowId,x,y,amount,axis,...(lease?{verify:true}:{})};
+    let result=await invokeNative(request); const retryStamp=result.retryStamp;
+    if(lease && retryStamp && !result.ok)try{result=await lease(()=>invokeNative({...request,retryStamp}));}
+    catch{throw new DesktopInputOutcomeUnknownError("No verified movement after targeted scroll. Foreground recovery unavailable.");}
+    if(lease && result.moved!==true && (retryStamp || result.ok || result.dispatchState!=="not-dispatched"))throw new DesktopInputOutcomeUnknownError("No verified viewport movement. Inspect the scroll boundary.");
     invalidateWindowStructureCache(pid, windowId);
     if (!result.ok) throwNativeInputFailure(result, "Windows declined the targeted scroll message.");
     if (result.dispatchState !== "dispatched" || result.route !== "PostMessageW" || result.target !== "exact-window") {

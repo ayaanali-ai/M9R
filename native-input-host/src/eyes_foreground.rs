@@ -105,11 +105,14 @@ fn snapshot() -> Value {
     }
 }
 
+pub(super) const THEATER:[&str;3]=["Theater mode (t)","Theater mode keyboard shortcut t","Theater mode"];
+pub(super) const WIDE:[&str;3]=["Default view (t)","Default view keyboard shortcut t","Default view"];
 pub(super) fn media(row: &Value) -> Option<&'static str> {
     if row["role"]!="button" {return None;}
     match row["name"].as_str()? {
         "Skip"|"Skip Ad (k)"|"Skip ad"|"Skip ads"|"Skip Ad"|"Skip Ads"=>Some("skip ad"),
-        "Theater mode (t)"=>Some("theater_mode"),
+        label if THEATER.contains(&label)=>Some("theater_mode"),
+        label if WIDE.contains(&label)=>Some("default_view"),
         "Pause"|"Pause (k)"=>Some("pause"), "Play"|"Play (k)"=>Some("play"), _=>None
     }
 }
@@ -257,4 +260,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn cut7_keyboard_shortcut_button_names(){
+    for (label,command) in [("Theater mode keyboard shortcut t","theater_mode"),("Default view keyboard shortcut t","default_view"),("Default view (t)","default_view")]{
+        assert_eq!(media(&json!({"role":"button","name":label})),Some(command));
+    }
 }

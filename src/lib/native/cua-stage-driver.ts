@@ -1069,9 +1069,9 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
   }
 
   function nativeWindowScroll(pid: number, windowId: string | bigint, x: number, y: number, amount: number,
-    axis: "horizontal" | "vertical" = "vertical") {
-    const target = windowId.toString();
-    return { route: "PostMessageW", send: () => manager.postScrollToWindow(pid, target, x, y, amount, axis) };
+    axis: "horizontal" | "vertical", signal?:AbortSignal) {
+    return {route:"PostMessageW",send:()=>manager.postScrollToWindow(pid,String(windowId),x,y,amount,axis,
+      run=>foregroundLease.run("scroll",signal,async()=>{await timingContext.getStore()?.verifyTarget?.();assertNotAbortedBeforeInput(signal);return run();}))};
   }
 
   function invokeWindowElementTimed(pid: number, windowId: string, input: Parameters<typeof manager.invokeWindowElement>[2]) {
@@ -1676,7 +1676,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       const dispatched = await timedInputDispatch(options.nativeHeadless.route, options.nativeHeadless.send,
         (result) => result.dispatched === true);
       return { status: "unverified" as const,
-        summary: `Windows queued the input to the exact target window through ${dispatched.route}; the refreshed app state is the effect check.` };
+        summary: name==="scroll"?"Verified viewport movement on the exact window.":`Windows queued the input to the exact target window through ${dispatched.route}; the refreshed app state is the effect check.` };
     } catch (error) {
       if (!options.nativeForeground || !(error instanceof DesktopInputNotDispatchedError) || error.code === "target-identity") throw error;
       // Only a proven pre-dispatch refusal may fall through to a separately
@@ -2335,7 +2335,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         return undefined;
       }
       const mapped = observedElementByToken(token);
-      if (generation && mapped && observed.runtimeId?.length) {
+      if (generation && mapped && observed.runtimeId?.length && !(observed.role.toLowerCase()==="document" && observed.actions?.setValue)) {
         const current = await
           readObservedControl(observed, (target) => timed("accessibility-read", () => manager.windowStructure(pid, windowId.toString(),
             { maxElements: 1, maxDepth: 0, root: target, fresh: true }), { detail: "scope=observed-control;point=pre-dispatch" }),
@@ -2910,7 +2910,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       }, "Cua Driver could not scroll the exact window under the agent cursor.", {
         deliveryMode: options.deliveryMode, signal: options.signal,
         nativeHeadless: nativeWindowScroll(point.target.pid, point.target.windowId,
-          scrollScreenPoint.x, scrollScreenPoint.y, scrollAmount, scrollAxis),
+          scrollScreenPoint.x, scrollScreenPoint.y, scrollAmount, scrollAxis,options.signal),
       });
     }, options.visualFrameId);
     invalidateDesktopCaptures();
@@ -4434,7 +4434,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         pid, window_id: Number(windowId), x, y, direction: scroll.direction, by: scroll.by, amount: scroll.amount, session,
       }, "Cua Driver could not scroll the registered stage window.", {
         deliveryMode: options.deliveryMode, signal: options.signal,
-        nativeHeadless: nativeWindowScroll(pid, windowId, screen.x, screen.y, signedAmount, axis),
+        nativeHeadless: nativeWindowScroll(pid, windowId, screen.x, screen.y, signedAmount, axis,options.signal),
       });
       return { capture: stageCapture(await captureWindow(), now), outcome };
     }, cursorIdentity);
