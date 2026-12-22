@@ -124,16 +124,27 @@ export function discussion(thread:Line[],owner:Line,participants:string[],roster
   };
 }
 
-export function readReply(raw:string):Reply{
+function takeTrailer(raw:string):Reply|undefined{
   const tail=raw.split("\n").at(-1)!.trim(),text=raw.slice(0,raw.lastIndexOf(tail)).trim();
   if(/^@(claude|codex|opencode|user)$/i.test(tail))return {text,nextSpeaker:tail.slice(1).toLowerCase()};
   if(tail.startsWith("{"))try{
     const value=JSON.parse(tail);
     const keys=Object.keys(value);
-    if(keys.length&&keys.every(k=>["kind","nextSpeaker","replyToMessageId","supersedesMessageId"].includes(k)&&typeof value[k]==="string"&&value[k].length<=128)
-      && (!value.kind||["question","answer","evidence","correction","decision","resolved","pass"].includes(value.kind)))return {...value,text};
+    if(!keys.length || (value.kind && !["question","answer","evidence","correction","decision","resolved","pass"].includes(value.kind)))return;
+    const extra=!!text&&!!value.kind&&typeof value.text==="string";
+    const fields=["kind","nextSpeaker","replyToMessageId","supersedesMessageId"];
+    if(keys.every(k=>(extra&&k==="text")||(fields.includes(k)&&typeof value[k]==="string"&&value[k].length<=128)))
+      return extra?{text}:{...value,text};
   }catch{ /* ordinary speech */ }
-  return {text:raw};
+}
+
+export function readReply(raw:string):Reply{
+  // Providers sometimes append both a decision and a handoff. Only the final
+  // trailer can route. Never treat a nested text field as a teammate's words.
+  const reply=takeTrailer(raw);
+  if(!reply)return {text:raw};
+  if(reply.text.endsWith("}"))reply.text=takeTrailer(reply.text)?.text??reply.text;
+  return reply;
 }
 
 // A provider can still return a transcript. Keep only its explicitly attributed

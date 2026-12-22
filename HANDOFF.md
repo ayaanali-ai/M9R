@@ -1245,4 +1245,26 @@ Ten 8D.1 cases. Routing delivered neither reviewer in three cases. Ring schedule
 
 5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
 
-dev-tested at the source checkpoint. [Local audio](.workcache/cut8d1/Listen.html) contains edited synthetic auditions. Actual huddle timing, transcript and post-hang-up edit belong in the [local evidence log](.workcache/cut8d1/evidence.md). No character UI change in this pass.
+installed-live-verified on b204b649 for connection, audible interruption and side questions during work. The 300.5 s M9R recording contains a 133 ms opening cue. Post-gain audio ended about 22 ms after detection with 32 ms capture blocks. Both reviewers answered during OpenCode work. The note was pending at hang-up and contained one matching replacement 50 s later. [Listen](.workcache/cut8d1/Listen.html) or inspect the [local evidence](.workcache/cut8d1/evidence.md). No character UI change. Two agents repeated a concern and one inferred a clean-data-only test without evidence.
+
+### 8D.1 · Follow-up from the installed recording
+
+1. Root cause (`file:line` and wrong assumption)
+
+At b204b649, `src/lib/native/conversation-reply.ts:127–137` consumed just one routing line and failed open on a nested text field. `src/lib/native/voice-floor.ts:320–328` let an unheard question extend the exchange. Six Notch messages exposed metadata. Four decision lines were valid in isolation, so the stacked trailer case is a reconstruction. Raw provider output was not captured.
+
+2. Files changed + net lines added/deleted (`git diff --stat`)
+
+Follow-up source and tests only in conversation-reply.ts, voice-floor.ts and scripts/voice.test.ts. Includes HANDOFF.md and BUILD_ORDER.md. See the [combined diff counts](.workcache/cut8d1/evidence.md).
+
+3. New regression test name + proof it failed before the fix
+
+`8D.1 trailers stay out of {voice,typed} replies and cannot invent a peer question` failed 0/2/0 with both lines visible before the patch. Direct questions, explicit turns and ordinary JSON remain supported.
+
+4. Exact commands run + exact pass/fail/skip counts
+
+Both type checks and the same eight-file command above passed 304/0/0. `node --import ./scripts/register-alias.mjs .workcache/cut8d1/replay-notches.mjs` passed 6/0/0 per mode.
+
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
+
+dev-tested for the follow-up. The user requested local replay and reinstallation without further paid speech. [Install, CI and health record](.workcache/cut8d1/evidence.md).

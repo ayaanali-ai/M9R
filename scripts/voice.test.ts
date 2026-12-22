@@ -523,6 +523,24 @@ test("8C delayed receipts cannot publish an older conversation into the Notch",a
 
 for(const voice of [true,false]){
   const mode=voice?"voice":"typed";
+  test(`8D.1 trailers stay out of ${mode} replies and cannot invent a peer question`,t=>{
+    const d=discussion(voice);t.after(()=>d.ui.close());
+    d.ask("Claude and Codex, one risk each?");
+    d.answer(1,'Rollback is untested.\n\n{"kind":"decision"}\n{"kind":"question","nextSpeaker":"codex"}');
+    d.answer(2,'I haven’t tested it.\n{"kind":"question","nextSpeaker":"claude","text":"Have you tested rollback against migrated data?"}');
+    d.play();d.play();
+    assert.deepEqual(d.replies().map(r=>r.text),["Rollback is untested.","I haven’t tested it."]);
+    assert.equal(d.calls.length,2);
+    d.ask("OpenCode, which build?");
+    d.answer(3,'Build 41.\n{"kind":"decision","text":"Ship build 42."}');
+    d.play();assert.equal(d.replies().at(-1)?.text,"Build 41.");
+    d.ask("Claude, show the JSON.");
+    d.answer(4,'Example.\n{"kind":"file","text":"keep"}');
+    assert.equal(d.replies().at(-1)?.text,'Example.\n{"kind":"file","text":"keep"}');
+    d.play();d.ask("Codex, one more detail?");
+    d.answer(5,'I need a test.\n{"kind":"question","nextSpeaker":"claude"}');
+    d.play();assert.equal(d.calls.length,5);
+  });
   test(`8C ${mode} preserves a direct question asked during a parallel review`,t=>{
     const d=discussion(voice);t.after(()=>d.ui.close());
     d.ask("Claude and Codex, any blockers?");

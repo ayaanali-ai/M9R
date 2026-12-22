@@ -50,7 +50,7 @@ This is the execution order for Stage 6B. The [00–14 roadmap](#original-0014-r
 
 **First installed conversation proof after 8D** — Use real BYOS sessions and the existing Notch for five minutes. Ask two teammates to assess the same decision independently while the third edits a disposable document. Give one a new fact, interrupt the answer, correct it in text and ask about it after several turns. End the call during the edit. Verify preparation overlapped, the correction displaced stale replies, silence followed resolution, and the edit finished once. Record the actual words heard and displayed using consented test material. A scripted desktop run alone cannot pass this checkpoint.
 
-**8D.1** — [Debrief](HANDOFF.md#8d-manual-huddle-debrief--2026-12-22--0c10089d). The fast connection cue, bounded side questions, scoped teammate context, updated cast, v4 Turbo and token recovery passed source checks. [Local auditions](.workcache/cut8d1/Listen.html) and [installed huddle evidence](.workcache/cut8d1/evidence.md) are separate. Verify audible interruption, a side question during work and completion after hang-up before accepting the huddle. Character UI starts in 8E.
+**8D.1** — [Debrief](HANDOFF.md#8d-manual-huddle-debrief--2026-12-22--0c10089d). The [installed huddle](.workcache/cut8d1/evidence.md) on b204b649 verified the ring, interruption, corrected build recall, both reviewers during work and completion after hang-up. The subsequent Notch fix was tested by local replay. Check for unsupported assumptions and repeated replies again in 8G. [Auditions and actual playback](.workcache/cut8d1/Listen.html). Character UI starts in 8E.
 
 ### 8E · Build one real-time character, then the cast
 
