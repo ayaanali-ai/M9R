@@ -317,6 +317,8 @@ function callRig(t:import("node:test").TestContext,remote:boolean|"v4"=false){
   const tracks=[{enabled:true,onended:()=>{},stop(){this.enabled=false;}}];
   const starts:number[]=[],stops:number[]=[],tones:{at:number;end:number}[]=[],synth:string[]=[],commands:Record<string,unknown>[]=[];
   const workers:Worker[]=[],clock={time:0,hold:false,requests:0};
+  const output={};
+  const gains:{value:number}[]=[];
   const node={connect:()=>node,disconnect(){},frequency:{value:0},start(){},stop(){},
     gain:{cancelScheduledValues(){},setValueAtTime:()=>node.gain,linearRampToValueAtTime:()=>node.gain}};
   for(const [key,v] of Object.entries({window:globalThis,WebSocket:Socket,
@@ -326,7 +328,11 @@ function callRig(t:import("node:test").TestContext,remote:boolean|"v4"=false){
     AudioContext:class{get currentTime(){return clock.time;}audioWorklet={addModule:async()=>{}};async resume(){}async close(){}
       createBufferSource=()=>({...node,start(at:number){starts.push(at);},stop(at:number){stops.push(at);}});
       createBuffer=()=>({duration:1,getChannelData:()=>new Float32Array(100)});
-      createGain=()=>node;createMediaStreamSource=()=>node;createOscillator=()=>{
+      destination=output;
+      createGain=()=>{
+        const gain={...node.gain,value:1};
+        return {...node,gain,connect(to:object){if(to===output)gains.push(gain);return to;}};
+      };createMediaStreamSource=()=>node;createOscillator=()=>{
         const tone={at:0,end:0};
         return {...node,start(at=clock.time){tone.at=at;tones.push(tone);},stop(at=clock.time){tone.end=at;}};
       };}})){
@@ -352,8 +358,48 @@ function callRig(t:import("node:test").TestContext,remote:boolean|"v4"=false){
   const start=()=>startCall("huddle",d.members,invoke,async()=>{},()=>{});
   const interrupt=()=>workers[0]!.onmessage!({data:{audio:new Float32Array(512),score:1}} as MessageEvent);
   t.after(()=>{off?.();disconnectVoice();d.ui.close();for(const [k,v] of saved)if(v)Object.defineProperty(globalThis,k,v);else Reflect.deleteProperty(globalThis,k);});
-  return {...d,clock,start,commands,tick,tracks,workers,tones,starts,stops,synth,sync,interrupt,shown:()=>shown};
+  return {...d,clock,start,commands,tick,tracks,workers,tones,starts,stops,synth,sync,interrupt,gains,shown:()=>shown};
 }
+
+test("8F speaker mute survives barge-in, preserves captions and releases stalled playback independently of capture",async t=>{
+  const d=callRig(t);d.start();await d.tick();
+  assert.equal(call.muteSpeaker(),true);
+  call.preemptTyped();
+  assert.deepEqual(d.gains.map(g=>g.value),[0]);
+  assert.equal(d.tracks[0]!.enabled,true);
+  d.ask("Claude and Codex, is it ready?");
+  d.answer(1,"Build passed.");d.sync();await d.tick();await d.tick(200);
+  assert.match(d.shown()[0]!,/^Build/);
+  await d.tick(3100);
+  assert.equal(d.commands.filter(c=>c.release&&c.failed).length,1);
+  call.muteCall();
+  assert.equal(call.muteSpeaker(),false);
+  assert.deepEqual(d.gains.map(g=>g.value),[1]);
+  assert.equal(d.tracks[0]!.enabled,false);
+  assert.equal(d.clock.requests,1);
+});
+
+test("8F the detached card resyncs without another mic or turn and ignores stale hang-up",async t=>{
+  const {shareCall}=await import("../pill/src/views/call-controls.ts");
+  const d=callRig(t);d.start();await d.tick();
+  const client=new BroadcastChannel("m9r-call");
+  t.after(()=>client.close());
+  const read=()=>new Promise<MessageEvent["data"]>(resolve=>client.onmessage=e=>resolve(e.data));
+  const first=read(),stop=shareCall(d.members);
+  t.after(stop);
+  const {id,members}=await first;
+  assert.ok(id);assert.deepEqual(members,d.members);
+  const next=read();
+  client.postMessage({id:"stale",action:"end"});
+  client.postMessage({id,action:"mic"});
+  assert.equal((await next).muted,true);
+  assert.equal(d.tracks[0]!.enabled,false);
+  const again=read();client.postMessage({action:"ready"});
+  assert.equal((await again).id,id);
+  assert.equal(d.clock.requests,1);assert.equal(d.calls.length,0);
+  assert.equal(d.commands.filter(c=>c.mode==="huddle").length,1);
+  assert.ok(call.calling());
+});
 
 test("8D Notch tracks audio time, hides queued speech and retains the full result",async t=>{
   const d=callRig(t);d.start();await d.tick();

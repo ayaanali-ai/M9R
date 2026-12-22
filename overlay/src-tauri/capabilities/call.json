@@ -1,0 +1,5 @@
+{
+  "identifier": "call",
+  "windows": ["call"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

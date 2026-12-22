@@ -30,6 +30,12 @@
         "visible": false
       },
       {
+        "label": "call", "url": "call.html", "title": "M9R Call", "width": 272, "height": 470,
+        "resizable": false, "maximizable": false, "minimizable": false,
+        "decorations": false, "transparent": true, "shadow": false,
+        "alwaysOnTop": true, "skipTaskbar": true, "focus": false, "visible": false
+      },
+      {
         "label": "render", "url": "render.html", "title": "M9R Render", "width": 640, "height": 360,
         "minWidth": 320, "minHeight": 180, "decorations": false, "transparent": true, "shadow": false,
         "alwaysOnTop": true, "skipTaskbar": true, "focus": false, "visible": false

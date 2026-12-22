@@ -1268,3 +1268,47 @@ Both type checks and the same eight-file command above passed 304/0/0. `node --i
 5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
 
 dev-tested for the follow-up. The user requested local replay and reinstallation without further paid speech. [Install, CI and health record](.workcache/cut8d1/evidence.md).
+
+### 8E · Real-time call characters · based on f033ff3b
+
+1. Root cause (`file:line` and wrong assumption)
+
+At base, pill/src/views/call-characters.ts:11–99 painted flat icons with a shared blink and immediate gaze change. pill/src/core/call-captions.ts:12–24 retained only word timing. pill/src/core/live-call.ts:316 delivered bands without letter cues. No task receipt reached the cast at pill/src/views/call-controls.ts:45. The new rig renders one procedural model per active identity. Local body motion is independent of mic, speech generation and routing. Matching completion receipts win over delayed working snapshots.
+
+2. Files changed + net lines added/deleted (`git diff --stat`)
+
+Nine files +433/−92, net +341 including tests and documentation. The five runtime files account for +317/−88, net +229. Changed pill/src/core/{call-captions,live-call}.ts, pill/src/views/{call-characters,call-controls,call-model}.ts, scripts/call-characters.test.ts, scripts/test-files.json, BUILD_ORDER.md and HANDOFF.md. No new dependencies.
+
+3. New regression test name + proof it failed before the fix
+
+In scripts/call-characters.test.ts the 8E canvas case requested 2D, timed lip, glance and task cases lacked their new entry points, the late snapshot restarted the pose and a quiet frame snapped the jaw closed. Individual runs returned 0/1/0, 1/3/0, 4/1/0 and 5/1/0. [Evidence, exact commands and red logs](.workcache/cut8e/evidence.md).
+
+4. Exact commands run + exact pass/fail/skip counts
+
+`npx tsc --noEmit -p .` and `npm --prefix pill run typecheck` passed after each change. `node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/call-characters.test.ts scripts/voice.test.ts scripts/pill-state.test.ts scripts/pill-shells.test.ts scripts/notch-controls.test.mjs scripts/web-ui-bridge.test.ts` passed 174/0/0. After registering the missing Cut 5 cursor test, adding `scripts/test-manifest-completeness.test.ts scripts/cursor-choreography.test.ts` passed 177/0/0. `npm run verify:push` passed. `npm run check:native` first failed 1041/1/0 on the missing test registration, then passed 1042/0/0. `npm run check:guardrails` and `git diff --check` passed.
+
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
+
+dev-tested in isolated WebView2. [Offline 3D](.workcache/cut8e/Meet%20the%20team.html) and [recording](.workcache/cut8e/M9R-8E.mp4) use saved speech. Three portraits averaged 60.01 animation frames/s and one interval over 25 ms. GPU loss and restoration passed separately at Notch size while audio continued. No physical mic or new service use. The rig is reconstructed from a single angle. Floating views and installed acceptance are pending in 8F and 8G.
+
+### 8F · Floating Focus and Compact calls · based on f033ff3b plus 8E
+
+1. Root cause (`file:line` and wrong assumption)
+
+At the 8E checkpoint, pill/src/views/call-controls.ts:46–52 attached the entire call to the composer. pill/src/views/call-characters.ts:80–91 assumed equally sized viewports. pill/src/core/live-call.ts:75,355 routed replaceable speech buses straight to the destination. A persistent output now separates speaker mute from capture and interruption. The Notch owns the call and communicates with one tightly clipped presentation window. It passes motion, participant identities and activity metadata, with no message text, audio buffers or credentials. Pinning affects the view only.
+
+2. Files changed + net lines added/deleted (`git diff --stat`)
+
+8F adds 726 and deletes 52 lines in 24 files, net +674 against the saved 8E worktree. [Per-file stat](.workcache/cut8f/diffstat.txt) includes the new modules, tests and documents. No dependencies or ceiling increases. Pre-existing 8E changes and the six root media files remain in place.
+
+3. New regression test name + proof it failed before the fix
+
+`8F the window move notification during a drop cannot restore the previous corner` failed 0/1/0 with 1 instead of 3. `call_card_does_not_intercept_transparent_corners_or_neighbors` initially hit both transparent corners. The first large placement at 150% collapsed top and bottom. The initial Small portrait left too little breathing room. The offline WebView2 reproduction found the cast in the composer. [All red cases and recovery](.workcache/cut8f/evidence.md).
+
+4. Exact commands run + exact pass/fail/skip counts
+
+[Verification commands and counts](.workcache/cut8f/evidence.md) include per-change root and pill type checks and a final 136/0/0 focused run. Vite, Cargo check and all 32 overlay tests passed. After correcting a prefer-const error, `npm run verify:push` passed with 308 warnings and 0 errors. `npm run check:native` passed 1044/0/0. Two isolated windows verified a single synthetic huddle and nine transitions. Paint, native hit, UI Automation and window style each passed 84/84 on the final sample.
+
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
+
+`dev-tested`. [Try the card](.workcache/cut8f/Try%20the%20call%20card.html). No commit, push, install, real mic or new paid speech. 8G still needs installed proof. Check physical dragging and monitor unplug on real hardware. If every corner intersects the expanded Notch, the card takes the least covered corner until the Notch retracts.

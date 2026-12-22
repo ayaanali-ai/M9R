@@ -3680,8 +3680,5 @@ body.pill-preview { background: radial-gradient(ellipse at 13% 78%, #ddc9b8, tra
 
 .voice-bar{display:flex;gap:2px;align-items:center;position:relative;flex-shrink:0}
 .voice-bar button,.voice-bar .call-ended{background:rgba(255,255,255,.06);color:var(--ink);font:500 11px/1.1 system-ui;border:0;border-radius:16px;white-space:nowrap;padding:8px}
-.voice-bar.call-panel{gap:5px;padding:0 6px;min-width:0}
-.voice-bar.call-panel .call-state{margin-right:auto;overflow:hidden;text-overflow:ellipsis}
 .voice-bar button:hover{background:rgba(255,255,255,.14)}
-.voice-bar .call-state{font:500 11px/1.2 system-ui;color:var(--ink);white-space:nowrap;padding:0 5px}
 .voice-bar .call-ended{position:absolute;bottom:34px;right:0;background:#202023;pointer-events:none}

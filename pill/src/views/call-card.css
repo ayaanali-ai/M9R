@@ -1,0 +1,59 @@
+html,body{margin:0;background:transparent;overflow:hidden;height:100%;color-scheme:dark}
+.call-card{
+  container-type:size;position:relative;isolation:isolate;overflow:hidden;width:100%;height:100%;
+  user-select:none;touch-action:none;cursor:grab;color:#fafafa;background:#000;
+  font:500 15px/1.25 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+  box-shadow:inset 0 0 0 1px #ffffff0c;
+}
+.call-card:active{cursor:grabbing}
+.call-card [hidden]{display:none!important}
+.call-card canvas{position:absolute;inset:0;width:100%!important;height:100%!important}
+.call-card button{
+  position:relative;display:grid;place-items:center;box-sizing:border-box;outline-offset:-3px;
+  background:transparent;border:0;border-radius:999px;color:inherit;cursor:pointer;
+  width:35px;height:35px;padding:0;transition:background .14s,color .14s,transform .14s;
+}
+.call-card button:hover{background:#ffffff1c;color:#fff}
+.call-card button:focus-visible{outline:2px solid white}
+.call-card button:active{transform:scale(.94)}
+.call-card .face{position:absolute;border-radius:50%;outline-offset:0}
+.call-card .face:hover,.call-card .face[aria-pressed=true]{box-shadow:0 0 0 1px #ffffff78}
+.call-card .face.talking{box-shadow:0 0 0 1.5px #fff,0 0 12px #ffffff36}
+.call-card .rail{position:absolute;display:flex;right:15px;top:14px;color:#b4b4bb;gap:1px}
+.call-card .pin[aria-pressed=true]{background:#f4f4f5;color:#19191a}
+.call-card .actions{
+  position:absolute;bottom:15px;left:50%;transform:translateX(-50%);
+  display:flex;align-items:center;justify-content:center;width:130px;height:50px;
+  background:#222224f5;border-radius:999px;color:#eeeef0;
+  box-shadow:inset 0 0 0 1px #ffffff1f,inset 0 1px 0 #ffffff0a,0 4px 16px #0003;
+}
+.call-card .actions button{width:40px;height:40px}
+.call-card .end{color:#ff3d52}
+.call-card .end:hover{color:white;background:#e32f36}
+.call-card .grip{position:absolute;right:10px;bottom:9px;cursor:nwse-resize;color:#9c9ca3;width:29px;height:29px}
+.call-card.right .grip{right:auto;left:10px;cursor:nesw-resize}
+.call-card.right .grip svg{transform:scaleX(-1)}
+@container (width < 214px){
+  .call-card .grip{width:24px;right:5px;bottom:16px}
+  .call-card.right .grip{left:5px}
+}
+.call-card .info,.call-card.compact .grip{display:none}
+.call-card .hint{
+  position:absolute;top:25%;left:50%;transform:translateX(-50%);pointer-events:none;
+  padding:5px 11px;background:#242426eb;border-radius:40px;font-size:13px;white-space:nowrap;
+}
+.call-card .hint:empty{display:none}
+.call-card.compact{background:#2c2d2e;box-shadow:inset 0 0 0 1px #ffffff05}
+.call-card.compact .rail{top:18px;right:14px;color:#d7d7da}
+.call-card.compact .info{display:grid;position:absolute;top:16px;right:85px;gap:3px;font-variant-numeric:tabular-nums}
+.call-card.compact .info strong{font-weight:650;font-size:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.call-card.compact .info span{color:#b9babe}
+.call-card.compact .hint{top:54px;font-size:12px;padding:2px 9px}
+.call-card.compact .actions{
+  width:auto;left:16px;right:16px;bottom:16px;height:45px;gap:10px;transform:none;background:none;box-shadow:none;
+}
+.call-card.compact .actions button{flex:1;height:100%;background:#ffffff10;color:white}
+.call-card.compact .actions button:hover{background:#ffffff20}
+.call-card.compact .actions .end{background:#e0322a}
+.call-card.compact .actions .end:hover{background:#f44038}
+@media(prefers-reduced-motion:reduce){.call-card button{transition:none}.call-card button:active{transform:none}}

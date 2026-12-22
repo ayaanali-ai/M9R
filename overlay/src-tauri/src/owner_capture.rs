@@ -19,7 +19,7 @@ fn apply(hwnd: HWND, include: bool) -> windows::core::Result<()> {
 // Return the tray state. Never claim privacy when restoring protection failed.
 pub fn set(app: &AppHandle, include: bool) -> bool {
     let mut ok = true;
-    for label in [super::PILL, super::SCREEN_GLOW] {
+    for label in [super::PILL, super::SCREEN_GLOW, "call"] {
         let hwnd = app.get_webview_window(label).and_then(|window| window.hwnd().ok());
         let result = hwnd.ok_or_else(|| "missing window".to_owned())
             .and_then(|h| apply(HWND(h.0), include).map_err(|error| error.to_string()));

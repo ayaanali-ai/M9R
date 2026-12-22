@@ -21,6 +21,7 @@ export default defineConfig({
       input: {
         render: resolve(projectRoot, "render.html"),
         pill: resolve(projectRoot, "index.html"),
+        call: resolve(projectRoot, "call.html"),
         app: resolve(projectRoot, "app.html"),
         screenGlow: resolve(projectRoot, "edge-glow.html"),
         memory: resolve(projectRoot, "memory.html"),

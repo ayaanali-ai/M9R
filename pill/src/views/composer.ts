@@ -566,7 +566,7 @@ export function buildPrompt(actions: ViewActions, onHeightChange: () => void): V
     onHeightChange();
   };
   if (speechEnv?.native) {
-    const controls=callControls(bar,onHeightChange,()=>recipients().map(t=>t.name),()=>State.tasks.map(t=>t.name),(text,to)=>actions.send(text,to),showNotice);
+    const controls=callControls(()=>recipients().map(t=>t.name),()=>State.tasks.map(t=>t.name),(text,to)=>actions.send(text,to),showNotice);
     if(controls)line.insertBefore(controls,mic);
   }
   if (mic && speechEnv) {

@@ -3,9 +3,9 @@ export function voiceAssetRoot(origin: string) {
 }
 
 // A soft rising pair. Schedule on the audio clock so setup never waits for the tone.
-export function ringback(audio:AudioContext){
+export function ringback(audio:AudioContext,output:AudioNode=audio.destination){
   const sounds=new Set<OscillatorNode>(),out=audio.createGain(),start=audio.currentTime;
-  out.connect(audio.destination);
+  out.connect(output);
   function ring(){
     const t=audio.currentTime;
     for(const [i,hz] of [392,523.25].entries()){

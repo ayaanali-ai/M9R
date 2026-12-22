@@ -5,6 +5,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 #[link(name="gdi32")]
 extern "system" {
     fn CreateRectRgn(l:i32,t:i32,r:i32,b:i32)->isize;
+    fn CreateRoundRectRgn(l:i32,t:i32,r:i32,b:i32,ew:i32,eh:i32)->isize;
     fn SetRectRgn(region:isize,l:i32,t:i32,r:i32,b:i32)->i32;
     fn CombineRgn(out:isize,a:isize,b:isize,mode:i32)->i32;
     #[cfg(test)] fn PtInRegion(region:isize,x:i32,y:i32)->i32;
@@ -60,17 +61,38 @@ fn region(r:IslandRect, scale:f64)->isize {
 }
 
 pub fn clip(window:&WebviewWindow,rect:Option<(IslandRect,f64)>)->bool{
-    let Ok(hwnd)=window.hwnd() else{return false};
+    apply(window,rect.map(|(r,s)|region(r,s)))
+}
+
+fn round(w:i32,h:i32,r:i32)->isize{
+    unsafe{CreateRoundRectRgn(0,0,w+1,h+1,r*2,r*2)}
+}
+pub fn card(window:&WebviewWindow,w:i32,h:i32,r:i32)->bool{
+    apply(window,Some(round(w,h,r)))
+}
+fn apply(window:&WebviewWindow,shape:Option<isize>)->bool{
+    if shape==Some(0){return false;}
+    let region=shape.unwrap_or(0);
     unsafe {
-        let region=if let Some((r,s))=rect {
-            let a=region(r,s);
-            if a==0{return false;}
-            a
-        }else{0};
-        if SetWindowRgn(hwnd.0 as _,region,1)!=0 {return true;}
+        if window.hwnd().is_ok_and(|hwnd|SetWindowRgn(hwnd.0 as _,region,1)!=0) {return true;}
         // Only a successful call transfers GDI ownership to the system.
         if region!=0 {DeleteObject(region);}
         false
+    }
+}
+
+#[test]
+fn call_card_does_not_intercept_transparent_corners_or_neighbors(){
+    for (w,h,r) in [(188.,320.,36.),(272.,470.,40.),(412.,708.,40.),(377.,138.,22.)] {
+        for s in [1.,1.25,1.5] {
+            let px=|n:f64|(n*s).round() as i32;
+            let a=round(px(w),px(h),px(r));
+            let hit=|x,y|unsafe{PtInRegion(a,px(x),px(y))!=0};
+            assert!(hit(w/2.,h-40.) && hit(w/2.,h/2.) && hit(w-r,9.));
+            let misses=[(1.,1.),(w-2.,h-2.),(-1.,h/2.),(w+1.,h/2.)].map(|(x,y)|!hit(x,y));
+            unsafe{DeleteObject(a);}
+            assert_eq!(misses,[true;4]);
+        }
     }
 }
 

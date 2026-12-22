@@ -1,7 +1,7 @@
 # M9R engineering build order
 
 Temporary project tracker for the approved 00–14 plan. Read with [HANDOFF.md](HANDOFF.md) before work. Update the row, evidence and next action after each pass. Remove this file and its handoff link only after final acceptance. Keep release history and test evidence.
-**Current position** — 8.0 captured and 8A, 8B and 8C dev-tested on `38d3e55e`. [Timing and visual evidence](.workcache/cut8a/evidence.md). Physical display transfer and installed acceptance remain open. [8B test evidence](.workcache/cut8b/evidence.md). [8C conversation evidence](.workcache/cut8c/evidence.md). [8D source checks](.workcache/cut8d/evidence.md) passed. Next is the installed conversation proof. The [Cut 7 handoff](HANDOFF.md#cut-7--2026-12-22-utc--38d3e55eed0e6b160f63149b5ddfdadabf91c590) records 3/3 installed desktop tasks in 19,714 ms with scripted MCP clients. Real provider conversation, audio and simultaneous work still need independent proof.
+**Current position** — 8E and 8F are development-tested on f033ff3b. See [character validation](.workcache/cut8e/evidence.md), [floating card verification](.workcache/cut8f/evidence.md) and the [8G installed scorecard](.workcache/cut8g/evidence.md). Keep installed acceptance open until the live tasks and sustained call pass.
 **Completion rule** — Record source checks, installed identity and live scenario outcomes separately. A green test run or health response alone cannot close a live scenario. The end goal is one hour of independent and collaborative desktop work in a call with no silent failures, duplicated actions or unwanted conversations.
 
 ## Cut 8 build order
@@ -54,17 +54,21 @@ This is the execution order for Stage 6B. The [00–14 roadmap](#original-0014-r
 
 ### 8E · Build one real-time character, then the cast
 
-- [ ] Make one full-body 3D character from the original M9R reference. Validate the translucent surface, glowing eyes, small visible sculpted mouth and silhouette in portrait and face crops before adapting the rig to the other two agents. Use Visi as a gesture reference only.
-- [ ] Reuse the [60 Hz speaker-tagged worklet](pill/src/core/mic-worklet.js#L19) and [existing jaw and gaze signals](pill/src/views/call-characters.ts#L33). Add blink, breath, listening, thinking, interruption, work and completion. Use alignment where available. Apply gentle, staggered glances toward a sustained speaker and respect reduced motion.
-- [ ] Verify one identity per face, voice and task through rapid handoffs. Measure three characters in WebView2. Keep audio independent of rendering and recover from lost graphics context. Enable Gemini and Hermes only after artwork and distinct voice profiles are assigned.
+- [x] Make one full-body 3D character from the original M9R reference. Validate the translucent surface, glowing eyes, small visible sculpted mouth and silhouette in portrait and face crops before adapting the rig to the other two agents. Use Visi as a gesture reference only.
+- [x] Reuse the [60 Hz speaker-tagged worklet](pill/src/core/mic-worklet.js#L19) and [existing jaw and gaze signals](pill/src/views/call-characters.ts#L33). Add blink, breath, listening, thinking, interruption, work and completion. Use alignment where available. Apply gentle, staggered glances toward a sustained speaker and respect reduced motion.
+- [x] Verify one identity per face, voice and task through rapid handoffs. Measure three characters in WebView2. Keep audio independent of rendering and recover from lost graphics context. Enable Gemini and Hermes only after artwork and distinct voice profiles are assigned.
+
+**Development checkpoint** — [Replay the cast offline](.workcache/cut8e/Meet%20the%20team.html) or [watch the recording](.workcache/cut8e/M9R-8E.mp4). Claude, Codex and OpenCode share one WebGL2 rig. The fourth palette remains unassigned. The isolated portrait run averaged 60.01 Hz. The production call still uses the in-composer row. Test the installed layouts in 8G.
 
 ### 8F · Ship two call views
 
-- [ ] **Focus** shows one full character with other participants as tappable faces. Manual focus stays pinned. Resize snaps to small, regular or large, approximately 188 × 320, 272 × 470 and 412 × 708 logical pixels. Keep speaker, mic and hang-up icons reachable at every size.
-- [ ] **Compact** shows animated faces, speaker, elapsed time, mute and hang-up. A labeled, keyboard-accessible top-right button switches views in one action. Keep conversation history in the Notch. Remove the duplicate in-composer cast once the new surface works. No vertical panel.
-- [ ] Mic mute disables capture. Speaker mute silences playback and keeps text visible. A muted or disconnected speaker must never strand the room waiting for an audio acknowledgement. Pinning a face changes the view only. Recipient selection still belongs to the owner.
-- [ ] **Placement** uses a tightly bounded call surface sharing the existing session. Snap the group to the nearest of four monitor work-area corners on release. Retain size, corner and mode. Handle taskbar, Notch collisions, DPI and monitor removal. No edge centers or free resting positions.
-- [ ] Repeat 8A hit tests beside both views and between visible controls. Verify that moving, focusing, muting, collapsing the Notch and toggling modes never creates another mic, audio stream or provider turn.
+- [x] **Focus** shows one full character with other participants as tappable faces. Manual focus stays pinned. Resize snaps to small, regular or large, approximately 188 × 320, 272 × 470 and 412 × 708 logical pixels. Keep speaker, mic and hang-up icons reachable at every size.
+- [x] **Compact** shows animated faces, speaker, elapsed time, mute and hang-up. A labeled, keyboard-accessible top-right button switches views in one action. Keep conversation history in the Notch. Remove the duplicate in-composer cast once the new surface works. No vertical panel.
+- [x] Mic mute disables capture. Speaker mute silences playback and keeps text visible. A muted or disconnected speaker must never strand the room waiting for an audio acknowledgement. Pinning a face changes the view only. Recipient selection still belongs to the owner.
+- [x] **Placement** uses a tightly bounded call surface sharing the existing session. Snap the group to the nearest of four monitor work-area corners on release. Retain size, corner and mode. Handle taskbar, Notch collisions, DPI and monitor removal. No edge centers or free resting positions.
+- [x] Repeat 8A hit tests beside both views and between visible controls. Verify that moving, focusing, muting, collapsing the Notch and toggling modes never creates another mic, audio stream or provider turn.
+
+**Development checkpoint** — [Try the call card offline](.workcache/cut8f/Try%20the%20call%20card.html). Drag the character to move the card. Click or drag the lower grip for Small, Regular or Large. Use the top-right button to switch views and tap a face to pin it. With a card button focused, Alt + an arrow key moves to the corresponding side. [Development evidence](.workcache/cut8f/evidence.md) covers the isolated call and native hit tests. Physical multi-display removal and installed acceptance remain for 8G.
 
 ### 8G · Installed acceptance
 

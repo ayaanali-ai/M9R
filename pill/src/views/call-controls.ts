@@ -1,9 +1,59 @@
 import { tauriInvoke } from "../shells/desktop";
-import { callCharacters } from "./call-characters";
-import { voiceMotion, calling, startCall, disconnectVoice, muteCall, voiceTelemetry } from "../core/live-call";
+import { callChannel } from "./call-dock";
+import {State} from "../core/state";
+import { voiceMotion, calling, startCall, disconnectVoice, muteCall, muteSpeaker, callSettings, voiceTelemetry } from "../core/live-call";
 import { h, svg } from "./dom";
 
-export function callControls(bar:HTMLElement,onHeightChange:()=>void,selected:()=>string[],all:()=>string[],send:(text:string,to:string[])=>Promise<unknown>,notice:(text:string,bad:boolean)=>void){
+export type Presentation=NonNullable<ReturnType<typeof callSettings>> & {
+  members:string[]; origin:number; motion:typeof voiceMotion; readyAt?:number; speaker?:string; retry?:boolean;
+  tasks:{name:string;activeTaskId?:string;runState:string}[];
+  receipts:{from?:string;completedTaskId?:string}[];
+};
+// Only the Notch owns audio and task state. No message text, credentials or PCM cross this channel.
+export function shareCall(members:string[]){
+  const {id}=callSettings()!;
+  const channel=new BroadcastChannel(callChannel);
+  const view:Presentation={...callSettings()!,members,origin:performance.timeOrigin,motion:voiceMotion,tasks:[],receipts:[]};
+  const publish=()=>{
+    const settings=callSettings();
+    if(settings?.id===id)channel.postMessage(Object.assign(view,settings));
+  };
+  const activity=()=>{
+    view.tasks=State.tasks.filter(t=>members.includes(t.name)).map(({name,activeTaskId,runState})=>({name,activeTaskId,runState}));
+    const receipts=new Map<string,string>();
+    for(const {from,completedTaskId} of State.chatHistory){
+      if(from&&members.includes(from)&&completedTaskId)receipts.set(from,completedTaskId);
+    }
+    view.receipts=Array.from(receipts,([from,completedTaskId])=>({from,completedTaskId}));
+  };
+  const update=(e:Event)=>{
+    const {readyAt,activeSpeaker,retry,speakingState}=(e as CustomEvent).detail;
+    view.readyAt=readyAt;
+    view.retry=retry;
+    view.speaker=speakingState==="speaking"?activeSpeaker:undefined;
+    publish();
+  };
+  channel.onmessage=({data})=>{
+    if(data?.action==="ready")return publish();
+    if(data?.id!==id||callSettings()?.id!==id)return;
+    if(data.action==="end")return disconnectVoice();
+    if(data.action==="mic")muteCall();
+    if(data.action==="speaker")muteSpeaker();
+    publish();
+  };
+  const unsubscribe=State.subscribe(activity);
+  activity();publish();
+  voiceTelemetry.addEventListener("motion",publish);
+  voiceTelemetry.addEventListener("frame",update);
+  return ()=>{
+    unsubscribe();
+    voiceTelemetry.removeEventListener("motion",publish);
+    voiceTelemetry.removeEventListener("frame",update);
+    channel.postMessage({id,ended:true});channel.close();
+  };
+}
+
+export function callControls(selected:()=>string[],all:()=>string[],send:(text:string,to:string[])=>Promise<unknown>,notice:(text:string,bad:boolean)=>void){
  const host=tauriInvoke();
  if(!host || !location.pathname.endsWith("/") && !location.pathname.endsWith("index.html"))return null;
  const invoke=host;
@@ -22,6 +72,7 @@ export function callControls(bar:HTMLElement,onHeightChange:()=>void,selected:()
    row.replaceChildren(open);
  };
  function begin(group:boolean){
+   if(calling())return;
    const members=group?(selected().length>1?selected():all()):selected().slice(0,1);
    if(members.length<(group?2:1)){notice("Choose "+(group?"two agents":"an agent")+" first.",true);return;}
    let started:number|undefined;
@@ -29,32 +80,22 @@ export function callControls(bar:HTMLElement,onHeightChange:()=>void,selected:()
      const s=started===undefined?0:Math.floor((performance.now()-started)/1000);
      return Math.floor(s/60)+":"+String(s%60).padStart(2,"0");
    };
-   const mute=button("Mute",()=>{mute.textContent=muteCall()?"Unmute":"Mute";mute.setAttribute("aria-label",mute.textContent);});
-   const status=h("span",{class:"call-state",role:"status",text:"Calling…"});
-   const update=(event:Event)=>{
-     const {speakingState:state,activeSpeaker,retry,readyAt}=(event as CustomEvent).detail;
-     started??=readyAt;
-     const label=state==="speaking"?`Speaking · ${activeSpeaker??"agent"}`:state==="transcribing"?"Transcribing":
-       state==="thinking"?"Thinking":retry?"Please repeat":mute.textContent==="Unmute"?"Muted":"Listening";
-     const line=elapsed()+" · "+label;
-     if(status.textContent!==line)status.textContent=line;
-   };
+   const update=(event:Event)=>{started??=(event as CustomEvent).detail.readyAt;};
    const warn=(e:Event)=>notice("ElevenLabs unavailable for "+(e as CustomEvent).detail+" · Using local voice",true);
    voiceTelemetry.addEventListener("fallback",warn);
    voiceTelemetry.addEventListener("frame",update);
-   const cast=callCharacters(members,voiceMotion);
-   const panel=h("div",{class:"voice-bar call-panel"},cast.canvas,status,mute,button("End",disconnectVoice));
-   row.replaceChildren();
-   bar.before(panel);
-   onHeightChange();
+   const end=button("End call",disconnectVoice);
+   end.replaceChildren(svg("M2 16c0-10 20-10 20 0h-6v-3c-2-1-6-1-8 0v3z",16,{fill:"#ff4657"}));
+   row.replaceChildren(end);
    startCall(group?"huddle":"solo",members,invoke,send,error=>{
      voiceTelemetry.removeEventListener("fallback",warn);
      voiceTelemetry.removeEventListener("frame",update);
-     cast.stop();panel.remove();reset();onHeightChange();
+     stop();reset();
      if(error){notice(error,true);return;}
      const summary=h("span",{class:"call-ended",role:"status",text:elapsed()+" · Call ended"});
      row.append(summary);setTimeout(()=>summary.remove(),3500);
    });
+   const stop=shareCall(members);
  }
  reset();
  window.addEventListener("pagehide",()=>{if(calling())disconnectVoice();});

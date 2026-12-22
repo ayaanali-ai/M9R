@@ -14,6 +14,7 @@ mod overlay_diagnostics;
 #[cfg(windows)]
 mod owner_capture;
 mod render_surface;
+mod call_card;
 mod notch_shape;
 #[cfg(windows)]
 mod submit_focus;
@@ -439,6 +440,7 @@ fn pill_set_rect(window: WebviewWindow, x: f64, y: f64, width: f64, height: f64,
     next.position(position, scale);
     drop(next);
     render_surface::changed(&window);
+    call_card::changed(window.app_handle());
     Ok(())
 }
 
@@ -1712,6 +1714,9 @@ fn reassert_visible_overlay_z_order(app: &AppHandle) {
     if let Some(pill) = app.get_webview_window(PILL) {
         if let Ok(hwnd) = pill.hwnd() { unsafe { raise(hwnd.0 as isize, flags); } }
     }
+    if let Some(card) = app.get_webview_window("call") {
+        if let Ok(hwnd) = card.hwnd() { unsafe { raise(hwnd.0 as isize, flags); } }
+    }
 }
 
 #[cfg(not(windows))]
@@ -1810,6 +1815,7 @@ fn toggle_pill(app: &AppHandle) {
         } else {
             let _ = w.show();
         }
+        call_card::changed(app);
         if let Ok(snapshot) = app.state::<ScreenGlowState>().0.lock().map(|state| state.clone()) {
             let _ = apply_screen_glow_window(app, &snapshot);
         }
@@ -1998,7 +2004,7 @@ fn main() {
         // merged-feed, provider-session linking, or compatibility decision
         // commands to the production window; those paths could resurrect
         // historical provider/session state after a restart.
-        .invoke_handler(tauri::generate_handler![render_surface::render_folder, render_surface::render_access, render_surface::render_snap, render_surface::render_window, resize_pill, read_pill_state, send_message, select_model, set_owner_work_mode, voice_control, voice_transcribe, synthesis::voice_synthesize, pill_decide, save_memory, dismiss_task, undo_task, reconnect_provider, connect_provider, start_dictation, stop_dictation, log_debug, pill_set_rect, pill_set_focus, pill_renderer_pulse, open_microphone_settings, open_app_window, app_window_action, open_output_reference, save_settings, load_settings, read_screen_glow, set_screen_glow, set_annotation_layer, spatial_cursor, check_for_update, apply_update])
+        .invoke_handler(tauri::generate_handler![call_card::call_place, render_surface::render_folder, render_surface::render_access, render_surface::render_snap, render_surface::render_window, resize_pill, read_pill_state, send_message, select_model, set_owner_work_mode, voice_control, voice_transcribe, synthesis::voice_synthesize, pill_decide, save_memory, dismiss_task, undo_task, reconnect_provider, connect_provider, start_dictation, stop_dictation, log_debug, pill_set_rect, pill_set_focus, pill_renderer_pulse, open_microphone_settings, open_app_window, app_window_action, open_output_reference, save_settings, load_settings, read_screen_glow, set_screen_glow, set_annotation_layer, spatial_cursor, check_for_update, apply_update])
         .setup(move |app| {
             // If no pill instance exists, the installer handoff can start this process. Exit
             // before creating the tray, heartbeat, feed watcher, or engine supervisor.
@@ -2008,6 +2014,11 @@ fn main() {
             }
             overlay_diagnostics::record("startup", serde_json::Value::Null);
             let window = app.get_webview_window(PILL).expect("pill window");
+            #[cfg(windows)]
+            if let Some(card) = app.get_webview_window("call") {
+                suppress_alt_menu::install(card.hwnd()?);
+                pill_hit::tool(&card)?;
+            }
             #[cfg(windows)]
             let included = owner_capture::set(app.handle(), load_saved(app.handle()).include_notch);
             #[cfg(not(windows))]
@@ -2149,17 +2160,24 @@ fn main() {
             match event {
                 WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. } if window.label() == PILL => {
                     let moved = NEXT.lock().ok().and_then(|mut next| next.position_event(event));
+                    call_card::changed(window.app_handle());
                     if let Some(pos) = moved {
                         if let Ok(size) = window.outer_size() {
                             save_position(window.app_handle(), pos.x + size.width as i32 / 2, pos.y);
                         }
                     }
                 }
+                WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. } if window.label()=="call" => {
+                    call_card::changed(window.app_handle());
+                }
                 WindowEvent::CloseRequested { api, .. } => {
                     if window.label() == PILL {
                         api.prevent_close();
                         overlay_diagnostics::record("pill-hidden", serde_json::json!({"reason":"window-close-request"}));
                         if window.is_visible().unwrap_or(false) { toggle_pill(window.app_handle()); }
+                    } else if window.label() == "call" {
+                        api.prevent_close();
+                        let _ = window.emit_to("call", "call-close", ());
                     } else if window.label() == APP_WINDOW {
                         // Closing the optional full app destroys its renderer;
                         // the tray or a later explicit launch can recreate it.

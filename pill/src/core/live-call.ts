@@ -18,6 +18,9 @@ export function preemptTyped(){
   live.interrupt(false);
 }
 export function calling(){return Boolean(live);}
+export function callSettings(){
+  return live && {id:live.callId,muted:live.muted,quiet:live.output.gain.value===0};
+}
 export function visibleThread<T extends {id:string;text:string}>(thread:T[],room?:Room){
   if(!live||!room?.pendingIds?.length||room.callId!==live.callId)return thread;
   const captions=live.captions;
@@ -28,7 +31,7 @@ export function playbackVoice(agentId:unknown, voiceId:unknown){
   const expected=voiceFor(agentId);
   return expected && expected===voiceId ? expected : undefined;
 }
-type Level={agent:string;id:string;rms:number;low:number;mid:number;high:number;at:number};
+type Level={agent:string;id:string;rms:number;low:number;mid:number;high:number;at:number;letter?:string};
 export const voiceMotion:{level?:Level;thinking?:string;interrupted?:string;until:number}={until:0};
 class Call {
   readonly callId=crypto.randomUUID();
@@ -42,6 +45,7 @@ class Call {
   workers=new Map<string,Worker>();
   playing=new Set<AudioBufferSourceNode>();
   bus=this.audio.createGain();
+  readonly output=this.audio.createGain();
   meter?:AudioWorkletNode;
   next=0;
   room?:Room;
@@ -72,7 +76,8 @@ class Call {
   readonly ended:(message?:string)=>void;
   constructor(mode:Mode,members:string[],invoke:Invoke,send:Call["send"],ended:Call["ended"]){
     this.mode=mode;this.members=members;this.invoke=invoke;this.send=send;this.ended=ended;
-    this.bus.connect(this.audio.destination);
+    this.output.connect(this.audio.destination);
+    this.bus.connect(this.output);
   }
   control(body:Record<string,unknown>){return this.invoke("voice_control",{body:body.voiceToken?body:{...body,callId:this.callId}});}
   stopRing?:()=>void;
@@ -131,7 +136,7 @@ class Call {
     stopSpeaking();
     await this.audio.resume();
     if(live!==this)return;
-    this.stopRing=ringback(this.audio);
+    this.stopRing=ringback(this.audio,this.output);
     const [config]=await Promise.all([this.control({mode:this.mode,members:this.members}),this.worker("vad"),
       this.audio.audioWorklet.addModule(new URL("./mic-worklet.js?no-inline",import.meta.url)),
       navigator.mediaDevices.getUserMedia({audio:{echoCancellation:{exact:true},noiseSuppression:true,channelCount:1}}).then(stream=>{
@@ -293,6 +298,7 @@ class Call {
       this.meter=undefined;
     }
     voiceMotion.level=undefined;
+    voiceTelemetry.dispatchEvent(new Event("motion"));
   }
   play(pcm:Float32Array,phrase?:string,alignment?:Alignment){
     const source=this.audio.createBufferSource();
@@ -313,7 +319,10 @@ class Call {
         const agent=this.room!.turn!.agent;
         const meter=this.meter=new AudioWorkletNode(this.audio,"m9r-level",{numberOfOutputs:0,processorOptions:{agent,id}});
         meter.port.onmessage=({data})=>{
-          if(this.meter===meter&&data.id===id&&data.agent===agent)voiceMotion.level={...data,at:performance.now()};
+          if(this.meter===meter&&data.id===id&&data.agent===agent){
+            voiceMotion.level={...data,at:performance.now(),letter:this.captions?.letter(this.audio.currentTime)};
+            voiceTelemetry.dispatchEvent(new Event("motion"));
+          }
         };
       }
       source.connect(this.meter);
@@ -351,7 +360,7 @@ class Call {
       this.bus.gain.setValueAtTime(1,t).linearRampToValueAtTime(0,t+ms/1000);
       for(const source of this.playing)source.stop(t+ms/1000);
       this.playing.clear();
-      this.bus=this.audio.createGain();this.bus.connect(this.audio.destination);
+      this.bus=this.audio.createGain();this.bus.connect(this.output);
       this.next=0;
   }
   frame(audio:Float32Array,score:number){
@@ -442,3 +451,9 @@ export function startCall(mode:Mode,members:string[],invoke:Invoke,send:Call["se
   void call.start().catch(e=>call.close(String(e)));
 }
 export function muteCall(){live?.mute();return live?.muted;}
+export function muteSpeaker(){
+  if(!live)return;
+  const gain=live.output.gain;
+  gain.value=gain.value?0:1;
+  return gain.value===0;
+}
