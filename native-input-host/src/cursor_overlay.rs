@@ -1112,6 +1112,8 @@ pub mod win {
                             waypoint_ink(dib.as_ref().unwrap(),frame_bounds,agent));
                         protocol_line(&output, serde_json::json!({ "event": "ack", "requestId": request.request_id, "ok": painted,
                             "markerId": request.marker_id, "cmd": request.command,
+                            "paintedAgents":snapshot.iter().filter(|(_,agent)|!agent.motion.action.is_empty() &&
+                                waypoint_ink(dib.as_ref().unwrap(),frame_bounds,agent)).map(|(id,_)|id).collect::<Vec<_>>(),
                             "frames":request.frames,"spanMs":elapsed_ms(request.first.unwrap(),frame_presented_at),
                             "nativeApplyMs": elapsed_ms(request.queued_at, request.applied_at),
                             "nativeFrameWaitMs": elapsed_ms(request.applied_at, frame_started_at),

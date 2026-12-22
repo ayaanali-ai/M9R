@@ -1,9 +1,28 @@
 use super::*;
+use windows::Win32::UI::Accessibility::{TreeScope_Descendants,UIA_DocumentControlTypeId};
 use windows::Win32::{
     Foundation::{HWND, POINT},
     UI::WindowsAndMessaging::GetForegroundWindow,
 };
 
+fn lf(v:&str)->String{v.replace("\r\n","\n").replace('\r',"\n")}
+fn matches_text(v:&str,text:&str)->bool {
+    let (actual,wanted)=(lf(v),lf(text));
+    actual==wanted || actual.strip_suffix('\n')==Some(wanted.as_str())
+}
+pub(super) fn has_selection(el:&IUIAutomationElement)->Option<bool>{
+    use windows::Win32::UI::Accessibility::{IUIAutomationTextPattern,UIA_TextPatternId};
+    unsafe {
+        let ranges=el.GetCurrentPattern(UIA_TextPatternId).ok()?.cast::<IUIAutomationTextPattern>().ok()?.GetSelection().ok()?;
+        Some(ranges.Length().ok()?==1 && !ranges.GetElement(0).ok()?.GetText(1).ok()?.is_empty())
+    }
+}
+#[test]
+fn multiline_editor_evidence(){
+    assert!(matches_text("one\rtwo\r","one\r\ntwo"));
+    assert!(matches_text("one\r\ntwo","one\ntwo"));
+    assert!(!matches_text("one\rtwo","one\ntwo!"));
+}
 pub(crate) fn read(element: &IUIAutomationElement) -> Option<String> {
     super::editor_text(element, 32768)
 }
@@ -42,10 +61,10 @@ pub(crate) fn write(
                         return v == text
                             && element.CurrentHasKeyboardFocus().is_ok_and(|v| v.as_bool());
                     }
-                    v.trim_end_matches(['\r', '\n']) == text
+                    matches_text(&v,text)
                         || (Some(&v) != before.as_ref()
-                            && v.contains(text)
-                            && !before.as_ref().is_some_and(|s| s.contains(text)))
+                            && lf(&v).contains(&lf(text))
+                            && !before.as_ref().is_some_and(|s| lf(s).contains(&lf(text))))
                 }) {
                     return true;
                 }
@@ -70,7 +89,7 @@ pub(crate) fn write(
         if navigation || expected.is_some() {
             return Err("verified replacement unavailable".into());
         }
-        if !focus_within_foreground(hwnd, element) {
+        if GetForegroundWindow()!=hwnd || !focus_within_foreground(hwnd, element) {
             return Err("editor refused focus".into());
         }
         crate::win32::send_unicode_text(text, 0, || {
@@ -101,6 +120,23 @@ pub(crate) fn checked(
         let _apartment = ComApartment;
         let automation = create_non_focusing_automation().map_err(err)?;
         let walker = automation.ControlViewWalker().map_err(err)?;
+        if GetForegroundWindow()!=hwnd {
+            // Covered editors must be resolved under the authenticated HWND, never by screen point.
+            let root=automation.ElementFromHandle(hwnd).map_err(err)?;
+            for ty in [UIA_DocumentControlTypeId,UIA_EditControlTypeId,UIA_ComboBoxControlTypeId] {
+                let cond=automation.CreatePropertyCondition(UIA_ControlTypePropertyId,
+                    &windows::Win32::System::Variant::VARIANT::from(ty.0)).map_err(err)?;
+                let rows=root.FindAll(TreeScope_Descendants,&cond).map_err(err)?;
+                for i in 0..rows.Length().map_err(err)?.min(256){
+                    let el=rows.GetElement(i).map_err(err)?;
+                    if element_runtime_id(&el).is_some_and(|v| json!(v).to_string()==key)
+                        && el.CurrentIsEnabled().map_err(err)?.as_bool() && !el.CurrentIsPassword().map_err(err)?.as_bool(){
+                        return apply(&el);
+                    }
+                }
+            }
+            return Err("covered editor identity changed".into());
+        }
         let mut element = automation.ElementFromPoint(POINT { x, y }).map_err(|e|crate::eyes::plan_error("ElementFromPoint",e))?;
         for depth in 0..=64 {
             if element.CurrentIsPassword().map_err(err)?.as_bool() {
@@ -114,7 +150,7 @@ pub(crate) fn checked(
             }
             element = walker.GetParentElement(&element).map_err(|e|crate::eyes::plan_error("GetParentElement",e))?;
         }
-        if GetForegroundWindow() != hwnd || !element.CurrentIsEnabled().map_err(err)?.as_bool() {
+        if !element.CurrentIsEnabled().map_err(err)?.as_bool() {
             return Err("editor no longer active".into());
         }
         apply(&element)

@@ -67,7 +67,7 @@ export function stageBrowserKind(executable: string): StageBrowserKind | undefin
   // These are the browser adapters with a supported personal-profile launch flag.
   const name = win32.basename(executable).toLowerCase();
   if (name === "chrome.exe") return "chrome";
-  if (name === "msedge.exe") return "msedge";
+  if (name === "msedge.exe" || executable.toLowerCase()==="edge.exe") return "msedge";
   return undefined;
 }
 
@@ -103,6 +103,10 @@ function normalizeWindowsImagePath(value: string): string {
   return win32.normalize(value).toLowerCase();
 }
 
+function sameHandle(a:string,b:string){
+  try {return BigInt(a)===BigInt(b);}catch{return a.toLowerCase()===b.toLowerCase();}
+}
+
 /**
  * Select among windows that have already passed exact app identity matching.
  * The foreground HWND is the owner's active choice when it belongs to the
@@ -112,13 +116,18 @@ function normalizeWindowsImagePath(value: string): string {
  */
 export function selectTargetAppWindow<T extends StageAppWindowCandidate>(
   candidates: readonly T[],
-  foreground?: { pid: number; windowId: string; visible?: boolean; minimized?: boolean },
+  foreground?: { pid: number; windowId: string; visible?: boolean; minimized?: boolean }, requireActive=false,
 ): T | undefined {
   if (foreground && foreground.visible !== false && foreground.minimized !== true) {
     const active = candidates.find((candidate) => candidate.pid === foreground.pid
-      && candidate.windowId.toLowerCase() === foreground.windowId.toLowerCase());
+      && sameHandle(candidate.windowId,foreground.windowId));
     if (active) return active;
+    if(requireActive){
+      const sameProcess=candidates.filter(w=>w.pid===foreground.pid);
+      if(sameProcess.length===1 && candidates.every(w=>w.title && w.title===sameProcess[0]!.title))return sameProcess[0];
+    }
   }
+  if(requireActive && candidates.length>1)return undefined;
   return [...candidates].sort((left, right) => {
     if (left.zOrder !== undefined && right.zOrder !== undefined && left.zOrder !== right.zOrder) return left.zOrder - right.zOrder;
     const leftZ = left.zIndex === undefined ? null : Number(left.zIndex);
@@ -168,6 +177,15 @@ export async function resolveStageLaunchApp(appId: string, input: {
   const env = input.env ?? process.env;
   // Selection only. A live exact system image needs no launcher or package lookup.
   const browser=stageBrowserKind(appId.toLowerCase().endsWith(".exe")?appId:appId+".exe");
+  if(input.existingWindows && /^notepad(?:\.exe)?$/i.test(appId) && env.ProgramFiles){
+    const base=win32.join(env.ProgramFiles,"WindowsApps");
+    const images=new Set(input.existingWindows.flatMap(({processPath:p})=>p &&
+      /^Microsoft\.WindowsNotepad_[\d.]+_(?:x64|x86|arm64)__8wekyb3d8bbwe\\Notepad\\Notepad\.exe$/i.test(win32.relative(base,p))?[p]:[]));
+    if(images.size===1){
+      const executable=[...images][0]!;
+      return {executable,args:[],windowExecutablePath:executable};
+    }
+  }
   if(input.existingWindows && browser && win32.basename(appId)===appId){
     const relative=browser==="chrome"?String.raw`Google\Chrome\Application\chrome.exe`:String.raw`Microsoft\Edge\Application\msedge.exe`;
     const paths=[env.ProgramFiles,env["ProgramFiles(x86)"]].flatMap(dir=>dir?[win32.join(dir,relative).toLowerCase()]:[]);
@@ -187,7 +205,7 @@ export async function resolveStageLaunchApp(appId: string, input: {
   // activation route. Ask the installed-app inventory first for names; only an
   // explicit absolute executable path keeps the direct route authoritative.
   const explicitPath = isAbsolute(appId) || win32.isAbsolute(appId);
-  const installed = explicitPath ? undefined : await input.discoverInstalledApp(appId);
+  const installed = explicitPath ? undefined : await input.discoverInstalledApp(appId.toLowerCase()==="edge"?"msedge":appId);
   if (installed) return installed;
   const packageShim = direct !== undefined && isPackageManagerShimPath(direct.executable, env);
   if (direct && !packageShim) return direct;
@@ -280,7 +298,7 @@ function pathCandidates(id: string, env: Record<string, string | undefined>): st
 export function resolveUnlistedStageApp(appId: string, input: { allowAbsolutePath: boolean; env?: Record<string, string | undefined>; exists?: (path: string) => boolean } = { allowAbsolutePath: false }): ResolvedUnlistedApp {
   const env = input.env ?? process.env;
   const exists = input.exists ?? existsSync;
-  appId = appId.trim();
+  appId = appId.trim().toLowerCase()==="edge" ? "msedge" : appId.trim();
   for (const candidate of pathCandidates(appId, env)) {
     if (!exists(candidate)) continue;
     return { ...resolvedStageAppShape(candidate), wellKnown: true };

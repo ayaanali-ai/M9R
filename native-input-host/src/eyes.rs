@@ -321,21 +321,11 @@ mod plan;
 #[path="browser_plan.rs"]
 mod browser;
 #[path="waypoint.rs"] pub(crate) mod waypoint;
-fn navigate_omnibox(hwnd: HWND, pid: u32, url: &str, epoch: u64) -> Result<(), String> {
-    let ready=|| focus(hwnd,pid).is_some() && crate::win32::physical_input_epoch().ok()==Some(epoch);
-    let chord=|keys:&[&str]| {
-        if !ready(){return Err("browser lost focus or owner input".to_string());}
-        crate::win32::send_key_combo(&crate::win32::key_specs_for_names(keys)?).map_err(|e|e.message)
-    };
-    chord(&["Ctrl","L"])?;
-    waypoint::omnibox();
-    if !ready(){return Err("navigation interrupted after Ctrl+L".into());}
-    crate::win32::send_unicode_text(&format!("{url} "),0,ready).map_err(|e|e.message)?;
-    chord(&["Enter"])
-}
+#[path="omnibox.rs"] mod omnibox;
+use omnibox::navigate_omnibox;
+#[cfg(test)] use omnibox::confirm_address;
 
 fn dispatch(hwnd: HWND, pid: u32, step: &Step) -> Result<(), String> {
-    let focused = focus(hwnd, pid).ok_or("lost foreground")?;
     match *step {
         Step::Resolve(_) | Step::BrowserAddress(_) => Err("unresolved step".into()),
         Step::Target(x,y,ref key,lines) => crate::shell_accessibility::editor::checked(hwnd,x,y,key,|element| {
@@ -354,7 +344,7 @@ fn dispatch(hwnd: HWND, pid: u32, step: &Step) -> Result<(), String> {
         }
         Step::Move(x, y) => crate::win32::post_move(hwnd.0 as _, pid, x, y).map_err(|e| e.message),
         Step::Key(key) => unsafe {
-            let target = Some(HWND(focused as _));
+            let target = Some(HWND(focus(hwnd,pid).ok_or("lost foreground")? as _));
             PostMessageW(target, WM_KEYDOWN, WPARAM(key as _), LPARAM(1))
                 .map_err(|e|plan_error("PostMessageW key down",e))?;
             PostMessageW(target, WM_KEYUP, WPARAM(key as _), LPARAM(0xc0000001u32 as _))
@@ -493,7 +483,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
             return Ok(());
         }
-        let mut focused = focus(hwnd, pid);
+        let focused = focus(hwnd, pid);
         let mut rect = RECT::default();
         unsafe {
             DwmGetWindowAttribute(
@@ -535,19 +525,13 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 true
             };
             let expired = start.elapsed().as_millis() >= v["timeoutMs"].as_u64().unwrap_or(3000) as u128;
-            if focused.is_none() && unsafe { GetForegroundWindow() } == hwnd && !expired {
-                std::thread::sleep(Duration::from_millis(20));
-                focused = focus(hwnd, pid);
-            }
-            if matched || expired || focused.is_none() {
+            if matched || expired {
                 let at = ms();
                 let mut sent = 0;
                 let mut attempted=false;
                 let mut details=json!({});
                 let result = if expired {
                     Err("watch expired".to_string())
-                } else if focused.is_none() {
-                    Err("lost foreground".to_string())
                 } else {
                     let deadline = *start + Duration::from_millis(v["timeoutMs"].as_u64().unwrap_or(2000).min(if v["steps"].as_array().and_then(|a|a.last()).is_some_and(|s|s["playFirstVideo"]==true){18000}else{10000}));
                     let epoch=crate::win32::physical_input_epoch()?;

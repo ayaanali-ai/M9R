@@ -141,3 +141,19 @@ test("packaged Windows apps bind only the ApplicationFrameHost window with the e
   assert.equal(stageWindowMatchesApp({ pid: 46, windowId: "0x5", appName: "Notepad.exe", processPath: "C:\\Windows\\System32\\notepad.exe", title: "Notepad", width: 800, height: 600 }, packagedNotepad), false,
     "the legacy same-named executable cannot impersonate the packaged app");
 });
+
+test("Cut6 edge selects the installed msedge image",async()=>{
+ const path="C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe";
+ const target=await resolveStageLaunchApp("edge",{env:{ProgramFiles:"C:\\Program Files"},existingWindows:[{processPath:path}],
+ resolveDirect:()=>{throw Error("no alias");},discoverInstalledApp:async()=>undefined});
+ assert.equal(target.windowExecutablePath,path);
+});
+
+test("Cut6 exact packaged Notepad selection skips app inventory without trusting arbitrary images",async()=>{
+ const path="C:\\Program Files\\WindowsApps\\Microsoft.WindowsNotepad_11.2501.2.0_x64__8wekyb3d8bbwe\\Notepad\\Notepad.exe";
+ const input={env:{ProgramFiles:"C:\\Program Files"},resolveDirect:()=>({executable:"stub",args:[]}),discoverInstalledApp:async()=>undefined};
+ for(const p of [path,"C:\\Temp\\Notepad.exe"]){
+   const result=await resolveStageLaunchApp("notepad",{...input,existingWindows:[{processPath:p}]});
+   assert.equal(result.windowExecutablePath,p===path?path:undefined);
+ }
+});

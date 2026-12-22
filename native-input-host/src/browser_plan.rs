@@ -5,13 +5,17 @@ use windows::Win32::{System::Variant::VARIANT, UI::Accessibility::*};
 
 const HOME:&str="https://www.youtube.com/";
 const WATCH:&str="https://www.youtube.com/watch?v=";
+fn channel_page(url:&str)->bool{
+    url.strip_prefix("https://www.youtube.com/@").and_then(|p|p.strip_suffix("/videos"))
+       .is_some_and(|h|!h.is_empty() && h.bytes().all(|b|b.is_ascii_alphanumeric() || b"._-".contains(&b)))
+}
 pub(super) fn validate(items:&[Value])->Result<(),String>{
     if !items.iter().any(|s|s.get("playFirstVideo").is_some()){return Ok(());}
     let items=if items.len()==3 && items[0]["navigate"]==HOME {&items[1..]}else{items};
     if let [search,last]=items {
-        if last["playFirstVideo"]==true && last.as_object().is_some_and(|o|o.keys().all(|k|matches!(k.as_str(),"playFirstVideo"|"creator"|"freshness"|"theaterMode"))) && search["navigate"].as_str()
+        if last["playFirstVideo"]==true && last.as_object().is_some_and(|o|o.keys().all(|k|matches!(k.as_str(),"playFirstVideo"|"creator"|"freshness"|"theaterMode"))) && (search["navigate"].as_str()
             .and_then(|s|s.strip_prefix("https://www.youtube.com/results?search_query="))
-            .is_some_and(|q|!q.is_empty() && !q.contains(['&','#'])) {return Ok(());}
+            .is_some_and(|q|!q.is_empty() && !q.contains(['&','#'])) || last["freshness"]=="latest" && last["creator"].is_string() && search["navigate"].as_str().is_some_and(channel_page)) {return Ok(());}
     }
     Err("expected exact YouTube search before playback".into())
 }
@@ -30,6 +34,7 @@ fn video_id(url:&str)->Option<&str>{
     url.strip_prefix(WATCH)?.split('&').next().filter(|id|id.len()==11 && id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_'))
 }
 
+#[path="foreground_slice.rs"] mod slice;
 #[path="youtube.rs"] mod youtube;
 type Element=windows::core::AgileReference<IUIAutomationElement>;
 #[derive(Clone)]
@@ -83,13 +88,22 @@ impl Program {
     fn ready(&self)->Result<(),String>{
         if Instant::now()>=self.deadline {return Err("plan expired".into());}
         if crate::win32::physical_input_epoch()?!=self.epoch {return Err("owner input".into());}
-        focus(self.hwnd,self.pid).ok_or("lost foreground")?;
+        let mut pid=0;
+        if unsafe{GetWindowThreadProcessId(self.hwnd,Some(&mut pid))}==0 || pid!=self.pid {
+            return Err("window identity changed".into());
+        }
         Ok(())
     }
 
 
+    fn current_page(&self)->Option<String>{
+        let client=crate::shell_accessibility::create_non_focusing_automation().ok()?;
+        let root=unsafe{client.ElementFromHandle(self.hwnd)}.ok()?;
+        let cache=unsafe{client.CreateCacheRequest()}.ok()?;
+        value(&foreground::visible_document(&client,&root,&cache,Some(Duration::from_millis(200))).ok()?)
+    }
     pub fn step(&self,s:&Step,video:bool,details:&mut Value,attempted:&mut bool)->Result<(),String>{
-        let Self{hwnd,pid,epoch,..}=*self;
+        let Self{hwnd,pid,..}=*self;
         self.ready()?;
         let browser=crate::windows_stage::platform::chromium(pid);
         if let Step::Resolve(v)=s {
@@ -98,9 +112,13 @@ impl Program {
                 return self.watch(url.as_str().ok_or("missing search")?,v,details);
             }
             if let Some(url)=v["navigate"].as_str().filter(|_|browser){
+                let prior=if video {self.current_page()}else{None};
                 *attempted=true;
-                navigate_omnibox(hwnd,pid,url,epoch)?;
+                let start=Instant::now();
+                self.navigate(url)?;
+                details["inputDispatchMs"]=json!(start.elapsed().as_millis());
                 if video {
+                    details["previous"]=json!(prior);
                     if url==HOME {self.watch(url,&Value::Null,details)?;}
                     else {details["search"]=json!(url);}
                 }
@@ -121,6 +139,10 @@ impl Program {
                 Step::BrowserAddress(_) =>return Err("not a browser window".into()),
                 _=>()
             }
+            let _guard=match action {
+                Step::Type(..)|Step::Click(..)|Step::Move(..)=>None,
+                _=>Some(self.acquire()?),
+            };
             *attempted=true;
             dispatch(hwnd,pid,&action)?;
         }

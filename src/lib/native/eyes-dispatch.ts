@@ -124,7 +124,7 @@ export function eyesDispatch(deps:{
           return {ok:true,sent,attempted};
         };
         let reply:Record<string,unknown>&{ok:boolean};
-        const skill=await prepareSkill(host.root,v,{handle:identity.handle,goal:task.goal});
+        const skill=await prepareSkill(host.root,v,{handle:identity.handle,goal:task.goal,sessionId:identity.sessionId});
         try {
           const first=v.steps[0]!;
           if("reflex" in first){

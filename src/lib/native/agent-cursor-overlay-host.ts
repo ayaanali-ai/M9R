@@ -34,7 +34,7 @@ export interface AgentCursorOverlayHost {
 }
 
 type OverlayMessage = { event?: unknown; requestId?: unknown; ok?: unknown; markerId?: unknown; cmd?: unknown;
-  frames?:number; spanMs?:number; nativeApplyMs?: unknown; nativeFrameWaitMs?: unknown; nativePresentMs?: unknown; nativeTotalMs?: unknown };
+  paintedAgents?:string[]; frames?:number; spanMs?:number; nativeApplyMs?: unknown; nativeFrameWaitMs?: unknown; nativePresentMs?: unknown; nativeTotalMs?: unknown };
 type SpawnOverlay = typeof spawn;
 type OverlayChild = ChildProcessByStdio<Writable, Readable, Readable>;
 
@@ -292,7 +292,7 @@ export function createAgentCursorOverlayHost(input: {
           transportAndHostMs: Math.round(Math.max(0, elapsedMs - nativeTotalMs)) }),
         brokerHealth: recentBrokerHealth() });
     }
-    if(request.motion)frames.write(JSON.stringify({phase:"presentation",id,frames:message.frames,spanMs:message.spanMs})+"\n");
+    if(request.motion)frames.write(JSON.stringify({phase:"presentation",id,at:Date.now(),paintedAgents:message.paintedAgents,overlayPresentMs:message.nativePresentMs,frames:message.frames,spanMs:message.spanMs})+"\n");
     request.resolve(message.ok === true);
   }
 
@@ -443,10 +443,10 @@ export function createAgentCursorOverlayHost(input: {
       // an in-flight initial marker for one that was never requested.
       possiblyVisible.add(point.id);
       const event=point.action?{agentId:point.id,agentLabel:point.label,action:point.action,x:point.x,y:point.y,rect:point.rect}:undefined;
-      if(event)frames.write(JSON.stringify({phase:"waypoint",...event})+"\n");
+      if(event)frames.write(JSON.stringify({phase:"waypoint",at:Date.now(),...event})+"\n");
       return forMarker(point.id, async () => {
         const ok = await send({ cmd: "upsert", ...point,...event });
-        if(event)frames.write(JSON.stringify({phase:ok?"rendered":"dropped",...event})+"\n");
+        if(event)frames.write(JSON.stringify({phase:ok?"rendered":"dropped",at:Date.now(),...event})+"\n");
         if (ok) visible.add(point.id);
         return ok;
       });

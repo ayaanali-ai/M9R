@@ -3698,3 +3698,12 @@ test("system control rejects preflight without poisoning subsequent audio and me
   for(const r of requests)await driver.systemControl(r);
   assert.deepEqual(nativeFixture(root).calls.slice(1),requests.map(r=>({op:"systemControl",...r})));
 }));
+
+test("Cut6 explicit foreground scroll still uses one targeted wheel without pointer motion",async()=>withRoot(async root=>{
+ await registerStage(root);
+ const driver=createCuaStageDriver({stage:stageDependencies(root),skipNativeFixturePreload:true});
+ await driver.scrollDelta("stage",undefined,undefined,0,4,"line",undefined,{confirmFocusForeground:true,deliveryMode:"owner-preview"});
+ const ops=nativeFixture(root).calls.map(c=>c.op);
+ assert.equal(ops.filter(op=>op==="postScrollToWindow").length,1);
+ assert.ok(!ops.includes("sendScroll"));
+}));

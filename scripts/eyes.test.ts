@@ -349,3 +349,42 @@ test("foreground numbering survives reorder, emits only changed controls and rej
   f.update({window:{...win,pid:8},controls:[save]});
   assert.throws(()=>f.center(1,win));
 });
+
+test("three providers own separate HWNDs with independent pending points and cancellation",async()=>{
+ const root=createTestFixtureRoot("m9r-three-"),store=createLocalStore(root);
+ const host=createEyesHost("fixture",store,()=>spawn(process.execPath,["-e",`
+   console.log('{"window":{}}');
+   require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
+    const {id}=JSON.parse(line);console.log(JSON.stringify({point:[42,87],action:"click"}));
+    console.log(JSON.stringify({id,ok:true}));
+   })`]));
+ try {
+   const tasks=["codex","claude","opencode"].map((to,i)=>({to,id:"T"+i,ownerRequestId:"room"}));
+   const sessions=tasks.map((t,i)=>host.start(t as never,{windowId:String(10+i),pid:i+21,processGeneration:"1"},t.to,true));
+   assert.throws(()=>host.start(tasks[1] as never,{...sessions[0]!.target,windowId:"0xa"},"busy",true));
+   const points:string[]=[];
+   await Promise.all(sessions.map(async(l,i)=>{
+     assert.equal(host.session(tasks[i] as never),l);
+     assert.ok((await l.started).ok);
+     assert.ok((await l.submit(reflexSchema.parse({operationId:"op-123456",steps:[{click:[42,87]}]}),l.owner,()=>{points.push(l.app);})).ok);
+   }));
+   assert.deepEqual(points.sort(),["claude","codex","opencode"]);
+   host.stopTask("T1");
+   assert.throws(()=>host.session(tasks[1] as never));
+   assert.equal(host.session(tasks[2] as never),sessions[2]);
+ }finally{host.close();store.close();removeTestFixtureRoot(root);}
+});
+
+test("Cut6 only reuse the exact verified channel during the same latest session",async()=>{
+ const root=createTestFixtureRoot("cut6-");
+ try{
+  const {prepareSkill}=await import("../src/lib/native/jit-skill-cache");
+  const get=(name:string)=>prepareSkill(root,reflexSchema.parse({appId:"chrome",operationId:"warm-video",steps:[
+    {navigate:"https://www.youtube.com/results?search_query="+name},{playFirstVideo:true}]}),{goal:"latest",handle:"codex"});
+  const page=proof.timings.channel+"/videos";
+  const cold=await get("creator");
+  await cold!.settle({...proof,timings:{...proof.timings,latest:true,channelPage:page}});
+  assert.equal(Reflect.get((await get("creator"))!.steps[0]!,"navigate"),page);
+  assert.equal(Reflect.get((await get("other"))!.steps[0]!,"navigate"),"https://www.youtube.com/results?search_query=other");
+ }finally{removeTestFixtureRoot(root);}
+});

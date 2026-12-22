@@ -917,8 +917,6 @@ fn walk_window_element(
                 .map(|read_only| !read_only.as_bool())
                 .unwrap_or(false)
         });
-        // Readability is advertised separately from editability. Password
-        // controls are never exposed to the targeted read path.
         let supports_read_value = (value_pattern.is_some()
             || unsafe { element.GetCachedPatternAs::<windows::Win32::UI::Accessibility::IUIAutomationTextPattern>(
                 windows::Win32::UI::Accessibility::UIA_TextPatternId) }.is_ok())
@@ -951,6 +949,7 @@ fn walk_window_element(
             "actions": { "invoke": supports_invoke, "select": supports_select, "toggle": supports_toggle, "legacy": supports_legacy, "setValue": supports_value, "readValue": supports_read_value, "scroll": supports_scroll },
             "scroll": scroll_state,
         }));
+        if !passive && focused && supports_read_value && supports_value && editor::has_selection(element)==Some(true) { elements[own_index]["textSelection"]=json!(true); }
         if value_hidden { elements[own_index]["valueRedacted"] = json!(true); }
         if let Some(value) = field_value { elements[own_index]["value"] = json!(value); }
     }

@@ -156,6 +156,11 @@ fn upload_link(client:&IUIAutomation,doc:&IUIAutomationElement,title:&str)->Opti
         (1..links.Length().ok()?.min(8)).filter_map(|i|links.GetElement(i).ok()).find(matching)
     }
 }
+fn destination(actual:&str,expected:&str,previous:&str)->Result<bool,String>{
+    if actual==expected {return Ok(true);}
+    if actual.is_empty() || actual==previous || actual=="about:blank" {return Ok(false);}
+    Err("navigation mismatch: unexpected destination host or URL".into())
+}
 impl Program {
     pub(super) fn watch(&self,expected:&str,step:&Value,details:&mut Value)->Result<(),String>{
         let client=crate::shell_accessibility::create_non_focusing_automation().map_err(|e|plan_error("YouTube UIA",e))?;
@@ -164,16 +169,35 @@ impl Program {
         let start=Instant::now();
         let latest=step["freshness"]=="latest";
         let theater=step["theaterMode"]==true;
-        let mut videos:Option<String>=None;
+        let mut videos=channel_page(expected).then(||expected.to_string());
+        if videos.is_some(){details["channelPage"]=json!(expected);}
+        let prior=details["previous"].take();
+        let mut last_url=prior.as_str();
+        let mut waiting=Instant::now();
+        let mut loaded=false;
+        let mut uia=Duration::ZERO;
+        let mut load=Duration::ZERO;
+        let mut work;
         let mut picked:Option<(String,String,String)>=None;
         let mut changed_mode=false;
         let mut selected_latest=false;
         let mut stage="search";
         details["mismatches"]=json!(0);
         loop {
+            work=Instant::now();
             self.ready().map_err(|e|format!("{e} waiting for {stage}"))?;
             if let Ok(doc)=foreground::visible_document(&client,&root,&cache,Some(Duration::from_millis(300))){
                 let url=value(&doc).unwrap_or_default();
+                if picked.is_none() && (!loaded || !url.starts_with(HOME)) {
+                    if let Some(prev)=last_url {destination(&url,videos.as_deref().unwrap_or(expected),prev)?;}
+                    else if waiting.elapsed()>Duration::from_millis(800){destination(&url,expected,"")?;}
+                }
+                if !loaded && (if let Some((id,_,_))=&picked {video_id(&url)==Some(id.as_str())}
+                    else {url==videos.as_deref().unwrap_or(expected)}) {
+                    load+=waiting.elapsed();
+                    details["pageLoadMs"]=json!(load.as_millis());
+                    loaded=true;
+                }
                 let link=|class|find(&client,&doc,UIA_HyperlinkControlTypeId,UIA_ClassNamePropertyId,class);
                 let button=|label|find(&client,&doc,UIA_ButtonControlTypeId,UIA_NamePropertyId,label);
                 if step.is_null() && url==expected {
@@ -191,7 +215,7 @@ impl Program {
                                     details["mismatches"]=json!(1);
                                     if let Some(ref page)=videos{
                                         self.ready()?;
-                                        navigate_omnibox(self.hwnd,self.pid,page,self.epoch)?;
+                                        self.navigate(page)?;
                                     }
                                     return Err("Video identity or upload age mismatch. Inspect the channel before continuing.".into());
                                 }
@@ -218,6 +242,7 @@ impl Program {
                                     details["latest"]=json!(latest);
                                     details["theaterMode"]=json!(wide);
                                     details["playerMs"]=json!(start.elapsed().as_millis()-details["resultsMs"].as_u64().unwrap_or(0) as u128);
+                                    details["uiaReadMs"]=json!((uia+work.elapsed()).as_millis());
                                     return Ok(());
                                 }
                             }
@@ -232,12 +257,18 @@ impl Program {
                         waypoint::element(&el,"hover",0);
                         let page=format!("{creator}/videos");
                         self.ready()?;
-                        navigate_omnibox(self.hwnd,self.pid,&page,self.epoch)?;
+                        uia+=work.elapsed();
+                        let input=Instant::now();
+                        self.navigate(&page)?;
+                        details["inputDispatchMs"]=json!(details["inputDispatchMs"].as_u64().unwrap_or(0)+input.elapsed().as_millis() as u64);
+                        work=Instant::now();
+                        waiting=work;loaded=false;
+                        last_url=Some(expected);
                         details["channelPage"]=json!(page);
                         videos=Some(page);
-                        stage="Latest chip";
+                        stage="channel navigation";
                     }
-                }else if !step.is_null() && (if latest {videos.as_deref()==Some(url.as_str())}else{url==expected}) {
+                }else if !step.is_null() && (if latest {videos.as_deref()==Some(&url)}else{url==expected}) {
                     let candidate=if latest {
                         let chip=find(&client,&doc,UIA_TabItemControlTypeId,UIA_NamePropertyId,"Latest")
                             .or_else(||find(&client,&doc,UIA_ButtonControlTypeId,UIA_NamePropertyId,"Latest"))
@@ -283,14 +314,20 @@ impl Program {
                         if value(&doc).as_deref()!=Some(&url) || value(&el).as_deref()!=Some(&href){return Err("listing changed".into());}
                         self.ready()?;
                         waypoint::video(self.hwnd,&client,&el);
+                        uia+=work.elapsed();
+                        let input=Instant::now();
                         invoke(&el)?;
+                        details["inputDispatchMs"]=json!(details["inputDispatchMs"].as_u64().unwrap_or(0)+input.elapsed().as_millis() as u64);
+                        work=Instant::now();
+                        waiting=work;loaded=false;
                         details["resultsMs"]=json!(start.elapsed().as_millis());
                         picked=Some((id.to_string(),label,creator));
                         stage="video landing";
                     }
                 }
             }
-            std::thread::sleep(Duration::from_millis(45));
+            uia+=work.elapsed();
+            std::thread::sleep(Duration::from_millis(30));
         }
     }
 }
@@ -340,4 +377,18 @@ fn cut5_latest_grid_and_variants(){
     assert!(first_upload(&grid.replace("22h ago","6d ago"),None).is_none());
     assert!(first_upload(&grid.replace("22h ago",""),Some(true)).is_none());
     assert!(first_upload(&grid.replace("22h ago","6d ago"),Some(true)).is_none());
+}
+
+#[test]
+fn navigation_readback_and_wrong_host(){
+    let page="https://www.youtube.com/@creator/videos";
+    let prev="https://www.youtube.com/results?search_query=creator";
+    let entered=std::cell::Cell::new(false);
+    let bad=super::super::confirm_address(page,||Some(page[1..].to_owned()),||{entered.set(true);Ok(())});
+    assert!(bad.is_err() && !entered.get());
+    assert!(super::super::confirm_address(page,||Some(page.to_owned()),||Ok(())).is_ok());
+    assert_eq!(destination(prev,page,prev),Ok(false));
+    assert_eq!(destination(page,page,prev),Ok(true));
+    assert!(destination("https://www.google.com/search?q=ttps",page,prev).is_err());
+    assert!(destination("https://www.youtube.com.fake/@creator/videos",page,prev).is_err());
 }

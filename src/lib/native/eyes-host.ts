@@ -11,7 +11,8 @@ export function roomOf(task:Task){return task.ownerRequestId ?? task.broadcastId
 
 export function createEyesHost(executable:string,store:LocalStore,
   launch:(args:string[])=>ChildProcessWithoutNullStreams=args=>spawn(executable,args,{windowsHide:true})){
-  let current:ReturnType<typeof connect>|undefined;
+  const windows=new Map<bigint,ReturnType<typeof connect>>();
+  const pendingTask=()=>[...windows.values()].find(w=>w.pendingTask())?.pendingTask();
   const foreground=new Foreground();
   let monitor:ChildProcessWithoutNullStreams|undefined, retry:NodeJS.Timeout|undefined;
   let closed=false, request:{id:string;finish:(ok?:boolean,motion?:unknown)=>void}|undefined;
@@ -37,13 +38,13 @@ export function createEyesHost(executable:string,store:LocalStore,
         if(event?.id){if(request?.id===event.id)request?.finish(event.uncertain?undefined:event.ok===true,event.waypoint);return;}
         const delta=foreground.update(event);
       if(event?.refreshed)for(const notify of refreshed)notify();
-        if(delta)current?.world.publish({foreground:foreground.snapshot()});
+        if(delta)for(const current of windows.values())current.world.publish({foreground:foreground.snapshot()});
       }catch{child.kill();}
     });
     function lost(){
       if(child!==monitor)return;
       lines.close();monitor=undefined;request?.finish();foreground.update(null);
-      current?.world.publish({foreground:null});
+      for(const current of windows.values())current.world.publish({foreground:null});
       if(!closed)retry=setTimeout(follow,5000).unref();
     }
     child.stdin.on("error",()=>child.kill());
@@ -51,10 +52,11 @@ export function createEyesHost(executable:string,store:LocalStore,
   }
   const active=new Map<string,Task>();
   function update(){
-    if(!current)return;
+    for(const current of windows.values()){
     const {room,world}=current;
     world.publish({tasks:[...active.values()].filter(t=>roomOf(t)===room)
       .map(t=>({id:t.id,agent:t.to}))});
+    }
   }
   const unsubscribe=store.lifecycleEvents.subscribe({
     initialize({activeTaskIds}){for(const id of activeTaskIds){const task=store.getTask(id);if(task)active.set(id,task);}},
@@ -63,7 +65,7 @@ export function createEyesHost(executable:string,store:LocalStore,
         const t=store.getTask(event.taskId);
         if(event.kind==="task-ended"||event.kind==="authorization-revoked"||!t||!isTaskLifecycleActive(t)){
           active.delete(event.taskId);
-          if(current?.owner===event.taskId || current?.pendingTask()===event.taskId)current?.stop();
+          for(const w of windows.values())if(w.owner===event.taskId || w.pendingTask()===event.taskId)w.stop();
         }else active.set(event.taskId,t);
       }
       update();
@@ -82,7 +84,7 @@ export function createEyesHost(executable:string,store:LocalStore,
     function stop(){
       if(ended)return;
       ended=true;clearTimeout(startup);
-      if(current?.world===world)current=undefined;
+      windows.delete(BigInt(target.windowId));
       lines.close();child.kill();
       const failure={ok:false,error:"Capture stopped or window lost. A submitted batch may have partially executed. Reobserve before retrying."};
       ready(failure);pending?.finish(failure);
@@ -111,18 +113,19 @@ export function createEyesHost(executable:string,store:LocalStore,
         child.stdin.write(JSON.stringify({...v,id,pixel})+"\n");
       });
     }
-    return {world,owner:task.id,room,app,target,started,stop,submit,present:()=>pending?.point,pendingTask:()=>pending?.task};
+    return {world,once,owner:task.id,room,app,target,started,stop,submit,present:()=>pending?.point,pendingTask:()=>pending?.task};
   }
   return {
-    foreground,resolveControl,follow,root:store.root,pendingTask:()=>current?.pendingTask(),
+    foreground,resolveControl,follow,root:store.root,pendingTask,
     async local(command:string,target?:{pid:number;windowId:string},present?:PresentPoint){
       const child=monitor;
       if(closed || !child || request || !child.stdin.writable)return false;
       if(command==="prep")return child.stdin.write('{"prep":true}\n');
-      if(current?.pendingTask() && !target && !["mute","unmute","pause","play","skip ad","theater_mode","tab_refresh"].includes(command))return false;
+      if(pendingTask() && !target && !["mute","unmute","pause","play","skip ad","theater_mode","tab_refresh"].includes(command))return false;
       const id=randomUUID(),{window}=foreground.snapshot();
       if(target && (!window || window.pid!==target.pid || BigInt(window.windowId)!==BigInt(target.windowId)))return false;
-      const show=present??(current?.target.windowId===window?.windowId && current?.target.pid===window?.pid?current?.present():undefined);
+      const current=window && windows.get(BigInt(window.windowId));
+      const show=present??(current && current.target.pid===window?.pid?current.present():undefined);
       return new Promise<boolean>((resolve,reject)=>{
         const timer=setTimeout(()=>{child.kill();request?.finish();},target?500:1500);
         request={id,finish(ok,motion){
@@ -133,21 +136,28 @@ export function createEyesHost(executable:string,store:LocalStore,
         child.stdin.write(JSON.stringify({command,id,windowId:window?.windowId,pid:window?.pid,until:Date.now()+(target?95:500)})+"\n");
       });
     },
-    stopTask(id:string){if(current?.owner===id)current.stop();},
+    stopTask(id:string){for(const w of windows.values())if(w.owner===id)w.stop();},
     start(task:Task,target:Parameters<typeof connect>[1],app:string,once=false){
-      if(current)throw Error("A live window is already being observed");
-      current=connect(task,target,app,once);if(monitor)current.world.publish({foreground:foreground.snapshot()});update();return current;
+      const key=BigInt(target.windowId);
+      if(!once && [...windows.values()].some(w=>!w.once && w.owner===task.id))throw Error("Task already owns a capture");
+      if(closed || windows.has(key))throw Error("Window already owned or host closed");
+      const current=connect(task,target,app,once);
+      windows.set(key,current);
+      if(monitor)current.world.publish({foreground:foreground.snapshot()});update();return current;
     },
     session(task:Task){
-      if(!current||roomOf(task)!==current.room)throw Error("Start an authorized world for this owner request first");
+      const peers=[...windows.values()].filter(w=>w.room===roomOf(task));
+      const shared=peers.filter(w=>!w.once);
+      const current=peers.find(w=>w.owner===task.id && !w.once)??peers.find(w=>w.owner===task.id)??(shared.length===1?shared[0]:undefined);
+      if(!current)throw Error("Start an authorized world for this owner request first");
       return current;
     },
     cursor(agent:string,session:string,xy:[number,number]|null){
       foreground.cursor(agent,xy);
-      if(current && [...active.values()].some(t=>t.to===agent && roomOf(t)===current?.room &&
+      for(const current of windows.values())if([...active.values()].some(t=>t.to===agent && roomOf(t)===current.room &&
         (store.getTask(t.id)?.deliveredSession===session))) current.world.cursor(agent,xy);
     },
-    close(){closed=true;clearTimeout(retry);monitor?.kill();unsubscribe();current?.stop();}
+    close(){closed=true;clearTimeout(retry);monitor?.kill();unsubscribe();for(const w of windows.values())w.stop();}
   };
 }
 export type EyesHost=ReturnType<typeof createEyesHost>;

@@ -83,16 +83,6 @@ pub(super) fn verified(rect:&Value){
 pub(super) fn direct(x:i32,y:i32,action:&str){
     send(json!({"point":[x,y],"action":action}));
 }
-pub(super) fn omnibox(){
-    if let Ok(client)=crate::shell_accessibility::create_non_focusing_automation(){
-        if let Ok(focused)=unsafe{client.GetFocusedElement()}{
-            if unsafe{focused.CurrentClassName()}.is_ok_and(|c|matches!(c.to_string().as_str(),"Chrome_OmniboxView"|"OmniboxViewViews")){
-                element(&focused,"type",0);
-            }
-        }
-    }
-}
-
 #[test]
 fn cut5_rectangles_include_screen_origin_and_scroll_direction(){
     let bounds=RECT{left:-720,top:40,right:-501,bottom:72};

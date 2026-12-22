@@ -1669,14 +1669,16 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     throw error;
     });
   };
-    if (!options.preferForeground && options.nativeHeadless) {
+  if (!options.preferForeground && options.nativeHeadless) {
+    if(name==="scroll")await timingContext.getStore()?.verifyTarget?.();
+    assertNotAbortedBeforeInput(options.signal);
     try {
       const dispatched = await timedInputDispatch(options.nativeHeadless.route, options.nativeHeadless.send,
         (result) => result.dispatched === true);
       return { status: "unverified" as const,
         summary: `Windows queued the input to the exact target window through ${dispatched.route}; the refreshed app state is the effect check.` };
     } catch (error) {
-      if (!(error instanceof DesktopInputNotDispatchedError) || error.code === "target-identity") throw error;
+      if (!options.nativeForeground || !(error instanceof DesktopInputNotDispatchedError) || error.code === "target-identity") throw error;
       // Only a proven pre-dispatch refusal may fall through to a separately
       // authorized foreground path. The target helper never uses the physical
       // pointer for the successful message route.
@@ -1979,7 +1981,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     windowId: bigint;
     processGeneration?: string;
     captureFrame: () => Promise<CuaStageWindowFrame>;
-    capture: (includeStructure?: boolean) => Promise<CuaStageWindowFrame>;
+    capture: (includeStructure?: boolean | "stroke") => Promise<CuaStageWindowFrame>;
     visualInputFrame: (captureId?: string) => Promise<CuaStageWindowFrame>;
     readStructure: (preferStructureOnly?: boolean, preservePopupEvidence?: boolean) => Promise<CuaStageStructure>;
     elementAt: (x: number, y: number) => Promise<string | undefined>;
@@ -2172,7 +2174,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
           depth: native.depth, role: native.role, label: resolvedLabel ?? "", labelSource, enabled: native.enabled, focused: native.focused,
           ...(mapped.parentIndex !== undefined && refs.has(mapped.parentIndex) ? { parentRef: refs.get(mapped.parentIndex)! } : {}),
           ...(native.childrenTruncated ? { childrenTruncated: true } : {}),
-          ...(typeof native.selected === "boolean" ? { selected: native.selected } : {}),
+          ...(typeof native.selected === "boolean" ? { selected: native.selected } : {}), ...(native.textSelection ? { textSelection: true } : {}),
           actions: mapped.actions, ...(native.actions?.setValue ? { canReplaceValue: true } : {}),
           ...(native.actions?.readValue ? { canReadValue: true } : {}),
           ...(native.valueRedacted ? { valueRedacted: true as const } : typeof native.value === "string" ? { value: native.value } : {}),
@@ -2225,8 +2227,12 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       return { ownedPopups, popupCaptureStatus };
     };
 
-    const capture = async (includeStructure = true): Promise<CuaStageWindowFrame> => {
+    const capture = async (includeStructure: boolean | "stroke" = true): Promise<CuaStageWindowFrame> => {
       const reason = timingContext.getStore()?.afterDispatch ? "action-visual-evidence" : "window-visual-evidence";
+      if (includeStructure==="stroke" && !browserWindow) {
+        const [frame,popups]=await Promise.all([captureNativeFrame(reason),captureOwnedPopups()]);
+        return rememberVisualFrame({...frame,...popups});
+      }
       if (!includeStructure) {
         const frame = await captureNativeFrame(reason);
         // A hotkey can change the selected browser tab. Pixels alone cannot
@@ -2902,14 +2908,9 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         pid: point.target.pid, window_id: Number(point.target.windowId), x: point.localPoint.x, y: point.localPoint.y,
         direction: scroll.direction, by: scroll.by, amount: scroll.amount, session: session.session,
       }, "Cua Driver could not scroll the exact window under the agent cursor.", {
-        preferForeground: options.confirmFocusForeground, deliveryMode: options.deliveryMode, signal: options.signal,
+        deliveryMode: options.deliveryMode, signal: options.signal,
         nativeHeadless: nativeWindowScroll(point.target.pid, point.target.windowId,
           scrollScreenPoint.x, scrollScreenPoint.y, scrollAmount, scrollAxis),
-        nativeForeground: nativeStageInput(point.target.pid, point.target.windowId, async () => {
-            const foregroundPoint = await desktopPointToCurrentScreen(point);
-            await manager.sendScroll(point.target.pid, point.target.windowId.toString(), foregroundPoint.x, foregroundPoint.y,
-              scrollAmount, scrollAxis);
-          }),
       });
     }, options.visualFrameId);
     invalidateDesktopCaptures();
@@ -4041,11 +4042,8 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
               options.durationMs ?? 500, cursorIdentity ? dragCursorProgress(session, options.signal) : undefined);
           }),
       });
-      // The native pointer ends at the drop point. Keep the presentation cursor
-      // there as well so a successful drag does not leave the agent marker at
-      // its old start position after the owner's physical pointer is restored.
       if (cursorIdentity) await moveAndVerifyCursor({ session, pid, windowId }, toX, toY, before);
-      return { capture: stageCapture(await captureWindow(), now), outcome };
+      return { capture: stageCapture(await captureWindow("stroke"), now), outcome };
     }, cursorIdentity);
   }
 
@@ -4435,11 +4433,8 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       const outcome = await driverInputAction("scroll", {
         pid, window_id: Number(windowId), x, y, direction: scroll.direction, by: scroll.by, amount: scroll.amount, session,
       }, "Cua Driver could not scroll the registered stage window.", {
-        preferForeground: options.confirmFocusForeground, deliveryMode: options.deliveryMode, signal: options.signal,
+        deliveryMode: options.deliveryMode, signal: options.signal,
         nativeHeadless: nativeWindowScroll(pid, windowId, screen.x, screen.y, signedAmount, axis),
-        nativeForeground: nativeStageInput(pid, windowId, async () => {
-            await manager.sendScroll(pid, windowId.toString(), screen.x, screen.y, signedAmount, axis);
-          }),
       });
       return { capture: stageCapture(await captureWindow(), now), outcome };
     }, cursorIdentity);
@@ -4620,8 +4615,9 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
 
   async function windowState(name: string, state: "minimized" | "maximized" | "restored") {
     await manager.setWindowState(name, state);
+    const observedAt=now().toISOString();
     return { outcome: { status: "confirmed" as const, summary: `Exact window state verified: ${state}.` },
-      postcondition: { kind: "window-state", state, verified: true } };
+      postcondition: { kind: "window-state", state, verified: true, observedAt, evidenceRef: "window-state-"+createHash("sha256").update([name,state,observedAt].join(":")).digest("hex").slice(0,24) } };
   }
 
   async function closeAgentCursor(cursorIdentity: CuaAgentCursorIdentity): Promise<void> {

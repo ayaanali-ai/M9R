@@ -89,10 +89,12 @@ async function fixture() {
         ...(structureScreenRect ? { screenRect: structureScreenRect } : {}),
         ...(desktopWindows ? { scope: "desktop", windows: desktopWindows } : {}),
         elements: [{ canReplaceValue: controlActions?.includes('setValue'), browserAddress, ref: `uia:${++structureReadCount}`, stableIdentity: "a".repeat(64), label: unlabeled ? "" : observedLabel,
-          role: controlRole ?? (nativeFocus === undefined ? "Button" : "Edit"), focused: nativeFocus,
+          role: controlRole ?? (nativeFocus === undefined ? "Button" : "Edit"), focused: nativeFocus, textSelection: nativeFocus && selectedState,
           enabled: controlEnabled, ...(selectedState === undefined ? {} : { selected: selectedState }), actions: controlActions, rect: { x: 1, y: 2, width: 50, height: 20 } }], fallbackCapture: capture() } };
       if (failure === "before") return { ok: false, error: "Owner pointer is active", dispatchState: "not-dispatched", gateCode: "foreground-lease" };
       if (failure === "uncertain") throw new Error("Response lost after input");
+      if (action.kind === "window_state") return {ok:true,result:{outcome:{status:"confirmed"},
+        postcondition:{kind:"window-state",state:(input as {state:string}).state,verified:true,observedAt:new Date().toISOString(),evidenceRef:"window-state-proof"},operationReceipt:{status:"applied"},actionExecuted:true}};
       if (action.kind === "type_then_enter") return { ok: true, result: { capture: capture(), outcome: { status: "confirmed" },
         batchOutcome: batchFailure === "partial"
           ? { status: "partial", completedSteps: 1, totalSteps: 2, stoppedAt: "enter", message: "Owner interaction paused before Enter; no key was sent." }
@@ -668,4 +670,27 @@ test("navigation uses only the identified owner-preview address field",async()=>
      assert.equal(f.calls.some(c=>c.kind==="type_then_enter"),address,JSON.stringify(r.result.error));
    }finally{f.close();}
  }
+});
+
+test("Cut6 verified keyboard range supports insert on a fresh observation",async()=>{
+ const f=await fixture();try{
+   f.setControlType("Document",["setValue"]);
+   f.setNativeFocus(true);
+   for(const verified of [false,true]){
+     f.setSelected(verified);
+     const {target}=await f.call("m9r_computer_observe",{target:"app-window",appWindowHandle});
+     const res=await f.call("m9r_computer_action",{action:{kind:"text",mode:"insert",text:"edited",operationId:"insert-"+verified,targetId:target.targetId,targetRevision:target.revision,confirmFocusForeground:true}});
+     assert.equal(res.result.dispatchStatus,verified?"dispatched":"not-dispatched");
+   }
+ }finally{f.close();}
+});
+test("Cut6 verified window state needs no screenshot",async()=>{
+ const f=await fixture();try{
+   for(const state of ["minimized","restored"]){
+     const {target}=await f.call("m9r_computer_observe",{target:"app-window",appWindowHandle});
+     const res=await f.call("m9r_computer_action",{action:{kind:"window_state",state,operationId:"state-"+state,targetId:target.targetId,targetRevision:target.revision}});
+     assert.equal(res.result.error,undefined);
+     assert.equal(res.result.effectStatus,"verified");
+   }
+ }finally{f.close();}
 });

@@ -121,8 +121,8 @@ const NEXT_W: f64 = 1440.0;
 const NEXT_H: f64 = 900.0;
 const NOTCH_LIP_W: f64 = 288.0;
 const NOTCH_LIP_H: f64 = 32.0;
-/// Margin around the island that still counts as over it, matching the UI.
-const HIT_MARGIN: f64 = 14.0;
+#[cfg(windows)] mod pill_hit;
+const HIT_MARGIN: f64 = 0.0;
 
 fn next_mode() -> bool {
     // The legacy overlay is no longer a desktop build input. Keep this helper
@@ -193,7 +193,7 @@ impl IslandRect {
         if self.w <= 0.0 || self.h <= 0.0 {
             return false;
         }
-        px >= self.x - margin && px <= self.x + self.w + margin && py >= self.y - margin && py <= self.y + self.h + margin
+        px >= self.x - margin && px < self.x + self.w + margin && py >= self.y - margin && py < self.y + self.h + margin
     }
 }
 
@@ -455,11 +455,12 @@ fn open_microphone_settings() -> Result<(), String> {
 }
 
 /// Makes the transparent area around the island click-through, so the pill never blocks the page or app underneath. The
-/// window turns solid only while the pointer is over the island (plus its margin).
+/// window turns solid only while the pointer is over the island.
 fn spawn_click_through_watcher(app: AppHandle) {
     std::thread::spawn(move || {
         let mut ignoring: Option<bool> = None;
         let mut toggle_failed = false;
+        #[cfg(windows)] let mut clipped = None;
         let Some(window) = app.get_webview_window(PILL) else { return };
         // Tauri's setter waits on its event-loop proxy. Isolate that one call on
         // a single worker and keep only one request in flight, so a wedged UI
@@ -472,6 +473,8 @@ fn spawn_click_through_watcher(app: AppHandle) {
         std::thread::spawn(move || {
             while let Ok((ignore, reply)) = toggle_rx.recv() {
                 let result = toggle_window.set_ignore_cursor_events(ignore).map_err(|error| error.to_string());
+                #[cfg(windows)]
+                let result = result.and_then(|_|pill_hit::tool(&toggle_window));
                 let _ = reply.send(result);
             }
         });
@@ -479,9 +482,7 @@ fn spawn_click_through_watcher(app: AppHandle) {
         loop {
             // Keep the lightweight pointer poll, but avoid three Tauri window queries
             // on every tick. Geometry is refreshed by pill_set_rect and the heartbeat.
-            // The island hit area changes only on pointer boundary crossings;
-            // sample at 10 Hz rather than spending cycles on a 16 ms loop.
-            std::thread::sleep(Duration::from_millis(100));
+            std::thread::sleep(Duration::from_millis(16));
             let Some((cursor_x, cursor_y)) = cursor_screen_position(&window) else { continue };
             render_surface::pointer(&app, cursor_x, cursor_y);
             if app.state::<ScreenGlowState>().0.try_lock().is_ok_and(|s| s.annotations) {
@@ -503,6 +504,8 @@ fn spawn_click_through_watcher(app: AppHandle) {
                 (cursor_x - next.window_x) / scale,
                 (cursor_y - next.window_y) / scale,
             );
+            #[cfg(windows)]
+            let region=if inside {Some((next.rect,scale))} else {None};
             drop(next);
             if let Some((requested, started, reply_rx)) = pending.as_ref() {
                 match reply_rx.try_recv() {
@@ -534,6 +537,12 @@ fn spawn_click_through_watcher(app: AppHandle) {
                     Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 }
             }
+            #[cfg(windows)]
+            let inside = {
+                if region!=clipped && (inside || ignoring==Some(true) && pending.is_none())
+                    && pill_hit::clip(&window,region) {clipped=region;}
+                inside && clipped==region
+            };
             let desired = !inside;
             if pending.is_none() && ignoring != Some(desired) {
                 let (reply_tx, reply_rx) = std::sync::mpsc::channel();
@@ -2253,7 +2262,7 @@ mod one_pill_window_tests {
     fn the_island_and_its_margin_are_solid_and_everything_else_is_click_through() {
         let r = IslandRect::checked(216.0, 0.0, 288.0, 32.0, NEXT_W, NEXT_H).unwrap();
         assert!(r.hit(HIT_MARGIN, 300.0, 10.0));
-        assert!(r.hit(HIT_MARGIN, 216.0 - HIT_MARGIN, 0.0), "the margin counts");
+        assert!(r.hit(HIT_MARGIN, 216.0 - HIT_MARGIN, 0.0), "the left boundary counts");
         assert!(!r.hit(HIT_MARGIN, 216.0 - HIT_MARGIN - 1.0, 10.0));
         assert!(!r.hit(HIT_MARGIN, 300.0, 32.0 + HIT_MARGIN + 1.0));
     }
@@ -2377,5 +2386,14 @@ mod feed_view_tests {
         let disk_native: Value = serde_json::from_str(&fs::read_to_string(&native_path).unwrap()).unwrap();
         assert!(disk_native.get("web").is_none(), "merging must not mutate native feed.json");
         fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn transparent_edges_do_not_hit_the_pill(){
+    let r=IslandRect{x:300.,y:0.,w:100.,h:32.};
+    assert!(r.hit(HIT_MARGIN,300.,0.));
+    for (x,y) in [(299.,10.),(400.,10.),(350.,32.),(350.,40.)]{
+        assert!(!r.hit(HIT_MARGIN,x,y));
     }
 }

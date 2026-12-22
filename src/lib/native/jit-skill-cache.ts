@@ -19,8 +19,8 @@ export function videoQuery(steps:object[]):string|undefined{
   return q;
 }
 
-type Intent={goal:string;handle:string};
-type Entry={key:string;generation?:string;canceled?:boolean};
+type Intent={goal:string;handle:string;sessionId?:string};
+type Entry={verifiedPage?:{session?:string;query:string;url:string};key:string;generation?:string;canceled?:boolean};
 const recent=new Map<string,Entry>();
 const owner=(root:string,handle:string)=>root+"\0"+handle;
 type Evidence={ok:boolean;watchUrl?:unknown;timings?:unknown};
@@ -76,6 +76,7 @@ export async function prepareSkill(root:string,plan:Reflex,context?:Intent){
   const compiled:Reflex["steps"]=[{navigate:results+"{query}"},step];
   const file=join(root,"skills.json");
   const entry:Entry={key,generation:randomUUID()};
+  const previous=context?recent.get(owner(root,context.handle)):undefined;
   if(context)recent.set(owner(root,context.handle),entry);
   let hit=false;
   await change(file,db=>{
@@ -87,7 +88,10 @@ export async function prepareSkill(root:string,plan:Reflex,context?:Intent){
     return false;
   });
   const steps=hit?compiled.slice():plan.steps.slice();
-  steps[steps.length-2]={navigate:results+new URLSearchParams({q:query}).toString().slice(2)};
+  const page=previous?.verifiedPage;
+  const direct=hit && latest && previous && previous.generation===entry.generation && !previous.canceled
+    && page && page.session===context?.sessionId && page.query===query ? page.url : undefined;
+  steps[steps.length-2]={navigate:direct??results+new URLSearchParams({q:query}).toString().slice(2)};
   steps[steps.length-1]=latest?Object.assign({creator:query},step):step;
   function verified(reply:Evidence){
     const e=reply.timings as Record<string,unknown>|undefined;
@@ -108,6 +112,10 @@ export async function prepareSkill(root:string,plan:Reflex,context?:Intent){
   }
   return {hit,steps,query,verified,async settle(reply:Evidence){
     const good=verified(reply);
+    const evidence=reply.timings as Record<string,unknown>|undefined;
+    if(good && latest && typeof evidence?.channelPage==="string" && evidence.channelPage===evidence.channel+"/videos"
+      && /^https:\/\/www\.youtube\.com\/@[\w.-]+\/videos$/.test(evidence.channelPage))
+      entry.verifiedPage={session:context?.sessionId,query,url:evidence.channelPage};
     if(!good && !hit)return;
     await change(file,db=>{
       if(!good || entry.canceled){

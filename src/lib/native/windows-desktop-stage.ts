@@ -197,7 +197,7 @@ export interface NativeWindowStructureElement extends NativeDesktopStructureElem
   childrenTruncated?: true;
   labelSource?: "uia-name" | "labeled-by" | "full-description" | "help-text" | "legacy-name" | "legacy-description" | "automation-id" | "single-text-child" | "unavailable";
   /** SelectionItem state, or on/off Toggle state; null/absent is unknown. */
-  selected?: boolean | null;
+  selected?: boolean | null; textSelection?: boolean;
   ref: string;
   /** Control View child-index path used for immediate native re-resolution. */
   path: number[];

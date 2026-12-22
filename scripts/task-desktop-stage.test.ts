@@ -2082,3 +2082,14 @@ test("T1064 app observe releases the physical refusal and permits a fresh stage 
     assert.equal(edits,1);
   }finally{await f.service.close();f.cleanup();}
 });
+
+test("Cut6 duplicate untitled windows resolve foreground PID and numeric HWND",async()=>{
+ const f=await fixture(true,()=>({executable:"notepad.exe",args:[]}));
+ try{
+   const w={pid:123,windowId:"456",title:"Untitled - Notepad",processName:"notepad.exe",width:800,height:600,zOrder:0};
+   f.setVisibleWindows([w,{...w,pid:456,windowId:"789",zOrder:1}]);
+   f.setForegroundWindow(456,"0x315");
+   await f.service.launch(f.identity.token,f.task.id,"notepad","owner-preview","choose-editor",{selectExisting:true,windowTitle:w.title});
+   assert.deepEqual(f.presentedWindows,[{pid:456,windowId:"789"}]);
+ }finally{await f.service.close();f.cleanup();}
+});

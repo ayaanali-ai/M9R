@@ -1185,7 +1185,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     const isConfirmableInput = (role: unknown, canReplaceValue: unknown) =>
       isTextInputControl({ role: String(role ?? ""), canReplaceValue: canReplaceValue === true });
     const inputSelectionConfirmed = input.inputSelectionConfirmed === true
-      || (input.view === "app" && input.confirmInputSelectionFromFocus === true && rawElements.some(element => element.focused === true
+      || (input.view === "app" && rawElements.some(element => element.focused === true && (input.confirmInputSelectionFromFocus === true || (element.textSelection === true && element.canReplaceValue === true && !element.valueRedacted))
         && element.enabled !== false && isConfirmableInput(element.role, element.canReplaceValue)))
       || (input.view === "app" && input.confirmInputSelectionFromFocus === true && !rawElements.length && controls.some(control => control.focused === true
         && control.enabled !== false && isConfirmableInput(control.role, control.canReplaceValue)));
@@ -1516,7 +1516,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         if (action.locator) return "Desktop insertion uses the exact input target selected by a preceding confirmed click; it does not reinterpret a locator as focus.";
         return record.context.inputSelectionConfirmed
           ? undefined
-          : "Desktop text insertion requires a confirmed input selection from a successful click on this exact target; no input was sent.";
+          : "Desktop text insertion requires a confirmed input selection from a verified range or click on this exact target; no input was sent.";
       }
       if (action.locator?.kind !== "element") return "Desktop field replacement requires a fresh accessible element reference.";
       const error = checkLocator(record, action.locator);
@@ -2154,13 +2154,12 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         : undefined;
       const batchOutcomeRecord = recordOf(resultObject?.batchOutcome);
       const nativePostcondition = recordOf(resultObject?.postcondition);
-      const targetClosed = response.ok && nativePostcondition?.kind === "window-closed" && nativePostcondition.verified === true
+      const nativeVerified = response.ok && nativePostcondition?.verified === true
         && typeof nativePostcondition.observedAt === "string" && Number.isFinite(Date.parse(nativePostcondition.observedAt))
         && typeof nativePostcondition.evidenceRef === "string";
-      // Foreground delivery is itself sufficient proof of focus (real OS
-      // SendInput to the actual foreground window), independent of whether
-      // the driver can also confirm a separate visual effect -- see the
-      // matching comment in cua-stage-driver.ts's click()/clickElement().
+      const targetClosed = nativeVerified && nativePostcondition.kind==="window-closed";
+      const stateVerified = nativeVerified && action.kind==="window_state" && !action.postcondition && nativePostcondition?.kind==="window-state"
+        && nativePostcondition.state===action.state && nativePostcondition.verified===true && outcome?.status==="confirmed";
       const inputSelectionConfirmed = action.kind === "click"
         ? response.ok && (outcome?.status === "confirmed"
           || outcome?.foregroundConfirmed === true)
@@ -2244,7 +2243,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       }
       const systemControl = response.ok && dispatchStatus === "dispatched" && action.kind === "system_control"
         ? systemControlEvidence(action, resultObject, now().getTime()) : undefined;
-      const effectStatus: ComputerUseResult["effectStatus"] = ordinaryReversibleAction
+      const effectStatus: ComputerUseResult["effectStatus"] = stateVerified && dispatchStatus==="dispatched" ? "verified" : ordinaryReversibleAction
         ? ordinaryActionEffectStatus({ dispatchStatus, hasFreshObservation: Boolean(updated),
           contradiction: postconditionStatus === "mismatch" || stateVerificationMismatch,
           // A native read-back is proof of the edit, but only alongside the fresh observation the result contract requires.
@@ -2268,7 +2267,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
             retry: response.dispatchState === "not-dispatched" ? notDispatchedRetry : "same-operation-id" as const }
           : dispatchStatus === "unknown"
           ? { code: "dispatch-outcome-unknown", message: "The desktop broker did not return a conclusive dispatch receipt. Reconcile with the same operation ID before doing anything else.", retry: "same-operation-id" as const }
-          : dispatchStatus === "dispatched" && !updated && !targetClosed && !systemControl
+          : dispatchStatus === "dispatched" && !updated && !targetClosed && !stateVerified && !systemControl
             && action.kind !== "clipboard"
             ? { code: "post-action-observation-failed", message: `Input was dispatched, but no fresh desktop observation is available${refreshFailure ? ` (${refreshFailure})` : ""}. Reconcile with the same operation ID before another input.`, retry: "same-operation-id" as const }
             : action.postcondition && effectStatus !== "verified" && !ordinaryContinuation && !submitContinuation
@@ -2284,7 +2283,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         ...(operationReceipt && operationReceipt.state !== "claimed" && operationReceipt.state !== "conflict"
           ? { operationReceipt: { status: operationReceipt.state, ...(operationReceipt.updatedAt ? { updatedAt: operationReceipt.updatedAt } : {}) } } : {}),
         ...(updated ? { observation: { revision: updated.record.target.revision, observedAt: updated.record.target.observedAt, evidenceRef: updated.record.target.revision } }
-          : targetClosed ? { observation: { revision: nativePostcondition!.evidenceRef as string, observedAt: Date.parse(nativePostcondition!.observedAt as string), evidenceRef: nativePostcondition!.evidenceRef as string } } : {}),
+          : targetClosed || stateVerified ? { observation: { revision: nativePostcondition!.evidenceRef as string, observedAt: Date.parse(nativePostcondition!.observedAt as string), evidenceRef: nativePostcondition!.evidenceRef as string } } : {}),
         ...(windowFrame ? { windowFrame } : {}),
         ...(systemControl ? { systemControl } : {}),
         ...(batchOutcomeRecord?.status === "complete"
@@ -2321,7 +2320,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         ? "Text was entered, but Enter was not sent. Inspect the exact field before deciding whether to send Enter separately; do not replay this batch."
         : response.nextStep ?? (targetClosed ? "The exact window is verified closed; observe a new target before further input." : dispatchStatus === "unknown"
         ? "Reconcile with the same operation ID; do not send a second input."
-        : systemControl && !action.postcondition ? undefined
+        : stateVerified || systemControl && !action.postcondition ? undefined
         : action.kind === "clipboard" && action.mode === "write" && dispatchStatus === "dispatched" && !updated
           ? "Clipboard text was written. The destination application effect was not verified; observe that app after pasting if needed."
         : dispatchStatus === "dispatched" && !action.postcondition
@@ -2337,7 +2336,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         ...(priorPopup ? { priorPopup: { ...publicStageCapture(priorPopup), scope: "prior-popup" } } : {}),
         ...(action.kind === "focus" || ("confirmFocusForeground" in action && action.confirmFocusForeground) ? { sharedInput: {
           foregroundMayChange: true,
-          physicalPointerMayMove: action.kind === "click" || action.kind === "scroll" || action.kind === "drag",
+          physicalPointerMayMove: action.kind === "click" || action.kind === "drag",
           pointerIsolationVerified: false,
         } } : {}),
         ...(action.kind === "clipboard" && resultObject?.clipboard ? { clipboard: resultObject.clipboard, sharedClipboard: true } : {}),

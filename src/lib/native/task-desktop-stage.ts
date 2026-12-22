@@ -564,8 +564,8 @@ export function createTaskDesktopStageService(input: {
     try {
       const result = await run();
       const endedMs = Date.now();
-      recordStageTiming(taskId, { phase, operationId, startedAt, endedAt: new Date(endedMs).toISOString(),
-        durationMs: performance.now() - startedTick, status: "ok", ...(detail ? { detail } : {}) });
+      if(phase==="app-resolve")console.info("[app-resolve]",JSON.stringify({taskId,operationId,detail,appResolveMs:performance.now()-startedTick}));
+      recordStageTiming(taskId, { phase, operationId, startedAt, endedAt: new Date(endedMs).toISOString(),durationMs: performance.now() - startedTick, status: "ok", ...(detail ? { detail } : {}) });
       return result;
     } catch (error) {
       const endedMs = Date.now();
@@ -1735,6 +1735,7 @@ export function createTaskDesktopStageService(input: {
 
   async function launch(token: string, taskId: string, appId: string, requestedMode?: TaskStageMode, operationId?: string,
     options?: { selectExisting?: boolean; windowTitle?: string; unique?:boolean }): Promise<StageLaunchResult> {
+    if(appId.trim().toLowerCase()==="edge")appId="msedge";
     const requestedStageMode = stageMode(requestedMode);
     // An agent must not downgrade an explicit "use the existing window" task
     // into background mode merely because that window is minimized. Unless the
@@ -1848,7 +1849,7 @@ export function createTaskDesktopStageService(input: {
         if (stageAccessMode(readPolicy(), identity.handle) !== "full") {
           throw new Error("This agent has not been granted task-stage access.");
         }
-        if(selectExisting && mode==="owner-preview" && (stageBrowserKind(appId) || stageBrowserKind(appId+".exe") || appId.toLowerCase()==="google chrome"))existingWindows=await listVisibleWindows({includeMinimized:true});
+        if(selectExisting && mode==="owner-preview" && (stageBrowserKind(appId) || stageBrowserKind(appId+".exe") || /^(?:google chrome|notepad(?:\.exe)?)$/i.test(appId)))existingWindows=await listVisibleWindows({includeMinimized:true});
         target = { app: await timedStagePhase(taskId, "app-resolve", operationId, () => resolveStageLaunchApp(appId, {
           env: input.stage?.env ?? process.env,
           resolveDirect: () => resolveLaunchTarget(readPolicy(), identity.handle, appId, { env: input.stage?.env ?? process.env }).app,
@@ -1860,7 +1861,7 @@ export function createTaskDesktopStageService(input: {
       // Compatibility stubs still need an exact launcher-to-window identity.
       const resolveWindowIdentity = input.resolveWindowIdentity
         ?? (input.resolveStageAppForTest ? undefined : installedApps.resolveWindowIdentity);
-      if (resolveWindowIdentity && !(approved.windowExecutablePath===approved.executable && stageBrowserKind(approved.executable)) && (!approved.windowExecutablePath || !approved.appUserModelId)) {
+      if (resolveWindowIdentity && !(existingWindows && approved.windowExecutablePath===approved.executable && (stageBrowserKind(approved.executable) || /notepad\.exe$/i.test(approved.executable))) && (!approved.windowExecutablePath || !approved.appUserModelId)) {
         const resolved = await timedStagePhase(taskId, "app-resolve", operationId,
           () => resolveWindowIdentity(approved.executable, approved.appUserModelId), "purpose=resolve-window-identity");
         if (resolved) approved = {
@@ -1875,14 +1876,9 @@ export function createTaskDesktopStageService(input: {
         const visibleWindows = existingWindows ?? await listVisibleWindows({ includeMinimized: true });
         const matches = (await matchesLaunchedWindows(visibleWindows)).filter(w => !windowTitle || w.title?.toLowerCase().includes(windowTitle));
         const foreground = matches.length > 1 ? await manager.currentForegroundWindow().catch(() => undefined) : undefined;
-        const selected = selectTargetAppWindow(matches, foreground);
-        if ((windowTitle || options?.unique) && matches.length > 1 && (!foreground?.visible || foreground.minimized || selected?.pid!==foreground.pid || selected.windowId!==foreground.windowId)) throw new DesktopInputNotDispatchedError("Multiple windows match. Select one in the foreground.", "target-identity");
+        const selected = selectTargetAppWindow(matches, foreground,Boolean(windowTitle || options?.unique));
+        if (!selected && matches.length>1) throw new DesktopInputNotDispatchedError("Multiple windows match. Select one in the foreground.", "target-identity");
         if (!selected) {
-          // "No existing window could be verified" previously gave no way to tell, after the
-          // fact, whether the window really wasn't there or the identity match was just too
-          // strict (e.g. a packaged app's live AppUserModelId not matching what was resolved
-          // for launch) -- confirmed live 2026-11-30 (T659) with no way to diagnose it from the
-          // receipt alone. Log exactly what was on screen and why each candidate was rejected.
           console.error(`[window-match] no selection for appId=${appId} approved=${JSON.stringify({
             executable: approved.executable, windowExecutable: approved.windowExecutable,
             windowExecutablePath: approved.windowExecutablePath, appUserModelId: approved.appUserModelId,
