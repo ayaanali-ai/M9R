@@ -262,6 +262,7 @@ test("T1174 binds direct desktop MCP tools while a separate warm Codex aside has
     return write(line);
   });
   const launches:CodexAppServerAdapterOptions[]=[];
+  const sessions=t.mock.method(CodexAppServerAdapter.prototype,"createSession");
   const launch=CodexAppServerAdapter.prototype.launchServer;
   t.mock.method(CodexAppServerAdapter.prototype,"launchServer",function(this:CodexAppServerAdapter,input:Parameters<typeof launch>[0]){
     const opts=(this as unknown as {options:CodexAppServerAdapterOptions}).options;
@@ -278,6 +279,7 @@ test("T1174 binds direct desktop MCP tools while a separate warm Codex aside has
   try{
     const [a,b]=InMemoryTransport.createLinkedPair();
     await server.connect(a);await client.connect(b);
+    assert.equal((await owner.selectModel("codex",{model:"fake-model",effort:"low"})).ok,true);
     ask("@codex use Chrome for this slow desktop edit.");
     await waitForOwnerTurn(()=>launches.length===1&&!!owner.snapshot()[0]?.activeTaskId);
     const desktop=owner.snapshot()[0]!.activeTaskId;
@@ -307,6 +309,8 @@ test("T1174 binds direct desktop MCP tools while a separate warm Codex aside has
     assert.match(ready[0]!.redactedConnId,/^[a-f0-9]{12}$/);
     assert.equal(ready[0]!.redactedConnId,ready[1]!.redactedConnId);
     assert.equal(ready[0]!.osPid,ready[1]!.osPid);
+    const {model,effort}=sessions.mock.calls[1]!.arguments[0].assignment;
+    assert.deepEqual({model,effort},{model:"fake-model",effort:"low"},"T1182 aside must start on the selected desktop model");
   }finally{
     ui.close();await owner.shutdown();await client.close();await server.close();rmSync(root,{recursive:true,force:true});
   }

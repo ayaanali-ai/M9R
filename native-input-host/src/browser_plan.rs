@@ -8,7 +8,7 @@ const WATCH:&str="https://www.youtube.com/watch?v=";
 // Ads share the watch URL and Pause control with the selected video.
 // Never click an advertiser or restart the original plan's clock.
 fn awaiting_main_video(now:Instant,deadline:Instant,button:impl Fn(&'static str)->bool,duration:&str,clock:Option<&str>)->Result<bool,String>{
-    if now>=deadline{return Err("Player not confirmed. Inspect this watch page without replaying search.".into());}
+    if now>=deadline{return Err("Selected watch page reached. Main video unverified (possible pre-roll). Inspect this page without replaying search.".into());}
     if foreground::SKIP.into_iter().chain(["Visit advertiser","About this ad"]).any(button){return Ok(true);}
     let Some((listed,precision))=duration_seconds(duration) else{return Ok(true);};
     let actual=clock.and_then(|v|v.split_once(" of ")).and_then(|(_,total)|duration_seconds(total));
@@ -65,6 +65,8 @@ fn t1167_unskippable_preroll_is_not_main_video(){
     let wait=|clock|awaiting_main_video(now,now+Duration::from_secs(18),
         |s|["Pause (k)","Default view keyboard shortcut t"].contains(&s),"45 minutes",clock).unwrap();
     assert!(wait(Some("0 Minutes 3 Seconds of 0 Minutes 5 Seconds")));
+    let timeout=awaiting_main_video(now,now,|s|s=="Pause (k)","45 minutes",Some("0 Minutes 2 Seconds of 0 Minutes 5 Seconds")).unwrap_err();
+    assert!(timeout.contains("Selected watch page reached") && timeout.contains("pre-roll"),"{timeout}");
     assert!(wait(None));
     assert!(wait(Some("loading")));
     assert!(wait(Some("1 Minutes 42 Seconds of 46 Minutes 0 Seconds")));

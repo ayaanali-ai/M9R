@@ -210,6 +210,11 @@ impl Program {
                                 let button=|label:&str|buttons.iter().find(|(s,_)|s==label).map(|(_,el)|el.clone());
                                 if value(&doc).as_deref().and_then(video_id)!=Some(id){return Err("watch page changed".into());}
                                 let clock=seek_clock(&client,&doc);
+                                // Landing evidence survives pre-roll. Only confirmed main playback gets watchUrl.
+                                details["landedUrl"]=json!(format!("{WATCH}{id}"));
+                                details["selectedId"]=json!(id);
+                                details["expectedTitle"]=json!(title);
+                                details["seekClock"]=json!(clock);
                                 let ad=awaiting_main_video(Instant::now(),self.deadline,|s|button(s).is_some(),label[title.len()..].trim(),clock.as_deref())?;
                                 let wide=theater && foreground::WIDE.into_iter().find_map(button).is_some();
                                 if theater && !wide && !changed_mode {
@@ -240,10 +245,7 @@ impl Program {
                                     self.ready()?;
                                     waypoint::element(&player,"hover",0);
                                     details["watchUrl"]=json!(url);
-                                    details["seekClock"]=json!(clock);
                                     details["title"]=json!(title);
-                                    details["expectedTitle"]=json!(title);
-                                    details["selectedId"]=json!(id);
                                     details["publishedAge"]=json!(age);
                                     details["channel"]=json!(owner);
                                     details["expectedChannel"]=json!(creator);

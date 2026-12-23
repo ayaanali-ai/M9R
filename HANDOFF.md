@@ -1645,7 +1645,7 @@ The Maple decision at 232,227 ms measured 23,175 ms from a tool event to queued 
 
 2. Files changed + net lines added/deleted (`git diff --stat`)
 
-13 source and test files +269/−64 plus this handoff, relative to ae7f772a. No Edge gate or changes to team reasoning, JIT, packaging, dependencies or ceilings.
+15 source and test files +294/−74 plus 22 lines here, relative to ae7f772a. No Edge gate or changes to team reasoning, JIT, packaging, dependencies or ceilings.
 
 3. New regression test name + proof it failed before the fix
 
@@ -1657,4 +1657,4 @@ Under .workcache/cut8ipolish, red1.log saw zero speech requests by 600 ms (0/1/0
 
 5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
 
-`dev-tested` at commit. Report both first-event and first-safe-text timing. Live acceptance requires independent task evidence, completed receipts and equal PID and connection hash on two busy answers.
+`dev-tested`. 234d0164 passed verify:push, hook and CI, installed and matched health. Single 300 s live test 2/3. T1183 local audit and T1184 Notepad verified. T1182 reached the correct watch URL but only pre-roll was observed. All three rigs visible. First reply provider event → queued clause p50/p95 64/369 ms, safe text → queued 57/367 ms. Both pairs of busy asides cold. Codex model_not_found prompted a follow-up at src/lib/native/managed-provider-owner.ts:412,1354. The cached desktop launch profile lacked the validated model and effort. T1174 in scripts/managed-provider-owner-queue.test.ts reproduced null/null before the fix (0/1/0), then passed with identical PID/hash and separate tool bindings (1/0/0). T1167 in native-input-host/src/browser_plan.rs:69 failed on ambiguous player timeout (0/1/0). Keep selected landing and clock evidence distinct from watchUrl. Follow-up runs with the same commands above plus scripts/managed-provider-adapters.test.ts and scripts/codex-app-server-adapter.test.ts in the voice suite gave 228/0/0, 116/0/0 and 13/0/0. No second huddle. Live reuse and main playback remain open.

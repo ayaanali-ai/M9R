@@ -409,7 +409,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
 
   const createConnection = async (base: ManagedProviderConnectionProfile, aside?:string): Promise<ManagedProviderConnection> => {
     const original = await contextFor(base);
-    const context=aside?asideContext(original,aside):original, profile=context.profile;
+    const context=aside?asideContext({...original,profile:base},aside):original, profile=context.profile;
     let connection: ManagedProviderConnection;
     if (deps.createConnection) connection = await deps.createConnection(profile, context);
     else if (profile.provider === "claude-code") {
@@ -480,11 +480,16 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
     buildFingerprint: deps.runtimeBuildFingerprint ?? env.M9R_RUNTIME_BUILD_ID,
   });
 
-  async function applyPersistedModelSelection(profile: ManagedProviderConnectionProfile, connection: ManagedProviderConnection): Promise<void> {
+  function selectedModel(profile: ManagedProviderConnectionProfile, connection?: ManagedProviderConnection) {
     const persisted = modelSelectionStore.load(profile.connectionId, profile);
-    if (!persisted) return;
+    if (!persisted || !connection) return;
     const validation = validateProviderModelSelection(connection.capabilities(), persisted);
-    if (!validation.ok) return;
+    return validation.ok ? validation.selection : undefined;
+  }
+
+  async function applyPersistedModelSelection(profile: ManagedProviderConnectionProfile, connection: ManagedProviderConnection): Promise<void> {
+    const selection = selectedModel(profile, connection);
+    if (!selection) return;
     // A provider may expose a catalog but not a live reconfiguration method.
     // In that case the persisted choice remains durable for a later restart;
     // it never blocks startup or changes authentication/browser routing.
@@ -492,7 +497,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
     // silently not taking effect looked identical to it having applied --
     // the connection then ran on whatever model it defaulted to with no trace
     // of why. Surface it as a diagnostic instead of changing the behavior.
-    await connection.applyModelSelection(validation.selection).catch((error) => {
+    await connection.applyModelSelection(selection).catch((error) => {
       process.stderr.write(`[managed-provider-owner] model selection for ${profile.handle} did not apply: ${errorText(error)}\n`);
     });
   }
@@ -1346,7 +1351,9 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       speechTiming(input.requestId,"queue_enter",taskId);
       if(aside&&input.prepareReply){
         const prepare=input.prepareReply;
-        asides.start(profile,taskId,input.requestId,teammates(profile),()=>canStart()?prepare():undefined,
+        const choice = selectedModel(profile, connections.get(profile.connectionId));
+        const dialogue = choice?.model ? {...profile,model:choice.model,effort:choice.effort ?? undefined} : profile;
+        asides.start(dialogue,taskId,input.requestId,teammates(profile),()=>canStart()?prepare():undefined,
           async state=>deps.store.setOwnerConversationTurn?.(taskId,state),
           (text,isError)=>emit({kind:"result",handle:profile.handle,provider:profile.provider,
             runId:taskId,sourceTaskId:taskId,text,isError}),
