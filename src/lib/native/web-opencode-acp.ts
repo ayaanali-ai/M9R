@@ -4,6 +4,7 @@ import type { ProviderAssignment } from "@/lib/mission/mission-provider-adapter"
 import type { ProviderModelOption } from "./provider-model-core";
 
 export interface OpenCodeLiveRuntime {
+  readonly osPid?: number;
   ready(): Promise<{ sessionId: string; restored?: boolean; availableModels?: readonly ProviderModelOption[] | null }>;
   /** False once the provider process has exited or the runtime was closed; the caller replaces a dead runtime instead of prompting it. */
   alive?(): boolean;
@@ -85,6 +86,7 @@ export function createOpenCodeAcpRuntime(options: OpenCodeLiveRuntimeOptions): O
   }
 
   return {
+    get osPid(){return server?.osPid;},
     alive(): boolean {
       if (closed) return false;
       if (!server) return true; // not launched yet, or still launching

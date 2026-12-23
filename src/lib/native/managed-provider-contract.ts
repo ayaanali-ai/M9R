@@ -115,6 +115,8 @@ export interface ManagedProviderConnectionSnapshot {
  * that every provider has an identical native pause primitive.
  */
 export interface ManagedProviderConnection {
+  /** Local transport telemetry only. Never an identity or authorization input. */
+  readonly osPid?: number;
   readonly profile: ManagedProviderConnectionProfile;
   start(continuation?: ManagedProviderContinuation): Promise<ManagedProviderReady>;
   send(task: ManagedProviderTask): AsyncIterable<ManagedProviderEvent>;

@@ -2,6 +2,7 @@ import { createVoiceFloor, type VoiceSnapshot } from "./voice-floor";
 import { workspaceAnnotations, type Cue } from "./workspace-annotations";
 import { notchPulse, type CursorEmergence } from "./cursor-notch-spawn";
 import { ownerWorkflowExecution } from "./owner-workflow";
+import { speechId } from "./latency-telemetry";
 
 /**
  * The message contract between the local web broker and the extension's in-page pill, plus the plain-words narration of
@@ -1354,7 +1355,7 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
       if(body.user===false && agent && typeof body.transcript==="string" && body.transcript.trim()){
         const text=body.transcript.trim();
         const recipients=floor.duringWork(text,ownerTurnIntent(text)==="conversation"?agent:undefined);
-        command({type:"ui-command",text,context:{},recipients:recipients??[agent]},!recipients);
+        command({type:"ui-command",text,context:{},requestId:speechId(body.utteranceId),recipients:recipients??[agent]},!recipients);
         return "handled" as const;
       }
       return true;

@@ -6,6 +6,9 @@ import { mkdtempSync, rmSync as removePath } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { CodexAppServerAdapter, type CodexAppServerAdapterOptions } from "@/lib/bridge/codex-app-server-adapter";
 import { createManagedProviderOwner } from "@/lib/native/managed-provider-owner";
 import { createCodexAppServerManagedProviderConnection } from "@/lib/native/managed-provider-adapters";
 import { createLocalStore as createLocalStoreBase } from "@/lib/native/local-store";
@@ -248,6 +251,100 @@ for (const initiallyBusy of [false, true]) {
     }
   });
 }
+
+test("T1174 binds direct desktop MCP tools while a separate warm Codex aside has none",async t=>{
+  const root=mkdtempSync(join(tmpdir(),"m9r-codex-tools-")),store=createLocalStore(root);
+  const ready:{osPid:number;redactedConnId:string;temperature:string;workId:string}[]=[];
+  const write=process.stderr.write.bind(process.stderr);
+  t.mock.method(process.stderr,"write",(line:string)=>{
+    if(typeof line==="string"&&line.startsWith("[voice-director] ")&&line.includes('"stage":"aside_ready"'))
+      ready.push(JSON.parse(line.slice(17)));
+    return write(line);
+  });
+  const launches:CodexAppServerAdapterOptions[]=[];
+  const launch=CodexAppServerAdapter.prototype.launchServer;
+  t.mock.method(CodexAppServerAdapter.prototype,"launchServer",function(this:CodexAppServerAdapter,input:Parameters<typeof launch>[0]){
+    const opts=(this as unknown as {options:CodexAppServerAdapterOptions}).options;
+    launches.push({...opts});
+    Object.assign(opts,{command:process.execPath,shell:false,developerInstructions:"fixture policy",
+      args:[resolve(import.meta.dirname,"fixtures/fake-codex-app-server.mjs")],env:{}});
+    return launch.call(this,input);
+  });
+  const ui=createWebUiBridge(),owner=createManagedProviderOwner({storeRoot:root,repoRoot:root,brokerPort:0,
+    agents:[{handle:"codex",provider:"codex",folder:root}],store,env:{},onEvent:ui.onSessionEvent});
+  ui.attachSessions(owner);
+  const ask=(text:string)=>ui.handleExtensionMessage({type:"ui-command",text,requestId:text,context:{}});
+  const server=createM9rMcpServer({store}),client=new Client({name:"catalog",version:"1"});
+  try{
+    const [a,b]=InMemoryTransport.createLinkedPair();
+    await server.connect(a);await client.connect(b);
+    ask("@codex use Chrome for this slow desktop edit.");
+    await waitForOwnerTurn(()=>launches.length===1&&!!owner.snapshot()[0]?.activeTaskId);
+    const desktop=owner.snapshot()[0]!.activeTaskId;
+    ui.voice({mode:"solo",members:["codex"]});
+    for(const q of ["Codex, what is a canary rollout?","Codex, why use it?"]){
+      ask(q);await waitForOwnerTurn(()=>!!ui.snapshot().voice?.turn);
+      ui.voice({release:ui.snapshot().voice!.turn!.id});
+    }
+    assert.equal(owner.snapshot()[0]?.activeTaskId,desktop);
+    assert.equal(launches.length,2);
+    const [work,aside]=launches;
+    assert.notEqual(work!.id,aside!.id);
+    assert.equal(work!.env?.M9R_SESSION_ID,owner.sessionIdOf("codex"));
+    assert.ok(aside!.args?.includes("mcp_servers={}"));
+    assert.equal(aside!.env?.M9R_SESSION_ID,undefined);
+    assert.doesNotMatch(aside!.developerInstructions!,/m9r_stage_app/);
+    const catalog=(await client.listTools()).tools.map(tool=>tool.name);
+    for(const name of ["m9r_stage_app","m9r_computer_observe","m9r_computer_action","m9r_computer_program","m9r_result"]){
+      assert.ok(catalog.includes(name),name);
+      assert.ok(work!.developerInstructions!.includes("mcp__m9r__"+name),name+" must retain the server namespace");
+    }
+    assert.match(work!.args!.find(x=>x.startsWith("mcp_servers="))!,/m9r=\{.*required=true/);
+    assert.ok(work!.args!.includes('features.code_mode.direct_only_tool_namespaces=["mcp__m9r"]'));
+    assert.deepEqual(ready.map(r=>r.temperature),["cold","warm"]);
+    assert.equal(ready[0]!.workId,desktop);
+    assert.ok(ready[0]!.osPid>0&&ready[0]!.osPid!==process.pid);
+    assert.match(ready[0]!.redactedConnId,/^[a-f0-9]{12}$/);
+    assert.equal(ready[0]!.redactedConnId,ready[1]!.redactedConnId);
+    assert.equal(ready[0]!.osPid,ready[1]!.osPid);
+  }finally{
+    ui.close();await owner.shutdown();await client.close();await server.close();rmSync(root,{recursive:true,force:true});
+  }
+});
+
+test("8I immediate and busy speech reserve dispatch once and preserve the active-work utterance ID",async t=>{
+  const root=mkdtempSync(join(tmpdir(),"m9r-voice-dispatch-")),store=createLocalStore(root);
+  const writes=t.mock.method(store,"setOwnerConversationTurn");
+  const launches:ReturnType<typeof gatedConnection>[]=[],logs:string[]=[];
+  const ui=createWebUiBridge({voiceLog:l=>logs.push(l)});
+  const owner=createManagedProviderOwner({storeRoot:root,repoRoot:root,brokerPort:0,store,env:{},onEvent:ui.onSessionEvent,
+    agents:[{handle:"codex",provider:"codex",folder:root},{handle:"claude",provider:"claude-code",folder:root}],
+    createConnection(profile){
+      const peer=gatedConnection(profile);launches.push(peer);return peer.connection;
+    }});
+  ui.attachSessions(owner);
+  try{
+    ui.voice({mode:"huddle",members:["codex","claude"]});
+    ui.handleExtensionMessage({type:"ui-command",text:"Codex, open Chrome.",context:{}});
+    await waitForOwnerTurn(()=>!!launches[0]?.sent.length);
+    for(const [i,name]of ["Claude","Codex"].entries()){
+      const id="voice-12345678-1234-4321-8134-12345678901"+i;
+      ui.voice({user:true});
+      assert.equal(ui.voice({user:false,utteranceId:id,transcript:name+", what is a canary rollout?"}),"handled");
+      await waitForOwnerTurn(()=>!!launches[i+1]?.sent.length);
+      assert.ok(logs.some(l=>l.includes("director_route")&&l.includes(id)),"active-work speech lost its utterance ID");
+      assert.equal(store.isOwnerConversationSession(owner.sessionIdOf("codex")!),false);
+      if(!i)assert.equal(store.isOwnerConversationSession(owner.sessionIdOf("claude")!),true);
+      launches[i+1]!.release();await waitForOwnerTurn(()=>!!ui.snapshot().voice?.turn);
+      ui.voice({release:ui.snapshot().voice!.turn!.id});
+    }
+    assert.equal(writes.mock.calls.filter(c=>c.arguments[1]==="dispatching").length,0,"redundant durable dispatch writes");
+    assert.equal(launches[0]!.sent.length,1);
+  }finally{
+    for(const p of launches)p.release();
+    ui.close();await owner.shutdown();rmSync(root,{recursive:true,force:true});
+  }
+});
 
 test("8I two busy questions reuse one tool-free provider PID and connection until hang-up",async()=>{
   const queued:string[]=[],atClause:number[]=[];

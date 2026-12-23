@@ -3986,7 +3986,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
       });
     },
 
-    addOwnerConversationTurn(input: Pick<OwnerConversationTurn, "id" | "handle" | "fingerprint" | "relatedTaskId">): Promise<"created" | "duplicate" | "conflict" | "full"> {
+    addOwnerConversationTurn(input: Pick<OwnerConversationTurn, "id" | "handle" | "fingerprint" | "relatedTaskId">, dispatchSession?:string): Promise<"created" | "duplicate" | "conflict" | "full"> {
       return update((s) => {
         const existing = s.ownerConversationTurns.find((turn) => turn.id === input.id);
         if (existing) return existing.fingerprint === input.fingerprint ? "duplicate" : "conflict";
@@ -3995,7 +3995,8 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
           if (oldestFinished < 0) return "full";
           s.ownerConversationTurns.splice(oldestFinished, 1);
         }
-        s.ownerConversationTurns.push({ ...input, state: "queued", updatedAt: now().toISOString() });
+        s.ownerConversationTurns.push({ ...input, state: dispatchSession?"dispatching":"queued",
+          ...(dispatchSession?{sessionId:dispatchSession}:{}), updatedAt: now().toISOString() });
         return "created";
       }, (result) => result === "created");
     },

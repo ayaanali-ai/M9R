@@ -364,7 +364,7 @@ export class CodexAppServerAdapter implements InteractiveProviderAdapter {
       windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],
     }) as ChildProcessWithoutNullStreams;
-    const handle: AgentServerHandle = { serverId, adapterId: this.id };
+    const handle: AgentServerHandle = { serverId, adapterId: this.id, osPid: child.pid };
     const client = new CodexAppServerClient(child.stdin, child.stdout, this.options.requestTimeoutMs);
     const state: ServerState = {
       handle,

@@ -8,11 +8,13 @@ export function speechId(id:unknown){
 }
 
 // Task and run IDs remain the join keys for the existing durable stage timings.
-export function speechTiming(id:unknown,stage:string,taskId?:string,at=Date.now(),runId?:string){
+export function speechTiming(id:unknown,stage:string,taskId?:string,at=Date.now(),runId?:string,
+  aside?:{osPid?:number;redactedConnId:string;temperature:"cold"|"warm";workId?:string}){
   const utteranceId=speechId(id);
-  if(!utteranceId)return;
+  // Typed questions in a call have a broker-generated conversation ID, no VAD ID.
+  if(!utteranceId&&!/^conversation-[a-f0-9]{24}-[a-f0-9]{24}$/.test(taskId??""))return;
   try{
-    process.stderr.write("[voice-director] "+JSON.stringify({event:"utterance_timing",utteranceId,taskId,runId,stage,at:new Date(at).toISOString()})+"\n");
+    process.stderr.write("[voice-director] "+JSON.stringify({event:"utterance_timing",utteranceId,taskId,runId,stage,...aside,at:new Date(at).toISOString()})+"\n");
   }catch{/* A timing failure cannot change delivery. */}
 }
 

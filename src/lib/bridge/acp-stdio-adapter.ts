@@ -780,7 +780,7 @@ export class AcpStdioProviderAdapter implements InteractiveProviderAdapter {
       windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],
     }) as ChildProcessWithoutNullStreams;
-    const handle: AgentServerHandle = { serverId, adapterId: this.id };
+    const handle: AgentServerHandle = { serverId, adapterId: this.id, osPid: child.pid };
     const state: ServerState = {
       handle,
       child,

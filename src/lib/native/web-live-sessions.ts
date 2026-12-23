@@ -270,16 +270,18 @@ export function codexWorkerArgs(options: {
     ...(options.projectCwd ? [`M9R_PROJECT_ROOT=${toml(options.projectCwd)}`] : []),
     ...(options.sessionId ? [`M9R_SESSION_ID=${toml(options.sessionId)}`] : []),
   ].join(",");
-  const mcp = `mcp_servers={m9r={command=${toml(server.command)},args=[${server.args.map(toml).join(",")}],env={${mcpEnv}},default_tools_approval_mode="approve"}}`;
+  const mcp = `mcp_servers={m9r={required=true,command=${toml(server.command)},args=[${server.args.map(toml).join(",")}],env={${mcpEnv}},default_tools_approval_mode="approve"}}`;
   // A browser worker must only ever touch the browser through M9R. Codex ships its own computer-use, browser, app and plugin
   // tools (on by default); a worker that reaches for them takes over the owner's real screen, so they are all switched off.
   const noOwnControl = ["computer_use", "browser_use", "browser_use_external", "browser_use_full_cdp_access", "in_app_browser", "in_app_local_automation", "apps", "plugins", "remote_plugin", "multi_agent", "image_generation", "view_image", "tool_suggest", "skill_search"].flatMap((feature) => ["-c", `features.${feature}=false`]);
-  const common = ["--skip-git-repo-check", "--ignore-user-config", "--json", "-c", mcp, "-c", 'web_search="disabled"', "-c", 'sandbox_mode="read-only"', ...noOwnControl, ...(options.model ? ["--model", options.model] : []), ...(options.effort ? ["-c", `model_reasoning_effort=${toml(options.effort)}`] : [])];
+  const common = ["--skip-git-repo-check", "--ignore-user-config", "--json", "-c", mcp, "-c", CODEX_DIRECT_M9R, "-c", 'web_search="disabled"', "-c", 'sandbox_mode="read-only"', ...noOwnControl, ...(options.model ? ["--model", options.model] : []), ...(options.effort ? ["-c", `model_reasoning_effort=${toml(options.effort)}`] : [])];
   // A legacy caller may still supply threadId; it is never a resume selector.
   return ["exec", options.prompt, "--cd", options.folder, "--ephemeral", "-c", "developer_instructions="+toml([CODEX_WEB_PREFACE, options.instructions].filter(Boolean).join("\n\n")), ...common];
 }
 
-export const CODEX_WEB_PREFACE = "M9R tools may only be reachable as deferred tools through your exec/code gateway. " + spatialRoute + " For application input (the `tools` object, named like mcp__m9r__m9r_computer_observe or mcp__m9r__m9r_computer_action): use it only to call M9R tools. Do not run shell commands, read or write files, or reach the network any other way. Default to one m9r_computer_program for predictable multi-step foreground tasks. For dynamic browser tasks use m9r_stage_app to select or restore the exact owner-visible browser, then use the native observation/action tools on that window. The retired browser-extension route is not available. If the M9R tools are absent, report that blocker once and stop; do not claim to have acted, ask a teammate to wait, or keep probing for missing tools.";
+// Keep M9R in the direct tool catalog even when the selected model defaults to code mode.
+export const CODEX_DIRECT_M9R = 'features.code_mode.direct_only_tool_namespaces=["mcp__m9r"]';
+export const CODEX_WEB_PREFACE = "M9R tools are direct calls in the mcp__m9r namespace. " + spatialRoute + " On older gateways M9R tools may only be reachable as deferred tools through your exec/code gateway. Use the exact advertised keys mcp__m9r__m9r_stage_app, mcp__m9r__m9r_computer_program, mcp__m9r__m9r_computer_observe, mcp__m9r__m9r_computer_action and mcp__m9r__m9r_result. Never shorten a key. Only call M9R tools. Do not run shell commands, read or write files, or reach the network any other way. Default to one m9r_computer_program for predictable multi-step foreground tasks. For dynamic browser tasks use m9r_stage_app to select or restore the exact owner-visible browser, then use the native observation/action tools on that window. The retired browser-extension route is not available. If the M9R tools are absent, report that blocker once and stop; do not claim to have acted, ask a teammate to wait, or keep probing for missing tools.";
 
 /** Codex JSONL to session events: the thread id (for resume), its messages, and which M9R tool it is calling. */
 export function parseCodexLine(line: string): Array<{ kind: "thread"; id: string } | { kind: "say"; text: string } | { kind: "tool"; name: string } | { kind: "done"; usage?:ReportedTurnUsage|null }> {

@@ -1590,3 +1590,27 @@ Two source files, two test files and this tracker +66/−3. Combined 8I-DEMO fro
 5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
 
 `dev-tested` for these follow-ups. One approved huddle used on 7b25412a, 300,214 ms. 2/3. Claude T1175 read Shellvetica and scrolled Edge to 37.04% (16,328 ms). OpenCode T1176 wrote and edited three lines (117,084 ms). Codex T1174 reported unavailable tools, no Chrome call, uncertain after 14,390 ms. Keep browser work outside this cut. Ten answered requests had route-to-voice median/p95 3,954/11,414 ms. Barge detection took 216 ms. Recorded cutoff after detection was 22 ms, estimated device cutoff 60 ms. Eight streamed turns, no observed routing trailer. The test overlay was restored. Do not claim live acceptance or repeat paid calls on this allowance.
+
+### 8I-FIX · Codex direct MCP and live voice latency
+
+1. Root cause (`file:line` and wrong assumption)
+
+T1174 used the T1173 managed owner session. The Codex 0.153.4 app-server log on December 23 shows the M9R handshake, then a successful mcp__m9r__m9r_result and later a lookup followed by mcp__m9r_stage_app and mcp__m9r_result. Both shortened names failed inside code mode. src/lib/native/web-live-sessions.ts:282 and managed-provider-owner.ts:272 relied on the model reconstructing the namespace. Require M9R at desktop startup and expose mcp__m9r directly. Keep the isolated aside separate. A local fixture exercised the installed binary with synthetic tools and a loopback provider that rejects inference. No account involved.
+
+web-ui-bridge.ts:1358 dropped the speech ID during work. managed-provider-owner.ts:1329 and local-store.ts:3998 serialized two consecutive receipts for immediately runnable conversations. Reserve through the dispatcher first and persist the session-bound dispatch once. Preserve durable queueing for busy sessions, authenticated acceptance, the conversation tool fence, cancellation and replay. voice-aside.ts:64 now records process PID and a redacted connection ID on each actual use.
+
+2. Files changed + net lines added/deleted (`git diff --stat`)
+
+From 4627f930, 14 runtime/test files +150/−25 plus this tracker. No packaging, dependency, ceiling, team reasoning, generalized automation or animation work.
+
+3. New regression test name + proof it failed before the fix
+
+“T1174 binds direct desktop MCP tools” failed the namespace assertion, then the trace assertion saw no cold/warm samples. “8I immediate and busy speech” lost the active-work ID, then counted two redundant dispatch writes. See .workcache/cut8ifix/red1final.log, red3.log, red3b.log and red4.log. The broader run found a broken broker prompt prefix, reproduced in isolation. Restored the prefix and kept its test. An experimental SQLite JSON rewrite was slower and discarded with its probe. No database format change.
+
+4. Exact commands run + exact pass/fail/skip counts
+
+`npx tsc --noEmit -p .`, `npm run check:guardrails`, `git diff --check`, `node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/managed-provider-owner-queue.test.ts scripts/codex-app-server-adapter.test.ts scripts/web-live-sessions.test.ts scripts/mcp-inbox.test.ts scripts/managed-provider-adapters.test.ts scripts/local-store-worker.test.ts scripts/voice.test.ts scripts/web-ui-bridge.test.ts scripts/live-session-core.test.ts scripts/web-opencode-acp.test.ts scripts/acp-stdio-adapter.test.ts scripts/managed-provider-supervisor.test.ts` 389/0/0. Earlier overlapping runs 172/1/0, isolated 0/1/0 then 1/0/0, 173/0/0 and 208/0/0. `node --import ./scripts/register-alias.mjs .workcache/cut8ifix/bench.mts --two` and `node --import ./scripts/register-alias.mjs .workcache/cut8ifix/bench.mts` with 4,183,267 synthetic bytes and seven samples each measured 170.6 vs 52.7 ms median for reservation through dispatch. Verify with `npm run verify:push`, normal push hook, green CI and `npm run install:dev`.
+
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
+
+`dev-tested` at commit. Prior run [stage data](.workcache/cut8i/live-1798051788873-stages.json) contains ten replies. The 3,954 ms sample was typed. Only three had provider timings. Six speech-only onset samples measured 3,272/5,865 ms from broker entry. The first aside was uncertain and the second question used the desktop session. T1176 took 117,084 ms with 9 MCP requests totaling 7,225 ms and one unknown-element-ref. No proven Notepad defect. Use the single requested synthetic huddle after install. See [.workcache/cut8ifix/result.md](.workcache/cut8ifix/result.md) for the final build, timing and installed outcome.

@@ -3,6 +3,7 @@ import type { EnvironmentKind } from "@/lib/mission/mission-process-host";
 
 export interface AgentServerHandle {
   serverId: string;
+  osPid?: number;
   adapterId: string;
 }
 

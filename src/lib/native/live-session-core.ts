@@ -188,6 +188,7 @@ export function buildClaudeLiveArgs(config: LiveLaunchConfig): string[] {
 }
 
 export interface LiveProcess {
+  readonly pid?: number;
   stdin: { write(chunk: string): unknown; end(): unknown };
   stdout: { on(event: "data", listener: (chunk: Buffer | string) => void): unknown };
   stderr?: { on(event: "data", listener: (chunk: Buffer | string) => void): unknown };
@@ -196,6 +197,7 @@ export interface LiveProcess {
 }
 
 export interface LiveSession {
+  readonly osPid?: number;
   /** Sends a message as the person: signed with the session marker so the agent knows it is genuine. */
   send(text: string): void;
   /**
@@ -281,6 +283,7 @@ export function startLiveSession(options: {
   child.on("error", (() => { notifyExit(null); }) as never);
   return {
     marker,
+    osPid:child.pid,
     send(text) {
       if (state.status === "exited") throw new Error("this live session has ended; start or resume one");
       child.stdin.write(encodeUserMessage(signUserMessage(marker, text)));

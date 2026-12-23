@@ -287,6 +287,7 @@ function defaultClaudeSpawn(command: string, args: string[], cwd: string): LiveP
 }
 
 class ClaudeManagedProviderConnection extends ManagedProviderConnectionBase {
+  get osPid(){return this.live?.osPid;}
   private readonly options: ClaudeManagedProviderConnectionOptions;
   private live?: LiveSession;
   private startup?: Promise<ManagedProviderReady>;
@@ -779,6 +780,7 @@ function managedCodexAssignment(options: CodexAppServerManagedProviderConnection
 
 
 class CodexAppServerManagedProviderConnection extends ManagedProviderConnectionBase {
+  get osPid(){return this.server?.osPid;}
   private readonly options: CodexAppServerManagedProviderConnectionOptions;
   private adapter?: CodexAppServerAdapter;
   private server?: AgentServerHandle;
@@ -1020,6 +1022,7 @@ export interface OpenCodeManagedProviderConnectionOptions {
 }
 
 class OpenCodeManagedProviderConnection extends ManagedProviderConnectionBase {
+  get osPid(){return this.runtime?.osPid;}
   private readonly options: OpenCodeManagedProviderConnectionOptions;
   private runtime?: OpenCodeLiveRuntime;
   private startup?: Promise<ManagedProviderReady>;

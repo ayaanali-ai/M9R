@@ -2,7 +2,7 @@ import type { ManagedProviderConnection, ManagedProviderConnectionProfile as Pro
 import type { ManagedProviderOwnerConnectionContext as Context } from "./managed-provider-owner";
 import { conversationPrompt, conversationReply } from "./conversation-reply";
 import {speechTiming} from "./latency-telemetry";
-import {randomUUID} from "node:crypto";
+import {createHash,randomUUID} from "node:crypto";
 
 // Never copy the desktop session, its MCP configuration or its launch credentials.
 export function asideContext(original:Context,id:string):Context {
@@ -31,7 +31,7 @@ export function voiceAsides(open:(profile:Profile,id:string)=>Promise<ManagedPro
   }
   function start(profile:Profile,id:string,requestId:string,peers:string[],prompt:()=>string|undefined,
     settle:(state:"completed"|"canceled"|"uncertain")=>Promise<unknown>,
-    emit:(text:string,isError:boolean)=>void,board:()=>string,onClause?:(id:string,text:string)=>void){
+    emit:(text:string,isError:boolean)=>void,board:()=>string,onClause?:(id:string,text:string)=>void,workId?:string){
     const {handle}=profile;
     cancel(handle);
     const control=new AbortController();
@@ -50,6 +50,7 @@ export function voiceAsides(open:(profile:Profile,id:string)=>Promise<ManagedPro
           slot=undefined;
         }
         if(!current())return;
+        const temperature=slot?"warm":"cold";
         if(!slot){
           const connection=await open(profile,"aside-"+randomUUID());
           if(!current()){await connection.stop();return;}
@@ -60,10 +61,13 @@ export function voiceAsides(open:(profile:Profile,id:string)=>Promise<ManagedPro
         const {connection,generation}=slot;
         const question=current();
         if(!question||slots.get(handle)!==slot||connection.status().generation!==generation)return;
+        speechTiming(requestId,"aside_ready",id,Date.now(),undefined,{temperature,workId,osPid:connection.osPid,
+          redactedConnId:createHash("sha256").update(connection.profile.connectionId).digest("hex").slice(0,12)});
         const rows=board();
         const delta=rows===slot.board?"unchanged":rows;
         const reply=conversationReply(handle,peers,onClause&&((text)=>onClause(id,text)));
         let first=true;
+        speechTiming(requestId,"provider_send",id);
         for await(const event of connection.send({taskId:id,connectionId:connection.profile.connectionId,handle,provider:profile.provider,
           cwd:profile.cwd,generation,prompt:conversationPrompt(handle,question+"\nWorkspace delta (status only): "+delta)})){
           if(!current()||slots.get(handle)!==slot||connection.status().generation!==generation)return;
