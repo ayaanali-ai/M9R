@@ -43,6 +43,34 @@ function fakeClaude(knownModels: string[]) {
   return { child, written };
 }
 
+test("T1159 steering holds Claude until its old terminal event and reuses one live process", async t => {
+  const fake=fakeClaude(["default"]);
+  let launches=0;
+  const connection=createClaudeManagedProviderConnection({
+    profile:{connectionId:"m9r:claude:test",handle:"claude",provider:"claude-code",cwd:process.cwd()},
+    mcpConfigPath:"test.json",environment:{},spawn:()=>{launches++;return fake.child as never;}
+  });
+  t.after(()=>connection.stop());
+  const {generation}=await connection.start();
+  const turn=(taskId:string)=>connection.send({...connection.profile,generation,taskId,prompt:"test "+taskId})[Symbol.asyncIterator]();
+  const old=turn("T1159");
+  await old.next();
+  let acknowledged=false;
+  assert.ok(connection.interrupt);
+  const pause=connection.interrupt("T1159").then(()=>{acknowledged=true;});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(acknowledged,false,"writing interrupt is not a terminal receipt");
+  const done=(text:string)=>fake.child.stdout.emit("data",JSON.stringify({type:"result",subtype:"success",result:text,is_error:false})+"\n");
+  done("old");await pause;
+  const next=turn("T1160");await next.next();
+  done("corrected");
+  const answers=[];
+  for(let item=await next.next();!item.done;item=await next.next())if(item.value.kind==="result")answers.push(item.value.text);
+  assert.deepEqual(answers,["corrected"]);
+  assert.equal(launches,1);
+  await old.return?.();
+});
+
 test("Claude reports its own live model catalog and switches models on the running process", async () => {
   const fake = fakeClaude(["default", "opus", "sonnet"]);
   const connection = createClaudeManagedProviderConnection({

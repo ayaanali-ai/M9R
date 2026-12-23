@@ -1227,3 +1227,27 @@ test("control-only user yield and observation payloads never become spoken text"
     assert.equal(d.ui.snapshot().voice?.thinking,undefined);
   }finally{d.ui.close();}
 });
+
+import {conversationReply} from "../src/lib/native/conversation-reply.ts";
+
+for(const [format,sep] of [["newline","\n"],["inline"," "]] as const){
+ test("8G installed huddle "+format+" routing trailer does not leak when the floor is released",t=>{
+  const ui=createWebUiBridge({voiceLog:()=>{}});
+  const members=["claude","codex","opencode"];
+  const dispatched:string[]=[];
+  t.after(()=>ui.close());
+  ui.attachSessions({handles:()=>members,snapshot:()=>[],secrets:()=>[],stop:()=>true,stopAll(){},
+    deliver:()=>assert.fail("No real tools"),cancelOwnerTurn:()=>true,
+    deliverOwnerTurn({handle}){dispatched.push(handle);return {ok:true,mode:"started",taskId:"conversation-"+dispatched.length};}});
+  ui.voice({mode:"huddle",members});
+  ui.handleExtensionMessage({type:"ui-command",text:"Codex, which Maple build would you choose?",context:{}});
+  assert.deepEqual(dispatched,["codex"]);
+  const words="I choose Build 41 because it passed rollback, while Build 42 failed it.";
+  const reply=conversationReply("codex",["claude","opencode"]).finish({kind:"result",isError:false,text:words+sep+'{"kind":"decision"}'});
+  ui.onSessionEvent({...reply,handle:"codex",provider:"codex",sourceTaskId:"conversation-1",runId:"r1"});
+  const current=ui.snapshot().voice!.turn!;
+  assert.equal(current.text,words);
+  ui.voice({release:current.id});
+  assert.equal(ui.snapshot().thread.find(e=>e.agent==="codex"&&e.kind==="say")?.text,words);
+ });
+}

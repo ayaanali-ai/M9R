@@ -5,6 +5,21 @@ use windows::Win32::{System::Variant::VARIANT, UI::Accessibility::*};
 
 const HOME:&str="https://www.youtube.com/";
 const WATCH:&str="https://www.youtube.com/watch?v=";
+// Ads share the watch URL and Pause control with the selected video.
+// Never click an advertiser or restart the original plan's clock.
+fn awaiting_main_video(now:Instant,deadline:Instant,button:impl Fn(&'static str)->bool)->Result<bool,String>{
+    if now>=deadline{return Err("Player not confirmed. Inspect this watch page without replaying search.".into());}
+    Ok(["Skip Ad","Skip ad","Skip Ads","Skip ads","Visit advertiser","About this ad"].into_iter().any(button))
+}
+
+#[test]
+fn watch_confirmation_survives_two_ad_slots_within_plan_deadline(){
+    let now=Instant::now();
+    let deadline=now+Duration::from_secs(12);
+    assert!(awaiting_main_video(now+Duration::from_secs(5),deadline,|s|s=="Visit advertiser").unwrap());
+    assert!(!awaiting_main_video(now+Duration::from_secs(10),deadline,|_|false).unwrap());
+    assert!(awaiting_main_video(deadline,deadline,|_|false).is_err());
+}
 fn channel_page(url:&str)->bool{
     url.strip_prefix("https://www.youtube.com/@").and_then(|p|p.strip_suffix("/videos"))
        .is_some_and(|h|!h.is_empty() && h.bytes().all(|b|b.is_ascii_alphanumeric() || b"._-".contains(&b)))

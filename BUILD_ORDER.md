@@ -1,7 +1,7 @@
 # M9R engineering build order
 
 Temporary project tracker for the approved 00–14 plan. Read with [HANDOFF.md](HANDOFF.md) before work. Update the row, evidence and next action after each pass. Remove this file and its handoff link only after final acceptance. Keep release history and test evidence.
-**Current position** — 8E and 8F are development-tested on f033ff3b. See [character validation](.workcache/cut8e/evidence.md), [floating card verification](.workcache/cut8f/evidence.md) and the [8G installed scorecard](.workcache/cut8g/evidence.md). Keep installed acceptance open until the live tasks and sustained call pass.
+**Current position** — 8E and 8F are installed on b47b7d2c. [8G scorecard](.workcache/cut8g/evidence.md) and [playback review](.workcache/cut8g/Review%208G.html) cover the five-minute huddle and one-hour local replay. Keep 8G open. Only Chrome's physical outcome was verified and all three desktop receipts were uncertain.
 **Completion rule** — Record source checks, installed identity and live scenario outcomes separately. A green test run or health response alone cannot close a live scenario. The end goal is one hour of independent and collaborative desktop work in a call with no silent failures, duplicated actions or unwanted conversations.
 
 ## Cut 8 build order
@@ -72,6 +72,10 @@ This is the execution order for Stage 6B. The [00–14 roadmap](#original-0014-r
 
 ### 8G · Installed acceptance
 
+**December 22 checkpoint** — One live huddle with synthetic input and M9R-only capture lasted 300,214 ms. All three agents worked concurrently for 25.4 s. The card ran at 59.97 fps with zero wrong-speaker jaw frames. Fresh responses took 4.94 s median, and two prepared handoffs took 179 and 230 ms. Notch exposed four routing trailers. Local replay completed the hour with zero graphics losses or stale jaws. No further paid calls.
+
+**Next** — Reproduce T1149's authenticated activity being fenced by the submission watchdog and the inline trailer leak using the [isolated cases](.workcache/cut8g/evidence.md). Keep silent-provider recovery intact. Verify Edge movement, Chromium playback evidence through ads and the pending-task hang-up case before another live acceptance run. Physical sleep/wake remains deferred.
+
 - [ ] Repeat 8D with visuals. Run real Codex on standard Chrome for YouTube latest and theater mode, Claude on Edge for an HN headline and verified scroll, and OpenCode on disposable Notepad text for three lines and replacement. Require 3/3 independently verified outcomes, correct speaker/task identity, zero physical pointer moves, false success, duplicate actions or transparent hit interceptions.
 - [ ] Compare cold and warm solo and group calls. Report sample sizes, p50/p95 and worst cases. Separate provider generation, synthesis, playback and rendering. Check [feature proofs](scripts/feature-map.json), muted and offline operation, loss of one provider, explicit stop, sleep/wake and a one-hour mixed conversation/work soak.
 
@@ -83,6 +87,15 @@ This is the execution order for Stage 6B. The [00–14 roadmap](#original-0014-r
 | Prepared speaker handoff | Aim for 150–500 ms without inserting delays. Report unprepared waits separately. |
 | Visible character motion | 60 fps target. Record frame intervals and dropped frames under load. |
 | Hang-up, permissions and routing | Zero work cancellations on hang-up, unauthorized actions, stale audio or misattributed replies |
+
+### Proposed follow-up to 8G · Stage 6B
+
+The owner confirmed that real microphone input works. [T1152–T1160 follow-up](HANDOFF.md#solo-claude-follow-up--t1152t1160) exposed speech delays, long gaps between tools and a timeout during redirection. These proposals supplement the original 00–14 roadmap. They are not completed milestones.
+
+- [ ] **8G.1 · Reliability.** Source checks cover T1149, Claude stream ownership on steering, stale Send preflight, inline metadata, slow frame sampling and the shared player deadline. Require 3/3 independently verified outcomes and three accurate receipts in the installed run. [Checkpoint](HANDOFF.md#8g1--reliability-checkpoint).
+- [ ] **8H · Execution speed.** Measure from speech end to the first useful action. Separate provider wait, scheduling and local work. Reuse warm providers, fresh window observations and bounded native plans. Verify recovery from failed selectors without repeated cloud turns.
+- [ ] **8I · Natural conversation.** Track Scribe token and commit failures, avoid stale retries, keep task context separate, and overlap useful replies with work. Test voice and typed redirection, speaker handoffs and explicit Stop.
+- [ ] **8J · Unedited demo.** Polish cursor, character and Notch timing against real events. Repeat the three-agent demo with live corrections and hang-up during work. Keep hardware checks and the hour of real collaborative work on the wider acceptance list.
 
 ### Rules for each change
 

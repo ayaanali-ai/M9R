@@ -169,7 +169,6 @@ impl Program {
         let mut picked:Option<(String,String,String)>=None;
         let mut changed_mode=false;
         let mut resumed=false;
-        let mut player_start=None;
         let mut selected_latest=false;
         let mut stage="search";
         details["mismatches"]=json!(0);
@@ -210,8 +209,13 @@ impl Program {
                                     return Err("Video identity or upload age mismatch. Inspect the channel before continuing.".into());
                                 }
                                 stage="active player";
-                                if player_start.get_or_insert_with(Instant::now).elapsed()>Duration::from_secs(3){return Err("Player not confirmed. Inspect this watch page without replaying search.".into());}
                                 if value(&doc).as_deref().and_then(video_id)!=Some(id){return Err("watch page changed".into());}
+                                if awaiting_main_video(Instant::now(),self.deadline,|s|button(s).is_some())?{
+                                    stage="ad on selected video";
+                                    uia+=work.elapsed();
+                                    std::thread::sleep(Duration::from_millis(180));
+                                    continue;
+                                }
                                 let wide=theater && foreground::WIDE.into_iter().find_map(button).is_some();
                                 if theater && !wide && !changed_mode {
                                     if let Some(control)=foreground::THEATER.into_iter().find_map(button) {

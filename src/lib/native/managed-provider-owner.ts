@@ -1014,25 +1014,24 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
             await deps.store.recordOwnerProviderActivity?.(taskId, context.token, "submitted");
             if (fenced.has(taskId) || active.get(profile.connectionId) !== running) continue;
             accept(taskId, { ok: true, sessionId: context.sessionId, delivery: "submitted" });
+            clearTimeout(confirmationWatchdog);
             confirmationWatchdog = setTimeout(() => {
-              if (active.get(profile.connectionId) !== running || fenced.has(taskId)) return;
-              void deps.store.recordOwnerProviderActivity?.(taskId, context.token, "confirmation-uncertain").catch(() => undefined);
-              // A turn that said "submitted" but never produced accepted/authenticated activity is UNCERTAIN, not
-              // failed and not replayable: fence it, interrupt the provider and free this connection's slot so the
-              // agent (and any workflow waiting on it) is never wedged.
-              fenced.add(taskId);
-              void deps.store.setDelivery?.(taskId, { state: "uncertain", uncertainAt: now().toISOString(), error: "The provider accepted this turn but never confirmed it within the expected window." }).catch(() => undefined);
-              if (active.get(profile.connectionId) === running) { active.delete(profile.connectionId); emitState(profile); void startNextOwnerPrompt(profile).catch(() => undefined); }
-              // Recording that milestone used to be the only effect of this watchdog: it
-              // never changed delivery/receipt state, never interrupted the provider, and
-              // never freed this connection's `active` slot. A provider that went silent
-              // right after "submitted" therefore wedged this connection -- and anything
-              // in a workflow waiting on this task -- forever, with no recovery short of a
-              // broker restart. Actually interrupting the stuck turn (the same mechanism
-              // used elsewhere in this file for a paused/replaced task) lets the dispatch
-              // loop above observe the end of the turn and run its normal failure cleanup,
-              // instead of only ever recording a timestamp nothing else reads.
-              void supervisor.interrupt(profile.connectionId, taskId).catch(() => undefined);
+              if (active.get(profile.connectionId) !== running || fenced.has(taskId) || acceptanceRecorded) return;
+              // Authenticated MCP work can precede the adapter's acceptance event.
+              // Serialize the timeout decision with that activity in the existing writer.
+              const claim = deps.store.recordOwnerProviderActivity?.(taskId, context.token, "confirmation-uncertain");
+              void Promise.resolve(claim).then(() => {
+                const delivery = deps.store.getTask?.(taskId)?.delivery;
+                if (active.get(profile.connectionId) !== running || fenced.has(taskId) || acceptanceRecorded
+                  || delivery?.authenticatedActiveAt || delivery?.state === "queued") return;
+                // A turn that said "submitted" but never produced accepted/authenticated activity is UNCERTAIN, not
+                // failed and not replayable: fence it, interrupt the provider and free this connection's slot so the
+                // agent (and any workflow waiting on it) is never wedged.
+                fenced.add(taskId);
+                void deps.store.setDelivery?.(taskId, { state: "uncertain", uncertainAt: now().toISOString(), error: "The provider accepted this turn but never confirmed it within the expected window." }).catch(() => undefined);
+                if (active.get(profile.connectionId) === running) { active.delete(profile.connectionId); emitState(profile); void startNextOwnerPrompt(profile).catch(() => undefined); }
+                void supervisor.interrupt(profile.connectionId, taskId).catch(() => undefined);
+              }).catch(() => { void requestPause(profile, running); });
             }, ownerDeliveryDeadlineMs());
             confirmationWatchdog.unref?.();
           }

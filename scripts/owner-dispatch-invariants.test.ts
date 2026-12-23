@@ -103,7 +103,7 @@ function makeHarness(prefix: string, handles: readonly string[], options: { hang
   const sessions = new Map<string, string>();
   const servers: ReturnType<typeof createM9rMcpServer>[] = [];
   const owner = createManagedProviderOwner({
-    agents: handles.map((handle) => ({ handle, provider: handle === "codex" ? "codex" as const : "claude-code" as const, folder: root })),
+    agents: handles.map((handle) => ({ handle, provider: handle === "codex" ? "codex" as const : handle === "opencode" ? "opencode" as const : "claude-code" as const, folder: root })),
     storeRoot: root, repoRoot: root, brokerPort: 0, store, env: {},
     ...(options.ownerDeliveryTimeoutMs ? { ownerDeliveryTimeoutMs: options.ownerDeliveryTimeoutMs } : {}),
     ...(options.onEvent ? { onEvent: options.onEvent } : {}),
@@ -304,4 +304,23 @@ test("busy-adapter leaves a peer message deferred until ready and delivers once"
     await waitFor(() => peer.sent.length === 1, "peer receives deferred coordinates");
     assert.equal(h.store.getTask(task.id)?.delivery?.attempts, 1);
   } finally { await h.cleanup(); }
+});
+
+test("8G T1149 authenticated work after submitted survives the confirmation deadline",async()=>{
+ const h=makeHarness("isolated-8g-",["opencode"],{hang:true,ownerDeliveryTimeoutMs:800});
+ try{
+  await h.owner.start();
+  const first=await h.owner.deliverOwnerTurn!({handle:"opencode",text:"Write three lines in Notepad",requestId:"regression-g",intent:"work"});
+  assert.equal(first.ok,true);
+  const taskId=(first as {taskId:string}).taskId;
+  await waitFor(()=>!!h.store.getTask(taskId)?.delivery?.submittedAt,"submission");
+  const token=h.store.identityTokenFor("opencode",h.sessions.get("opencode")!)!;
+  assert.equal(await h.store.recordOwnerProviderActivity(taskId,token,"authenticated-active"),true);
+  const before=h.store.getTask(taskId)?.delivery?.authenticatedActiveAt;
+  assert.ok(before);
+  await new Promise(done=>setTimeout(done,1050));
+  assert.equal(h.store.getTask(taskId)?.delivery?.authenticatedActiveAt,before);
+  assert.ok(!h.connections.get("opencode")!.interrupted.includes(taskId),"the owner interrupted authenticated work despite the recorded activity");
+  assert.notEqual(h.store.getTask(taskId)?.delivery?.state,"uncertain");
+ }finally{await h.cleanup()}
 });

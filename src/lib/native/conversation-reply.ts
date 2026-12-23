@@ -125,7 +125,9 @@ export function discussion(thread:Line[],owner:Line,participants:string[],roster
 }
 
 function takeTrailer(raw:string):Reply|undefined{
-  const tail=raw.split("\n").at(-1)!.trim(),text=raw.slice(0,raw.lastIndexOf(tail)).trim();
+  const line=raw.trimEnd().split("\n").at(-1)!.trim();
+  const inline=/[ \t](\{[^{}\r\n]{1,512}\})$/.exec(line)?.[1];
+  const tail=inline??line,text=raw.slice(0,raw.lastIndexOf(tail)).trim();
   if(/^@(claude|codex|opencode|user)$/i.test(tail))return {text,nextSpeaker:tail.slice(1).toLowerCase()};
   if(tail.startsWith("{"))try{
     const value=JSON.parse(tail);
@@ -134,7 +136,8 @@ function takeTrailer(raw:string):Reply|undefined{
     const extra=!!text&&!!value.kind&&typeof value.text==="string";
     const fields=["kind","nextSpeaker","replyToMessageId","supersedesMessageId"];
     if(keys.every(k=>(extra&&k==="text")||(fields.includes(k)&&typeof value[k]==="string"&&value[k].length<=128)))
-      return extra?{text}:{...value,text};
+      // Inline metadata is presentation noise, never authority for a handoff.
+      return extra||inline?{text}:{...value,text};
   }catch{ /* ordinary speech */ }
 }
 

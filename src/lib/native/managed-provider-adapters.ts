@@ -115,7 +115,7 @@ abstract class ManagedProviderConnectionBase implements ManagedProviderConnectio
   protected draining = false;
   protected stopping = false;
   protected providerSessionRef?: string;
-  private activeDone?: Promise<void>;
+  protected activeDone?: Promise<void>;
   private resolveActiveDone?: () => void;
 
   constructor(profile: ManagedProviderConnectionProfile) {
@@ -536,12 +536,23 @@ class ClaudeManagedProviderConnection extends ManagedProviderConnectionBase {
 
   async interrupt(taskId: string): Promise<void> {
     if (this.activeTaskId !== taskId || !this.live) return;
+    // Claude multiplexes one untagged result stream. A write to stdin alone
+    // cannot release it to the successor — the old result would end that turn.
+    const done = this.activeDone;
     this.interruptedTask = taskId;
+    const timer = setTimeout(() => {
+      if (done === this.activeDone && this.activeTaskId === taskId)
+        void this.stop("Interrupted turn did not drain").catch(() => this.fail("Claude could not stop"));
+    }, 2000);
     try {
       this.live.interruptCurrentTurn();
+      await done;
     } catch (error) {
       this.interruptedTask = undefined;
       throw error;
+    } finally {
+      clearTimeout(timer);
+      if (this.interruptedTask === taskId) this.interruptedTask = undefined;
     }
   }
 

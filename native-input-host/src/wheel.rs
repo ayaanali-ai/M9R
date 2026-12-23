@@ -34,6 +34,29 @@ fn moved(before:&[u64],after:&[u64],forward:bool)->bool{
     false
 }
 
+fn samples(started:Instant,before:&[u64],forward:bool,capture:impl Fn()->Result<Vec<u64>,String>)->Option<(bool,bool)>{
+    let mut stable=true;
+    // Sample at offsets from delivery. Capture time counts toward each offset.
+    // The caller bounds the whole wait independently of an unresponsive capture.
+    for at in [38,90,155]{
+        std::thread::sleep(Duration::from_millis(at).saturating_sub(started.elapsed()));
+        let after=capture().ok()?;
+        if moved(before,&after,forward){return Some((true,false));}
+        stable &= before==after;
+    }
+    Some((false,stable))
+}
+
+#[test]
+fn background_scroll_slow_captures_can_still_prove_stability(){
+    let before:Vec<_>=(0..100).collect();
+    let result=samples(Instant::now(),&before,true,||{
+        std::thread::sleep(Duration::from_millis(60));
+        Ok(before.clone())
+    });
+    assert_eq!(result,Some((false,true)));
+}
+
 pub(crate) fn verified(window:usize,pid:u32,x:i32,y:i32,amount:i32,horizontal:bool,retry:Option<&str>)->Result<Option<String>,Error>{
     let hwnd=HWND(window as _);
     let foreground=||unsafe{GetForegroundWindow()};
@@ -52,17 +75,11 @@ pub(crate) fn verified(window:usize,pid:u32,x:i32,y:i32,amount:i32,horizontal:bo
     let check=|started:Instant|{
         let (tx,rx)=std::sync::mpsc::sync_channel(1);
         std::thread::spawn(move||{
-            let mut stable=true;
-            for delay in [38,52,65]{
-                std::thread::sleep(Duration::from_millis(delay));
-                if started.elapsed()>=Duration::from_millis(235){return;}
-                let Ok(after)=capture() else{return};
-                if moved(&before,&after,forward){let _=tx.send((true,false));return;}
-                stable &= before==after;
-            }
-            let _=tx.send((false,stable));
+            if let Some(result)=samples(started,&before,forward,capture){let _=tx.send(result);}
         });
-        match rx.recv_timeout(Duration::from_millis(245).saturating_sub(started.elapsed())){
+        // Only the second attempt holds a foreground lease.
+        let budget=if retry.is_some(){245}else{550};
+        match rx.recv_timeout(Duration::from_millis(budget).saturating_sub(started.elapsed())){
             Ok((true,_))=>Ok(None),
             Ok((false,true)) if retry.is_none() && previous!=hwnd && previous==foreground()=>Ok(Some(stamp.clone())),
             _=>Err(unchanged())

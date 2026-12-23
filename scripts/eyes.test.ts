@@ -241,10 +241,12 @@ test("owner pipe publishes peer cursor, isolates rooms, fences retries and stops
   const root=createTestFixtureRoot("m9r-eyes-");
   const store=createLocalStore(root);
   let approved=false, prompts=0;
+  const summaries:string[]=[];
   const host=createEyesHost("fixture",store,()=>spawn(process.execPath,["-e",`
     console.log(JSON.stringify({window:{title:'fixture'}}));
     require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
       const {id,pixel,steps}=JSON.parse(line);
+      if(steps[0].verify)return console.log(JSON.stringify({id,ok:steps[0].verify.label!=="Send message",sent:0,attempted:false}));
       console.log(JSON.stringify({id,ok:pixel ? pixel[4]===255 : steps[0].navigate ? steps[3]?.verify?.value==="mars" : steps[0].click.join(",")==="25,20",sent:steps.length}));
     })`],{windowsHide:true}));
   const target={pid:100,windowId:"100",stageName:"app",processGeneration:"test"};
@@ -253,7 +255,7 @@ test("owner pipe publishes peer cursor, isolates rooms, fences retries and stops
     const identity=store.verifyIdentity(token),task=store.getTask(id);
     if(!identity || !task || task.to!==identity.handle)throw Error("invalid");
     return {identity,task};
-  },attachment:()=>target,revision:(_,surface)=>[fence.surfaceRevision(surface),fence.surfaceMutationRevision(surface)],approve:async()=>{prompts++;return approved;},
+  },attachment:()=>target,revision:(_,surface)=>[fence.surfaceRevision(surface),fence.surfaceMutationRevision(surface)],approve:async request=>{summaries.push(request.step);prompts++;return approved;},
     queue:(_,run)=>run(),beginWrite:()=>({ok:true,finish(){}})});
   let broker:Awaited<ReturnType<typeof startWebBroker>>|undefined;
   try{
@@ -275,7 +277,11 @@ test("owner pipe publishes peer cursor, isolates rooms, fences retries and stops
       const refused=await call(a.token,a.id,{appId:"chrome",operationId:label,timeoutMs:500,steps:[{click:{role:"button",label}}]});
       assert.match(JSON.stringify(refused),/Owner did not approve/);
     }
+    const stale=await call(a.token,a.id,{appId:"chrome",operationId:"t1155-send",timeoutMs:1500,steps:[{click:{role:"button",label:"Send message"}}]});
+    assert.equal(Reflect.get(stale,"dispatchState"),"not-dispatched","T1155 missing Send must fail before prompting");
     assert.equal(prompts,5);
+    assert.match(summaries[1]!,/Send/);
+    assert.doesNotMatch(summaries.join(" "),/operationId|appWindowHandle|\{"|PID /);
     const missing=await call(a.token,a.id,{appId:"chrome",operationId:"absent",timeoutMs:500,steps:[{elementId:99}]});
     assert.equal(Reflect.get(missing,"dispatchState"),"not-dispatched");
     const result=await plan();

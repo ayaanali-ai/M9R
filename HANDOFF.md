@@ -1312,3 +1312,115 @@ At the 8E checkpoint, pill/src/views/call-controls.ts:46–52 attached the entir
 5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
 
 `dev-tested`. [Try the card](.workcache/cut8f/Try%20the%20call%20card.html). No commit, push, install, real mic or new paid speech. 8G still needs installed proof. Check physical dragging and monitor unplug on real hardware. If every corner intersects the expanded Notch, the card takes the least covered corner until the Notch retracts.
+
+### 8G · December 22 installed acceptance on b47b7d2c0ad831c72e4cc0c6498f84a6488dc1de
+
+1. Root cause (`file:line` and wrong assumption)
+
+T1149 authenticated 17.465 s after submission, observed Notepad and never typed. src/lib/native/managed-provider-owner.ts:1017–1036,1049–1050 fences a submitted turn even if authenticated work was recorded. src/lib/native/local-store.ts:3584 rejects the uncertainty milestone in that case, but the timer proceeds. src/lib/native/conversation-reply.ts:127–147 assumes the trailer occupies its own line. Four inline trailers reached the Notch after pending IDs dropped at pill/src/core/live-call.ts:24–29. Audio used clean speech. Edge stayed at 0% after its single request and native-input-host/src/wheel.rs:49–69 correctly withheld success. The delivery cause remains open. Chrome hit the three-second confirmation limit in native-input-host/src/youtube.rs:213 during ads. Its latest video later advanced in theater mode. All three receipts remained uncertain.
+
+2. Files changed + net lines added/deleted (`git diff --stat`)
+
+8E and 8F together changed 26 files, +1,150/−135, net +1,015 against f033ff3b. [Full stat and evidence](.workcache/cut8g/evidence.md). The post-install tracker and handoff stay local. No production fixes during the proof. All six pre-existing media files were restored with SHA-256 verification.
+
+3. New regression test name + proof it failed before the fix
+
+[`8G T1149 authenticated work after submitted survives the confirmation deadline`](.workcache/cut8g/watchdog.test.ts) failed twice on a real temporary store and manager. [`8G installed huddle inline routing trailer does not leak when the floor is released`](.workcache/cut8g/observations.test.ts) failed twice. The newline case passed. Both reproductions remain red in the evidence directory. Keep the passing hung-provider controls. The preceding 8E and 8F entries document the shipped red-to-green tests.
+
+4. Exact commands run + exact pass/fail/skip counts
+
+[Commands and individual logs](.workcache/cut8g/evidence.md). `git push origin main` passed the verification hook and [CI](https://github.com/ayaanali-ai/M9R/actions/runs/51179547604). Local tag release-dev-b47b7d2c. `npm run install:dev` passed 88/0/0 and verified 183 artifacts. The focused Node suites passed 9/0/0, 23/0/0 and 170/0/0 separately. Metadata reproduction 1/1/0, watchdog 0/1/0, isolated reruns each 0/1/0. Six silent startup trials passed after correcting a harness selector. Live desktop outcomes 1/3, full completion receipts 0/3. One-hour local replay passed 1/0/0 with 215,920 frames, 167 intervals over 25 ms and zero wrong-speaker jaw frames or context losses.
+
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
+
+`installed-live-verified` for 8E/8F delivery and measured card behavior. 8G remains open. HEAD, origin/main and the installed source match. [Health](.workcache/cut8g/health.json) served 16dc57510449bdce476cc436d308cf209c6fface1628147aba33ae3797ccd590 after replay. [Review the call](.workcache/cut8g/Review%208G.html). Synthetic speech only, physical mic off, normal overlay restored. The live hang-up probe had no active work at disconnect because T1151 declined the timed edit. No pointer movement during desktop tool calls, but 311 position changes afterward with unknown attribution. Physical sleep/wake, multi-monitor removal, installed click-through and a clean 3/3 remain unverified.
+
+### 8G follow-up · Claude solo input
+
+1. Root cause (`file:line` and wrong assumption)
+
+The two solo Claude starts at 23:33:22 and 23:33:30 UTC had no speech, STT or route events. src/lib/native/voice-floor.ts:154 logs connection before the default input and detection path at pill/src/core/live-call.ts:142,369 has proved speech. Windows reported the default capture endpoint muted at inspection. This is a likely blocker. Its mute state at call time is unknown. Synthetic tests cannot verify a physical mic.
+
+2. Files changed + net lines added/deleted (`git diff --stat`)
+
+Only this handoff entry, +22/−0. No runtime or Windows settings changed.
+
+3. New regression test name + proof it failed before the fix
+
+None. Device diagnosis only. The owner chose to use the hardware microphone key.
+
+4. Exact commands run + exact pass/fail/skip counts
+
+Read broker and overlay events with `Get-Content`, checked consent with `Get-ItemProperty` and queried Core Audio default inputs with `GetDefaultAudioEndpoint`, `GetMasterVolumeLevelScalar` and `GetMute`. No microphone stream opened. Automated tests 0/0/0.
+
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
+
+Installed observations only. Physical speech remains unverified pending the owner's unmuted retest.
+
+### Solo Claude follow-up · T1152–T1160
+
+1. Root cause (`file:line` and wrong assumption)
+
+The owner confirmed physical speech worked on the December 22 evening retest. A quick transcript does not guarantee a timely action. The solo run logged 22 STT completions, median 101 ms. Three Whisper fallbacks took 6,980–7,197 ms following one token failure and two commit timeouts. See pill/src/core/eleven.ts:71–98 and pill/src/core/live-call.ts:394–410. T1154 took 85.46 s from first MCP request through final response, including 16.32 s inside 12 calls. The 69.14 s between calls cannot be attributed solely to model inference. T1158 had a 27.86 s gap after stage preparation.
+
+At 01:24:11.361 UTC on December 23 the director selected Claude. Barge-in followed 25 ms later. T1159 paused and T1160 reached generation timeout at 01:24:43.101 before any logged MCP call. Inspect src/lib/native/web-ui-bridge.ts:1019–1025 and src/lib/native/voice-floor.ts:28–38,210–213. The reason for the missing provider response remains unproven. Reproduce with isolated providers before changing cancellation behavior.
+
+2. Files changed + net lines added/deleted (`git diff --stat`)
+
+This pass adds 9 lines to BUILD_ORDER.md and 24 to HANDOFF.md, net +33. The proposed 8G.1 and 8H–8J steps are separate from the original 00–14 plan. No runtime changes.
+
+3. New regression test name + proof it failed before the fix
+
+None. This was a roadmap review and live log analysis. Preserve the correction timing above for the first regression.
+
+4. Exact commands run + exact pass/fail/skip counts
+
+Read the supplied transcript, broker and MCP timestamps with `Get-Content` and `rg`, correlated read-only delivery states for T1152–T1160 and reviewed `git log -21 --format="%h %s"`. `git diff --check -- BUILD_ORDER.md HANDOFF.md`. Automated tests 0/0/0.
+
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
+
+`source-only` roadmap notes. Installed 8E/8F remains b47b7d2c. The user verified physical speech. 8G acceptance remains open.
+
+### Gemini handoff · b47b7d2c · size, latency and approval review
+
+1. Root cause (`file:line` and wrong assumption)
+
+T1155 did not take one delivery path. src/lib/native/eyes-dispatch.ts:53–68 exposed plan JSON before native-input-host/src/eyes_plan.rs:72 returned attempted false and sent zero. After observation, the atomic click requested a second decision via src/lib/native/task-desktop-stage.ts:1707. No evidence of duplicate delivery. T1154 spent 4,010 and 3,789 ms inside native type dispatch despite ~3 ms to acquire each lease. src/lib/native/caret-presentation.ts:5–12 maps display preference to typing delay, src/lib/typing-speed.ts:2 defaults to 48 ms and native-input-host/src/win32.rs:669–689 paces each unit. Measure the contribution under controlled input before changing delivery. The successor queue at src/lib/native/managed-provider-owner.ts:1296–1344 does not establish CLI restart. Claude switched to local speech during T1158. The underlying remote error remains unknown.
+
+2. Files changed + net lines added/deleted (`git diff --stat`)
+
+This review adds 22 handoff lines and the ignored [copy-ready brief](.workcache/M9R-Gemini-brief.md) of 121 lines. No runtime changes. Earlier local tracker and handoff edits remain separate.
+
+3. New regression test name + proof it failed before the fix
+
+None. Diagnosis and documentation only. Use T1155 as a future no-dispatch approval fallback case and retain a separate uncertain-send case that forbids retry.
+
+4. Exact commands run + exact pass/fail/skip counts
+
+`git rev-parse HEAD`, `git tag --points-at HEAD`, `git diff --stat -- HANDOFF.md BUILD_ORDER.md`, `git diff --check -- HANDOFF.md`. Read the logs, code and manifests with `Get-Content` and `rg`. Checked with `Get-FileHash`, `[System.IO.Compression.ZipFile]::OpenRead` and `Get-Process -Name 'm9r-*'`. The sandbox health probe timed out. `Invoke-RestMethod -Uri 'http://127.0.0.1:47821/health' -Method Get -TimeoutSec 5 -MaximumRedirection 0 | Select-Object ok,buildId` passed outside it. Automated tests 0/0/0. Installed artifact hashes 183/0/0 and ZIP checksum 1/0/0.
+
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
+
+`source-only` brief. Existing installed build matched /health and HEAD. Development ZIP 194,893,384 bytes, installed runtime files 403,779,641 bytes. 8G remains open. No distribution, clean-machine install, live sends or calls during this review.
+
+### 8G.1 · Reliability checkpoint
+
+1. Root cause (`file:line` and wrong assumption)
+
+At b47b7d2c, managed-provider-owner.ts:1017 fenced submitted work even after authenticated activity. managed-provider-adapters.ts:537 treated writing an interrupt as completion of the old untagged Claude stream. The adapter now waits for its terminal event, retiring the connection after two seconds of silence. This reproduces a race consistent with T1159, without claiming to know the provider's exact live state. conversation-reply.ts:127 assumed a newline before routing metadata. eyes-dispatch.ts:53 summarized consequential actions as serialized input and prompted before resolving missing buttons. One-off selector clicks now check a read-only target before asking, re-resolve under the existing fence and never transfer consent. wheel.rs:49–69 charged three capture costs on top of three relative delays, exhausting evidence time before foreground recovery. youtube.rs:213 had a second deadline while ads were showing. The plan deadline still applies.
+
+2. Files changed + net lines added/deleted (`git diff --stat`)
+
+Eleven production and test files +189/−39, net +150. The two existing tracker documents include prior local 8G notes. No dependencies, new ceilings or schema changes.
+
+3. New regression test name + proof it failed before the fix
+
+T1149 authenticated work was interrupted. The inline installed huddle case leaked the decision trailer. T1159 acknowledged an interrupt before terminal. The T1155 owner pipe case requested approval for a missing Send. Slow background samples returned no stability proof. An ad interval exceeded the old deadline. [Red logs and verification](.workcache/cut8g1/) include the initial failing TypeScript optional-text and Rust closure-lifetime diagnostics, corrected before delivery.
+
+4. Exact commands run + exact pass/fail/skip counts
+
+`npx tsc --noEmit -p .` after fixes, `node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/owner-dispatch-invariants.test.ts scripts/managed-provider-adapters.test.ts scripts/managed-provider-owner-queue.test.ts scripts/voice.test.ts scripts/eyes.test.ts scripts/stage-popup-click-gate.test.ts scripts/stage-operation-receipts.test.ts scripts/multiplayer-dispatch-fence.test.ts scripts/multiplayer-mutation-scheduler.test.ts` 211/0/0. `cargo test --manifest-path native-input-host/Cargo.toml -- youtube:: wheel:: watch_confirmation` 8/0/0. `npm run check:guardrails` passed. See verify.log for `npm run verify:push`.
+
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
+
+`dev-tested`. Check the installed identity and independent huddle evidence before advancing. Use the synthetic-only harness and keep the real mic off.

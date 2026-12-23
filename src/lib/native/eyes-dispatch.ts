@@ -11,6 +11,15 @@ import type { Task } from "./inbox-core";
 
 type Identity={handle:string;provider:string;sessionId:string};
 type Window={pid:number;windowId:string;processGeneration:string;stageName:string};
+function describeInput(s:Reflex["steps"][number]){
+  if("click" in s)return Array.isArray(s.click)?"Click at "+s.click.join(", "):"Click “"+s.click.label+"”";
+  if("text" in s && s.text)return "Enter "+s.text.length+" characters";
+  if("key" in s)return "Press "+s.key;
+  if("elementId" in s)return "Click control "+s.elementId;
+  if("navigate" in s)return "Open "+new URL(s.navigate).hostname;
+  if("reflex" in s)return s.reflex.replaceAll("_"," ");
+  return Object.keys(s)[0]!.replace("waitFor","wait for control");
+}
 export function eyesDispatch(deps:{
  host:EyesHost; fence:MultiplayerDispatchFence; beginWrite:MultiplayerRuntime["beginWindowWrite"];
  authorize:(token:string,id:string)=>{identity:Identity;task:Task};
@@ -50,7 +59,6 @@ export function eyesDispatch(deps:{
   const target=desktopWindowMutationTarget(window);
   const [revision,epoch]=once ? [fence.surfaceRevision(target.surfaceId),fence.surfaceMutationRevision(target.surfaceId)] : deps.revision(window,target.surfaceId);
   if(revision===undefined || epoch===undefined)throw Error("Observe this app window before capture or input");
-  const step=start?"Share live window changes and UI controls with this task’s agents":(once?"Observe and send targeted input ":"Send targeted input ")+JSON.stringify(v,(k,x)=>k==="text" ? "[text length "+x.length+"]" : x);
   const {controls,window:front}=host.foreground.snapshot();
   const visible=front?.pid===window.pid && BigInt(front.windowId)===BigInt(window.windowId) ? controls : [];
   const risk=start ? "desktop" : v.steps.map(s=>{
@@ -63,13 +71,29 @@ export function eyesDispatch(deps:{
       return x>=r.x && x<r.x+r.width && y>=r.y && y<r.y+r.height;
     }).map(hit=>desktopEffect({label:hit.name,role:hit.role})).find(Boolean);
   }).find(Boolean);
-  if(risk && !await deps.approve({taskId:id,agent:identity.handle,provider:identity.provider,sessionId:identity.sessionId,
-    action:start?"capture":"input",risk,targetLabel:"Window "+window.windowId+" PID "+window.pid,step,timeoutMs:40000}))
-    throw Error("Owner did not approve");
   const recheck=()=>{
     deps.authorize(token,id);
     if(deps.attachment(app,identity)!==window)throw Error("Window binding changed");
   };
+  if(risk){
+    const first=!start && v.steps[0];
+    // Read-only lookup before consent for an immediate consequential click.
+    // The fenced write resolves again. Never transfer consent across retries.
+    if(once && first && "click" in first && !Array.isArray(first.click) && !v.pixel && !v.control){
+      const probe=host.start(task,window,app,true);
+      try{
+        const ready=await probe.started;
+        recheck();
+        const result=ready.ok?await probe.submit({...v,steps:[{verify:first.click}]},id):ready;
+        if(!result.ok)return {ok:false,attempted:false,sent:0,dispatchState:"not-dispatched",error:result.error??"Control unavailable. Observe before asking for approval."};
+      }finally{probe.stop();}
+      recheck();
+    }
+    const step=start?"Share live window changes and UI controls with this task’s agents":v.steps.map(describeInput).join(" → ");
+    if(!await deps.approve({taskId:id,agent:identity.handle,provider:identity.provider,sessionId:identity.sessionId,
+      action:start?"capture":"input",risk,targetLabel:"Window "+window.windowId+" PID "+window.pid,step,timeoutMs:40000}))
+      throw Error("Owner did not approve");
+  }
   recheck();
   if(start){
     const live=host.start(task,window,app);
