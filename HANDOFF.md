@@ -1446,3 +1446,25 @@ Six Rust files +64/−25 including tests, plus BUILD_ORDER.md and this entry. No
 5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
 
 `dev-tested` for the follow-up. Do not infer installed acceptance from a CI pass. Run the second approved synthetic-only huddle once on a matching installed build and use the corresponding live-*.windows, broker, and receipt evidence. 8H is blocked until 3/3 pass.
+
+### 8G.1 · Second installed huddle and pre-roll regression
+
+1. Root cause (`file:line` and wrong assumption)
+
+1222f8d3 passed push, CI and dev install with 183 artifacts verified. In the 300,203 ms huddle all three app outcomes matched. T1168 moved Edge from 0 to 37.04%, T1169 changed the third line to Ready for review and T1167 played the first listed upload in theater mode. All three receipts said completed. browser_plan.rs:10–12 assumed no ad button meant main content. The Chrome receipt preceded main-video evidence by 89,400 ms. A separate post-hangup probe was inconclusive because OpenCode declined the timer before hangup. No further paid runs authorized. [Window evidence](.workcache/cut8g1/live-1798000955803.windows) and [timings](.workcache/cut8g1/live-1798000955803-stats.json).
+
+2. Files changed + net lines added/deleted (`git diff --stat`)
+
+browser_plan.rs and youtube.rs +54/−12, plus tracker notes.
+
+3. New regression test name + proof it failed before the fix
+
+`t1167_unskippable_preroll_is_not_main_video` accepted the recorded five-second pre-roll. The listing actually said 45 minutes. Its precision permits 45:54 but excludes five seconds. Require a seek clock, matching listed duration and all existing identity and playback evidence. A missing duration or long ad may leave the outcome unconfirmed within the 18 s plan.
+
+4. Exact commands run + exact pass/fail/skip counts
+
+`npx tsc --noEmit -p .` passed. `cargo test --manifest-path native-input-host/Cargo.toml -- wheel:: watch_confirmation t1167 youtube::` 11/0/0. `node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/eyes.test.ts` 14/0/0.
+
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
+
+`dev-tested` for the receipt correction. The installed physical outcomes and local evidence replay are separate. Keep the early receipt visible in demo readiness.

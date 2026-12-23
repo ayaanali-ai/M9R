@@ -69,10 +69,7 @@ fn creator_matches(query:&str,title:&str)->bool {
 fn matches_title(label:&str,title:&str)->bool{
     if title.trim().is_empty(){return false;}
     let Some(suffix)=label.strip_prefix(title) else{return false;};
-    suffix.is_empty() || (suffix.starts_with(' ') && suffix.split_whitespace().count()%2==0 &&
-        suffix.split_whitespace().enumerate().all(|(i,s)|if i%2==0 {s.parse::<u32>().is_ok()} else{
-            matches!(s.trim_end_matches(','),"second"|"seconds"|"minute"|"minutes"|"hour"|"hours")
-        }))
+    suffix.is_empty() || (suffix.starts_with(' ') && duration_seconds(suffix).is_some())
 }
 fn latest_name(label:&str)->bool{
     matches!(label.trim().to_ascii_lowercase().as_str(),"latest"|"latest, selected"|"latest selected"|"latest videos"|"newest"|"newest uploads"|"most recent")
@@ -208,7 +205,8 @@ impl Program {
                                 let Ok(buttons)=watch_buttons(&client,&doc) else{std::thread::sleep(Duration::from_millis(80));continue;};
                                 let button=|label:&str|buttons.iter().find(|(s,_)|s==label).map(|(_,el)|el.clone());
                                 if value(&doc).as_deref().and_then(video_id)!=Some(id){return Err("watch page changed".into());}
-                                let ad=awaiting_main_video(Instant::now(),self.deadline,|s|button(s).is_some())?;
+                                let clock=seek_clock(&client,&doc);
+                                let ad=awaiting_main_video(Instant::now(),self.deadline,|s|button(s).is_some(),label[title.len()..].trim(),clock.as_deref())?;
                                 let wide=theater && foreground::WIDE.into_iter().find_map(button).is_some();
                                 if theater && !wide && !changed_mode {
                                     if let Some(control)=foreground::THEATER.into_iter().find_map(button) {
@@ -220,7 +218,7 @@ impl Program {
                                     }
                                 }
                                 if ad {
-                                    stage="ad on selected video";
+                                    stage="selected video's seek clock (unconfirmed or pre-roll)";
                                     uia+=work.elapsed();
                                     std::thread::sleep(Duration::from_millis(180));
                                     continue;
@@ -238,6 +236,7 @@ impl Program {
                                     self.ready()?;
                                     waypoint::element(&player,"hover",0);
                                     details["watchUrl"]=json!(url);
+                                    details["seekClock"]=json!(clock);
                                     details["title"]=json!(title);
                                     details["expectedTitle"]=json!(title);
                                     details["selectedId"]=json!(id);

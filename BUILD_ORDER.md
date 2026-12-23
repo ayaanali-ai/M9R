@@ -1,7 +1,7 @@
 # M9R engineering build order
 
 Temporary project tracker for the approved 00–14 plan. Read with [HANDOFF.md](HANDOFF.md) before work. Update the row, evidence and next action after each pass. Remove this file and its handoff link only after final acceptance. Keep release history and test evidence.
-**Current position** — [8G scorecard](.workcache/cut8g/evidence.md) and [playback review](.workcache/cut8g/Review%208G.html) cover the original huddle and replay. 8G.1 on 008a0ea8 passed CI and install. Its first huddle missed the gate. Require three independent outcomes and three accurate receipts on the second installed run before starting 8H.
+**Current position** — [8G scorecard](.workcache/cut8g/evidence.md) and [playback review](.workcache/cut8g/Review%208G.html) cover the original huddle and replay. 8G.1 on 1222f8d3 reached all three physical outcomes. The early YouTube receipt is covered by a local replay. Keep fresh installed confirmation open for demo acceptance.
 **Completion rule** — Record source checks, installed identity and live scenario outcomes separately. A green test run or health response alone cannot close a live scenario. The end goal is one hour of independent and collaborative desktop work in a call with no silent failures, duplicated actions or unwanted conversations.
 
 ## Cut 8 build order

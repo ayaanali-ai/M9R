@@ -7,9 +7,39 @@ const HOME:&str="https://www.youtube.com/";
 const WATCH:&str="https://www.youtube.com/watch?v=";
 // Ads share the watch URL and Pause control with the selected video.
 // Never click an advertiser or restart the original plan's clock.
-fn awaiting_main_video(now:Instant,deadline:Instant,button:impl Fn(&'static str)->bool)->Result<bool,String>{
+fn awaiting_main_video(now:Instant,deadline:Instant,button:impl Fn(&'static str)->bool,duration:&str,clock:Option<&str>)->Result<bool,String>{
     if now>=deadline{return Err("Player not confirmed. Inspect this watch page without replaying search.".into());}
-    Ok(foreground::SKIP.into_iter().chain(["Visit advertiser","About this ad"]).any(button))
+    if foreground::SKIP.into_iter().chain(["Visit advertiser","About this ad"]).any(button){return Ok(true);}
+    let Some((listed,precision))=duration_seconds(duration) else{return Ok(true);};
+    let actual=clock.and_then(|v|v.split_once(" of ")).and_then(|(_,total)|duration_seconds(total));
+    Ok(!actual.is_some_and(|(total,_)| total>0 && total>=listed && total-listed<precision))
+}
+
+// The accessible card can say "45 minutes" for 45:54. Preserve its precision.
+fn duration_seconds(text:&str)->Option<(u64,u64)>{
+    let mut words=text.split_whitespace();
+    let (mut total,mut precision)=(0u64,3601);
+    while let Some(number)=words.next(){
+        let unit=match words.next()?.trim_end_matches(',').to_ascii_lowercase().as_str(){
+            "hour"|"hours"=>3600,"minute"|"minutes"=>60,"second"|"seconds"=>1,_=>return None
+        };
+        if unit>=precision{return None;}
+        total=total.checked_add(u64::from(number.parse::<u32>().ok()?)*unit)?;
+        precision=unit;
+    }
+    (precision<=3600).then_some((total,precision))
+}
+fn seek_clock(client:&IUIAutomation,doc:&IUIAutomationElement)->Option<String>{
+    unsafe{
+        let sliders=client.CreatePropertyCondition(UIA_ControlTypePropertyId,&VARIANT::from(UIA_SliderControlTypeId.0)).ok()?;
+        let controls=doc.FindAll(TreeScope_Descendants,&sliders).ok()?;
+        (0..controls.Length().ok()?).find_map(|i|{
+            let el=controls.GetElement(i).ok()?;
+            let label=name(&el)?.to_lowercase();
+            if !label.contains("seek") && !label.contains("progress") && !label.contains("time"){return None;}
+            value(&el).filter(|v|v.contains(" of "))
+        })
+    }
 }
 
 fn name(el:&IUIAutomationElement)->Option<String>{
@@ -30,20 +60,33 @@ fn watch_buttons(client:&IUIAutomation,doc:&IUIAutomationElement)->windows::core
 }
 
 #[test]
+fn t1167_unskippable_preroll_is_not_main_video(){
+    let now=Instant::now();
+    let wait=|clock|awaiting_main_video(now,now+Duration::from_secs(18),
+        |s|["Pause (k)","Default view keyboard shortcut t"].contains(&s),"45 minutes",clock).unwrap();
+    assert!(wait(Some("0 Minutes 3 Seconds of 0 Minutes 5 Seconds")));
+    assert!(wait(None));
+    assert!(wait(Some("loading")));
+    assert!(wait(Some("1 Minutes 42 Seconds of 46 Minutes 0 Seconds")));
+    assert!(!wait(Some("1 Minutes 42 Seconds of 45 Minutes 54 Seconds")));
+    assert!(!wait(Some("1 Minutes 44 Seconds of 45 Minutes 54 Seconds")));
+}
+#[test]
 fn watch_confirmation_does_not_count_skip_variants_as_content(){
     let start=Instant::now();
     for skip in ["Skip","Skip Ad (k)","Skip Ad","Skip ad","Skip Ads","Skip ads"]{
         assert_eq!(foreground::media(&json!({"role":"button","name":skip})),Some("skip ad"));
-        assert!(awaiting_main_video(start,start+Duration::from_secs(18),|s|[skip,"Pause (k)","Theater mode (t)"].contains(&s)).unwrap(),"{skip}");
+        assert!(awaiting_main_video(start,start+Duration::from_secs(18),|s|[skip,"Pause (k)","Theater mode (t)"].contains(&s),"5 seconds",Some("0 Seconds of 5 Seconds")).unwrap(),"{skip}");
     }
 }
 #[test]
 fn watch_confirmation_survives_two_ad_slots_within_plan_deadline(){
     let now=Instant::now();
     let deadline=now+Duration::from_secs(12);
-    assert!(awaiting_main_video(now+Duration::from_secs(5),deadline,|s|s=="Visit advertiser").unwrap());
-    assert!(!awaiting_main_video(now+Duration::from_secs(10),deadline,|_|false).unwrap());
-    assert!(awaiting_main_video(deadline,deadline,|_|false).is_err());
+    let check=|time,ad|awaiting_main_video(time,deadline,|s|ad && s=="Visit advertiser","2 minutes",Some("1 Second of 2 Minutes"));
+    assert!(check(now+Duration::from_secs(5),true).unwrap());
+    assert!(!check(now+Duration::from_secs(10),false).unwrap());
+    assert!(check(deadline,false).is_err());
 }
 fn channel_page(url:&str)->bool{
     url.strip_prefix("https://www.youtube.com/@").and_then(|p|p.strip_suffix("/videos"))
