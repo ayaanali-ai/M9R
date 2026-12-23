@@ -366,7 +366,7 @@ function callRig(t:import("node:test").TestContext,remote:boolean|"v4"=false){
   return {...d,clock,start,commands,tick,tracks,workers,tones,starts,stops,cancellations:d.stops,synth,sync,interrupt,gains,shown:()=>shown};
 }
 
-test("8I wait actually redirects the streaming answer, cuts playback under 100 ms and keeps the edit",async t=>{
+for(const name of ["Claude","c- Claude"])test("8I wait actually redirects the streaming answer, cuts playback under 100 ms and keeps the edit "+name,async t=>{
   const d=callRig(t,"v4");d.start();await d.tick();
   d.ask("OpenCode, edit my note.");d.ask("Codex, why use a canary?");
   d.calls[1]!.onClause?.("conversation-2","It limits exposure.");d.sync();await d.tick();
@@ -374,13 +374,19 @@ test("8I wait actually redirects the streaming answer, cuts playback under 100 m
   ws.emit({audio:"AEA="});await d.tick(100);
   d.interrupt();
   assert.ok(ws.closed && d.stops.length===1 && d.stops[0]!-d.clock.time<.1);
-  d.ui.voice({user:false,transcript:"Wait, actually... Claude, why use a canary?"});
+  d.ui.voice({user:false,transcript:"Wait, actually... "+name+", why use a canary?"});
   assert.equal(d.calls[2]?.handle,"claude");assert.equal(d.calls[2]?.intent,"conversation");
   assert.deepEqual(d.cancellations,["conversation-2"]);
   d.answer(2,"This superseded answer cannot play.");
   assert.equal(d.ui.snapshot().voice?.turn,undefined);
   d.answer(1,"Note edited.");
   assert.ok(d.replies().some(row=>row.text==="Note edited."));
+});
+
+test("8I installed Scribe false start addresses Codex for the rollback question",async t=>{
+  const d=discussion(true);t.after(()=>d.ui.close());
+  d.ask("Wait, actually, c- Codex, what about rollback?");
+  assert.deepEqual(d.calls.map(c=>[c.handle,c.intent]),[["codex","conversation"]]);
 });
 
 test("8I wait actually steers only the active task without a named addressee",async t=>{

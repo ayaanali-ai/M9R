@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { voiceAsides } from "../src/lib/native/voice-aside";
 import test from "node:test";
 import {
   createClaudeManagedProviderConnection,
@@ -213,6 +214,34 @@ test("Codex worker failure retains bounded redacted stderr in the provider error
   const failure = events.find((event) => event.kind === "error");
   assert.match(failure?.error ?? "", /Codex worker exited with code 1/);
   assert.match(failure?.error ?? "", /thread\/start: the Codex app-server is not running/);
+});
+
+test("8I Codex message starts do not abort the tool-free aside but MCP tools still do",async()=>{
+  let tool=false;
+  const adapter={
+    async launchServer(){return {serverId:"aside",adapterId:"codex-app-server"};},
+    getServerHealth(){return {state:"alive"};},
+    async initialize(){return {};},
+    async createSession(){return {sessionId:"aside",providerSessionRef:"aside-test"};},
+    async *prompt(){
+      for(const item of tool?["mcpToolCall"]:["reasoning","agentMessage"])
+        yield {type:"provider.activity",payload:{activityKind:item+".started",summary:item}};
+      yield {type:"provider.reply_text",payload:{text:"It limits exposure."}};
+      yield {type:"provider.completed",payload:{stopReason:"end_turn"}};
+    },
+    async shutdown(){},
+  };
+  const asides=voiceAsides(async (base,id)=>createCodexAppServerManagedProviderConnection({
+    profile:{...base,connectionId:id},command:"codex",environment:{},missionId:"aside",promptPrefix:"Reply only.",adapterFactory:()=>adapter as never,
+  }));
+  const heard:string[]=[];
+  const ask=()=>new Promise<string>(resolve=>asides.start(profile(),"conversation-"+String(tool),"ask",[],()=>"What is a canary rollout?",
+    async s=>resolve(s),()=>{},()=>"[]",(_,text)=>heard.push(text)));
+  try{
+    assert.equal(await ask(),"completed");
+    tool=true;assert.equal(await ask(),"uncertain");
+    assert.deepEqual(heard,["It limits exposure."]);
+  }finally{await asides.close();}
 });
 
 test("the managed Codex app-server preserves its live connection across turns", async () => {

@@ -939,10 +939,13 @@ class CodexAppServerManagedProviderConnection extends ManagedProviderConnectionB
           answer += event.payload.text;
           yield { kind: "text", text: event.payload.text, delta: true };
         } else if (event.type === "provider.activity") {
+          // The app server emits item/started for ordinary text and reasoning too.
+          const speech=task.taskId.startsWith("conversation-") &&
+            (event.payload.activityKind==="agentMessage.started" || event.payload.activityKind==="reasoning.started");
           const name = typeof event.payload.summary === "string"
             ? event.payload.summary
             : typeof event.payload.activityKind === "string" ? event.payload.activityKind : "Codex activity";
-          yield { kind: "tool", name, summary: typeof event.payload.status === "string" ? event.payload.status : undefined };
+          if(!speech)yield { kind: "tool", name, summary: typeof event.payload.status === "string" ? event.payload.status : undefined };
         } else if (event.type === "provider.failed") {
           failure = typeof event.payload.reason === "string" ? event.payload.reason : "Codex app-server reported a provider failure";
         } else if (event.type === "provider.completed") {

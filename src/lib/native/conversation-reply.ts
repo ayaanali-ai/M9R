@@ -25,6 +25,9 @@ export function address(text:string, roster:string[]){
   const names=new Set<string>();
   const redirect=words[0]==="wait" && words[1]==="actually" && words.length>2;
   if(redirect)words.splice(0,2);
+  // Scribe can split a false start ("c- Codex"). Require the complete name.
+  const recipient=words[1]?.replace(/^@/,"");
+  if(recipient&&roster.includes(recipient)&&words[0]===recipient[0]+"-")words.shift();
   while(words.length){
     let word=words[0]!.replace(/^@/,"");
     if(word==="cloud"||word==="clawed")word="claude";

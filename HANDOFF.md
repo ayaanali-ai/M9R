@@ -1568,3 +1568,25 @@ See `.workcache/cut8i/`. “8I two busy questions” used differing OS PIDs and 
 5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
 
 `dev-tested` before push. Keep the controlled sub-50 ms clause launch and simulated cutoff distinct from live provider and device timing. The installed five-minute run uses one approved synthetic huddle and disposable windows. See local cut8i evidence for the outcome.
+
+### 8I-DEMO · Installed evidence and two voice corrections
+
+1. Root cause (`file:line` and wrong assumption)
+
+On 7b25412a Scribe returned “Wait, actually, c- Codex, what about rollback?” and src/lib/native/conversation-reply.ts:25–37 missed the full name after the false start. Only skip a single matching initial before a complete member name. The first busy question failed. src/lib/bridge/codex-app-server-adapter.ts:722–741 emits provider activity for reasoning and message starts. src/lib/native/managed-provider-adapters.ts:941 treated every activity as a tool, tripping voice-aside.ts:72. The adapter test reproduces this mechanism. The live event subtype was not recorded. Preserve real tool refusal.
+
+2. Files changed + net lines added/deleted (`git diff --stat`)
+
+Two source files, two test files and this tracker +66/−3. Combined 8I-DEMO from e98554e1 spans 16 files +448/−56 including both tracker documents.
+
+3. New regression test name + proof it failed before the fix
+
+“8I installed Scribe false start” returned Claude/work, and the c- Claude variant selected OpenCode. “8I Codex message starts” returned uncertain. Both now pass. The initial follow-up test adapter lacked promptPrefix and an early continue stalled its iterator. Corrected both, reran the isolated case 1/0/0 and then all focused suites.
+
+4. Exact commands run + exact pass/fail/skip counts
+
+`npx tsc --noEmit -p .`, `npm --prefix pill run typecheck`, `node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/managed-provider-adapters.test.ts scripts/managed-provider-owner-queue.test.ts scripts/voice.test.ts scripts/web-ui-bridge.test.ts scripts/live-session-core.test.ts scripts/web-live-sessions.test.ts scripts/notch-controls.test.mjs` 251/0/0. Logs under .workcache/cut8i. For 7b25412a, `npm run verify:push`, hook, [CI](https://github.com/ayaanali-ai/M9R/actions/runs/51406889540), `npm run install:dev` 88/0/0, 183 matching artifacts, SHA-256 confirmed after restoring six media files. `pwsh.exe -NoProfile -NonInteractive -File .workcache/cut8i/run-proof.ps1 live`, `node .workcache/cut8i/report.mjs` and `node .workcache/cut8i/receipts.mjs` produced [metrics](.workcache/cut8i/live-1798051788873-stats.json) and [window evidence](.workcache/cut8i/live-1798051788873.windows).
+
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
+
+`dev-tested` for these follow-ups. One approved huddle used on 7b25412a, 300,214 ms. 2/3. Claude T1175 read Shellvetica and scrolled Edge to 37.04% (16,328 ms). OpenCode T1176 wrote and edited three lines (117,084 ms). Codex T1174 reported unavailable tools, no Chrome call, uncertain after 14,390 ms. Keep browser work outside this cut. Ten answered requests had route-to-voice median/p95 3,954/11,414 ms. Barge detection took 216 ms. Recorded cutoff after detection was 22 ms, estimated device cutoff 60 ms. Eight streamed turns, no observed routing trailer. The test overlay was restored. Do not claim live acceptance or repeat paid calls on this allowance.
