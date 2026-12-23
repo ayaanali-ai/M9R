@@ -698,7 +698,8 @@ export class CodexAppServerAdapter implements InteractiveProviderAdapter {
       case "item/started":
       case "item/completed": {
         const item = record(params.item);
-        if (!item || typeof item.type !== "string") return;
+        // The input echo precedes inference. Reporting it as activity trips the tool-free voice fence.
+        if (!item || typeof item.type !== "string" || item.type === "userMessage") return;
         const started = method === "item/started";
         if (item.type === "commandExecution" && typeof item.command === "string" && item.command.trim()) {
           const command = text(item.command, 512);

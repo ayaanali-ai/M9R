@@ -1614,3 +1614,25 @@ From 4627f930, 14 runtime/test files +150/−25 plus this tracker. No packaging,
 5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
 
 `dev-tested` at commit. Prior run [stage data](.workcache/cut8i/live-1798051788873-stages.json) contains ten replies. The 3,954 ms sample was typed. Only three had provider timings. Six speech-only onset samples measured 3,272/5,865 ms from broker entry. The first aside was uncertain and the second question used the desktop session. T1176 took 117,084 ms with 9 MCP requests totaling 7,225 ms and one unknown-element-ref. No proven Notepad defect. Use the single requested synthetic huddle after install. See [.workcache/cut8ifix/result.md](.workcache/cut8ifix/result.md) for the final build, timing and installed outcome.
+
+### 8I-FIX · installed outcome and Codex input echo
+
+1. Root cause (`file:line` and wrong assumption)
+
+src/lib/bridge/codex-app-server-adapter.ts:701 treated Codex userMessage input as a tool. voice-aside.ts:76 correctly rejects tools and retires the session. The CLI sent this echo before the first loopback inference request. Exclude only that input type. Keep the activity fallback from 6270622e0 for MCP, commands, edits and unknown items.
+
+2. Files changed + net lines added/deleted (`git diff --stat`)
+
+The adapter and scripts/fixtures/fake-codex-app-server.mjs +6/−1 plus this entry.
+
+3. New regression test name + proof it failed before the fix
+
+T1174 with real item ordering stopped at generation_failed, then timed out at managed-provider-owner-queue.test.ts:286. See .workcache/cut8ifix/red-live.log. The same test now passes. The installed Codex executable with isolated home, loopback model and actual M9R adapters completed two turns on PID 11712 / 8f5823dabeee. This is offline evidence only.
+
+4. Exact commands run + exact pass/fail/skip counts
+
+`node --import ./scripts/register-alias.mjs --test --test-name-pattern=T1174 scripts/managed-provider-owner-queue.test.ts` 0/1/0 before. Repeated the TypeScript and twelve-file commands above, 389/0/0 after. See .workcache/cut8ifix/result.md for both releases and commands.
+
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
+
+`dev-tested`. 7c5409a8 passed checks and CI, installed and matched health. One five-minute run used. T1178 reached Chrome with the correct tools but did not verify playback. T1179 did not verify any scroll. Both uncertain. T1180 verified both Notepad edits. Both busy question pairs were cold. No additional paid calls. Do not mark 3/3 or live reuse verified.

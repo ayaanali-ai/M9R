@@ -16,6 +16,10 @@ const complete = (threadId, turn, status, error = null) => send({ method: "turn/
 
 async function runTurn(threadId, turnId, text) {
   send({ method: "turn/started", params: { threadId, turn: { id: turnId, items: [], itemsView: "notLoaded", status: "inProgress", error: null, startedAt: null, completedAt: null, durationMs: null } } });
+  // Real app-server announces the input before requesting the first model token.
+  for (const method of ["item/started", "item/completed"]) {
+    send({ method, params: { threadId, turnId, item: { type: "userMessage", id: "input-" + turnId, content: [] } } });
+  }
   if (text.includes("fail-usage")) {
     send({ method: "error", params: { message: "transient", threadId, turnId } });
     return complete(threadId, turnId, "failed", { message: "You've hit your usage limit. Try again later.", codexErrorInfo: null, additionalDetails: null, misalignment: null });
