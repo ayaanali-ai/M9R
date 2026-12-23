@@ -41,6 +41,7 @@ export function voiceAsides(open:(profile:Profile,id:string)=>Promise<ManagedPro
     const current=()=>!control.signal.aborted&&prompt();
     const done=Promise.resolve().then(async()=>{
       let state:"completed"|"canceled"|"uncertain"="uncertain";
+      let reply:ReturnType<typeof conversationReply>|undefined;
       try{
         speechTiming(requestId,"queue_exit",id);
         let slot=slots.get(handle);
@@ -65,7 +66,9 @@ export function voiceAsides(open:(profile:Profile,id:string)=>Promise<ManagedPro
           redactedConnId:createHash("sha256").update(connection.profile.connectionId).digest("hex").slice(0,12)});
         const rows=board();
         const delta=rows===slot.board?"unchanged":rows;
-        const reply=conversationReply(handle,peers,onClause&&((text)=>onClause(id,text)));
+        reply=conversationReply(handle,peers,onClause&&(text=>{
+          if(current()&&slots.get(handle)===slot&&connection.status().generation===generation)onClause(id,text);
+        }),()=>speechTiming(requestId,"first_safe_text",id));
         let first=true;
         speechTiming(requestId,"provider_send",id);
         for await(const event of connection.send({taskId:id,connectionId:connection.profile.connectionId,handle,provider:profile.provider,
@@ -83,6 +86,7 @@ export function voiceAsides(open:(profile:Profile,id:string)=>Promise<ManagedPro
           return;
         }
       }finally{
+        reply?.close();
         clearTimeout(timeout);
         if(active.get(handle)?.id===id){
           active.delete(handle);

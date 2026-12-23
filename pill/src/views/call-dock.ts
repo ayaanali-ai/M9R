@@ -1,10 +1,10 @@
 export const callChannel="m9r-call";
-const sizes=[[188,320],[272,470],[412,708],[377,138]];
 export const sizeNames=["Small","Regular","Large"];
 export type Place={size:number[];radius:number;corner:number;monitor?:string;drag?:number[];drop:boolean};
 type Move=(request:Place)=>Promise<[string,number]>;
 
-export function cardDock(saved:string,save:(value:string)=>void,move:Move){
+export function cardDock(saved:string,save:(value:string)=>void,move:Move,count=1){
+  const sizes=count>1?[[330,304],[378,340],[412,378]]:[[188,320],[272,470],[412,708]];
   let index=1,corner=1,compact=false,monitor:string|undefined;
   try{
     const record=JSON.parse(saved);
@@ -26,7 +26,7 @@ export function cardDock(saved:string,save:(value:string)=>void,move:Move){
     return apply(drag,false);
   }
   async function apply(drag:number[]|undefined,drop:boolean){
-    const [screen,at]=await move({size:sizes[compact?3:index],radius:compact?22:index?40:36,monitor,corner,drag,drop});
+    const [screen,at]=await move({size:compact?[377,138]:sizes[index],radius:compact?22:index?40:36,monitor,corner,drag,drop});
     if(drag)return;
     if(drop||!monitor)monitor=screen;
     if(drop)corner=at;

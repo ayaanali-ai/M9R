@@ -5,7 +5,7 @@ import { voiceMotion, calling, startCall, disconnectVoice, muteCall, muteSpeaker
 import { h, svg } from "./dom";
 
 export type Presentation=NonNullable<ReturnType<typeof callSettings>> & {
-  members:string[]; origin:number; motion:typeof voiceMotion; readyAt?:number; speaker?:string; retry?:boolean;
+  members:string[]; origin:number; motion:typeof voiceMotion; readyAt?:number; speaker?:string; retry?:boolean; listening?:boolean;
   tasks:{name:string;activeTaskId?:string;runState:string}[];
   receipts:{from?:string;completedTaskId?:string}[];
 };
@@ -30,6 +30,7 @@ export function shareCall(members:string[]){
     const {readyAt,activeSpeaker,retry,speakingState}=(e as CustomEvent).detail;
     view.readyAt=readyAt;
     view.retry=retry;
+    view.listening=speakingState==="listening";
     view.speaker=speakingState==="speaking"?activeSpeaker:undefined;
     publish();
   };

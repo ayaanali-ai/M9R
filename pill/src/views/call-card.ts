@@ -40,6 +40,12 @@ export function callCard(initial:Presentation,dock:Dock,send:(action:"mic"|"spea
   const swap=button("swap",()=>run(dock.toggle()));
   const pin=button("pin",()=>choose(view.focus()));
   const faces=members.map(id=>button("face",()=>choose(id)));
+  const states=faces.map((b,i)=>{
+    const state=h("small");
+    b.dataset.agent=members[i];
+    b.append(h("strong",{text:names[members[i]]}),state);
+    return state;
+  });
   const rail=h("div",{class:"rail"},pin,swap);
   const actions=h("div",{class:"actions"},speaker,mic,end);
   let resized=false;
@@ -59,12 +65,13 @@ export function callCard(initial:Presentation,dock:Dock,send:(action:"mic"|"spea
   function paint(){
     const compact=dock.compact,focus=view.focus(),right=dock.corner%2===1;
     root.classList.toggle("compact",compact);
+    root.classList.toggle("huddle",!compact&&members.length>1);
     root.classList.toggle("right",right);
     root.style.borderRadius=(compact?22:dock.index?40:36)+"px";
     if(speaker.parentNode!==(compact?rail:actions)){
       if(compact)rail.prepend(speaker);else actions.prepend(speaker);
     }
-    label(swap,compact?"Switch to Focus":"Switch to Compact",compact?icon.expand:icon.compact);
+    label(swap,compact?(members.length>1?"Show all teammates":"Switch to Focus"):"Switch to Compact",compact?icon.expand:icon.compact);
     label(grip,sizeNames[dock.index]+" · Drag to resize or click for "+sizeNames[(dock.index+1)%3],icon.grip,16);
     pin.hidden=compact||members.length<2;
     pin.setAttribute("aria-pressed",String(!!view.pinned));
@@ -75,8 +82,8 @@ export function callCard(initial:Presentation,dock:Dock,send:(action:"mic"|"spea
     cast.arrange(w,h,slots);
     faces.forEach((b,i)=>{
       const id=members[i],s=slots[i];
-      b.hidden=!s.crop;
-      b.style.cssText=`left:${s.x}px;top:${s.y}px;width:${s.w}px;height:${s.h}px`;
+      b.hidden=!compact&&members.length===1;
+      b.style.cssText=`left:${s.x}px;top:${s.y}px;width:${s.w}px;height:${s.h+(compact?0:43)}px`;
       label(b,(view.pinned===id?"Unpin ":"Pin ")+names[id]);
       b.setAttribute("aria-pressed",String(view.pinned===id));
     });
@@ -87,15 +94,21 @@ export function callCard(initial:Presentation,dock:Dock,send:(action:"mic"|"spea
     const {speaker:talking,readyAt,origin,muted,quiet,retry}=frame;
     const now=performance.timeOrigin+performance.now();
     const elapsed=readyAt==null?"Calling…":time(Math.max(0,Math.floor((now-origin-readyAt)/1000)));
-    const name=names[talking??""]??(members.length>1?"Huddle":names[members[0]]);
+    const name=!dock.compact&&members.length>1?"Huddle":names[talking??""]??(members.length>1?"Huddle":names[members[0]]);
     if(text.textContent!==name)text.textContent=name;
     if(timer.textContent!==elapsed)timer.textContent=elapsed;
-    const message=preview||(retry?"Please repeat":readyAt==null&&!dock.compact?"Calling…":"");
+    const message=preview||(retry?"Please repeat":readyAt==null&&!dock.compact&&members.length===1?"Calling…":"");
     if(hint.textContent!==message)hint.textContent=message;
     label(mic,muted?"Unmute microphone":"Mute microphone",muted?icon.muted:icon.mic,dock.compact?23:20);
     label(speaker,quiet?"Unmute speaker":"Mute speaker",quiet?icon.quiet:icon.speaker,20);
     label(end,"End call",icon.end,dock.compact?26:21);
-    faces.forEach((b,i)=>b.classList.toggle("talking",members[i]===talking));
+    faces.forEach((b,i)=>{
+      const id=members[i],active=id===talking;
+      const state=active?"SPEAKING":cast.people[i]?.working||motion.thinking===id?"WORKING":frame.listening&&!muted?"LISTENING":"IDLE";
+      if(states[i].textContent!==state)states[i].textContent=state;
+      b.classList.toggle("talking",active);
+      label(b,(view.pinned===id?"Unpin ":"Pin ")+names[id]+", "+state);
+    });
   }
   function update(next:Presentation){
     frame=next;

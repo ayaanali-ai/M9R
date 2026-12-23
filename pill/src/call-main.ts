@@ -9,7 +9,6 @@ const channel=new BroadcastChannel(callChannel);
 let card:ReturnType<typeof callCard>|undefined,id:string|undefined;
 const send=(action:string)=>channel.postMessage({action,id});
 const move=(request:Place|null)=>invoke<[string,number]>("call_place",{request});
-const dock=cardDock(localStorage.getItem(key)??"",s=>localStorage.setItem(key,s),move);
 channel.onmessage=({data}:MessageEvent<Presentation&{ended?:boolean}>)=>{
   if(data.ended){
     if(id!==data.id)return;
@@ -18,6 +17,7 @@ channel.onmessage=({data}:MessageEvent<Presentation&{ended?:boolean}>)=>{
   }else if(id===data.id)card?.update(data);
   else if(data.members?.length){
     card?.stop();id=data.id;
+    const dock=cardDock(localStorage.getItem(key)??"",s=>localStorage.setItem(key,s),move,data.members.length);
     card=callCard(data,dock,send);
     document.body.append(card.root);card.place();
   }

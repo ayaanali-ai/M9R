@@ -478,6 +478,35 @@ for(const via of ["speech","typed"])test(`8D ${via} cuts audio locally and prese
   assert.equal(d.starts.length,2);
 });
 
+test("8I polish bounds an unpunctuated stream from first safe text without reading routing trailers",async t=>{
+  const d=callRig(t,"v4");
+  d.start();await d.tick();
+  d.ask("Claude, which build?");
+  const start=sockets.length;
+  const reply=conversationReply("claude",["codex"],text=>d.calls[0]!.onClause?.("conversation-1",text));
+  const send=(text:string)=>reply.append({kind:"text",delta:true,text});
+  send("I choose build 41: ");
+  await d.tick(380);
+  send("it passed the rollback check ");
+  await d.tick(220);d.sync();await d.tick();
+  assert.equal(sockets.length,start+1,"request speech within 600 ms even if the next delta stalls");
+  send('before release\n{"nextSpe');send('aker":"codex"}');
+  const words=(sockets[start]!.sent[1]?.inputs as {text:string}[])[0]!.text;
+  assert.equal(words,"I choose build 41: it passed the rollback check");
+  const sent:string[]=[];
+  const fast=conversationReply("claude",["codex"],s=>sent.push(s));
+  fast.append({kind:"text",delta:true,text:"I checked the build and confirmed the rollback succeeded before the release "});
+  assert.deepEqual(sent,["I checked the build and confirmed the rollback succeeded before the release"]);
+  fast.append({kind:"text",delta:true,text:'\n{"nextSpeaker":"codex"}'});
+  await d.tick(610);assert.equal(sent.length,1);
+  for(const text of ["Never play this stale answer ", ' {"nextSpeaker":"codex"}', "@codex", "Codex: another voice "]){
+    const guard=conversationReply("claude",["codex"],s=>sent.push(s));
+    guard.append({kind:"text",delta:true,text});
+    if(text.startsWith("Never"))guard.close();
+  }
+  await d.tick(610);assert.equal(sent.length,1);
+});
+
 test("8I three streaming clauses reach dialogue within 50 ms of the first boundary without routing text",async t=>{
   const d=callRig(t,"v4");
   d.start();await d.tick();

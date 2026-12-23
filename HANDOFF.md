@@ -1636,3 +1636,25 @@ T1174 with real item ordering stopped at generation_failed, then timed out at ma
 5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
 
 `dev-tested`. 7c5409a8 passed checks and CI, installed and matched health. One five-minute run used. T1178 reached Chrome with the correct tools but did not verify playback. T1179 did not verify any scroll. Both uncertain. T1180 verified both Notepad edits. Both busy question pairs were cold. No additional paid calls. Do not mark 3/3 or live reuse verified.
+
+### 8I-POLISH · bounded speech, shared portraits and channel recovery
+
+1. Root cause (`file:line` and wrong assumption)
+
+The Maple decision at 232,227 ms measured 23,175 ms from a tool event to queued speech. No first text timestamp existed. src/lib/native/conversation-reply.ts:192–212 held ordinary colons and had no time bound. Measure first safe text, release complete words after 560 ms and clean up on teardown. pill/src/views/call-characters.ts:89 assumed one full portrait. The shared canvas now shows one labeled tile per teammate at three sizes. native-input-host/src/youtube.rs:175–177 held a single UIA root across navigation. T1178 lost foreground to Notepad before timing out on channel navigation. Read a fresh root and recover visibility once on the same HWND/PID. No replay or weaker destination, ad or playback checks.
+
+2. Files changed + net lines added/deleted (`git diff --stat`)
+
+13 source and test files +269/−64 plus this handoff, relative to ae7f772a. No Edge gate or changes to team reasoning, JIT, packaging, dependencies or ceilings.
+
+3. New regression test name + proof it failed before the fix
+
+Under .workcache/cut8ipolish, red1.log saw zero speech requests by 600 ms (0/1/0), red2.log saw two cropped peers and failed tile clearance (9/2/0). t1178_channel_transition_recovers_without_replaying_navigation first failed to compile before extraction, then returned None with the old behavior (red3behavior.log 0/1/0). The first guard check found youtube.rs at 441 lines. Extracted navigation and tests, then passed unchanged limits.
+
+4. Exact commands run + exact pass/fail/skip counts
+
+`npx tsc --noEmit -p .` after each fix, `npm --prefix pill run typecheck`, `node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/voice.test.ts scripts/managed-provider-owner-queue.test.ts scripts/web-ui-bridge.test.ts` 195/0/0, `node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/call-card.test.ts scripts/call-characters.test.ts` 11/0/0, `node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/eyes.test.ts scripts/task-desktop-stage.test.ts` 116/0/0, `cargo test --manifest-path native-input-host/Cargo.toml --lib eyes::browser` 13/0/0 with 65 filtered. `npm run check:guardrails` passed after extraction. See [.workcache/cut8ipolish/result.md](.workcache/cut8ipolish/result.md) for the delivery and single installed huddle.
+
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
+
+`dev-tested` at commit. Report both first-event and first-safe-text timing. Live acceptance requires independent task evidence, completed receipts and equal PID and connection hash on two busy answers.

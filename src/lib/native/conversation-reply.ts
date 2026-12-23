@@ -184,27 +184,44 @@ function ownWords(raw: string, self: string, roster: Set<string>): string {
 
 // Only append-only speech can publish a prefix. Snapshot replacements, scripts
 // and structured replies must wait for final attribution and routing.
-export function conversationReply(handle: string, peers: string[], clause?:(text:string)=>void) {
+export function conversationReply(handle: string, peers: string[], clause?:(text:string)=>void, firstText?:()=>void) {
   const roster = new Set([handle, ...peers].map(name => name.toLowerCase()));
-  let draft = "",sent="";
+  let draft = "",sent="",expired=false;
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  function close(){clearTimeout(timer);clause=undefined;}
+  function flush(){
+    if(!clause || sent.length>=500 || draft.length>1200)return;
+    const prefix=draft.split(/[{`[<]|(?:^|\n)\s*@/,1)[0]!;
+    const plain=prefix.trim();
+    if(!plain || plain.includes("\n") || /(?:^|\s)@|^\S+(?:\s+\S+)?:\s|\b(?:https?|[a-z]):|[\\/]/i.test(plain))return;
+    if(ownWords(plain,handle.toLowerCase(),roster)!==plain)return;
+    const text=spoken(plain,Infinity);
+    if(!text || !text.startsWith(sent))return;
+    if(!sent && !timer){
+      firstText?.();
+      timer=setTimeout(()=>{expired=true;flush();},560);
+    }
+    const rest=text.slice(sent.length).trimStart();
+    // A provider delta may end halfway through a word. Only release its stable prefix.
+    const stable=/\s$/.test(prefix)?rest:rest.replace(/\s*\S+$/u,"");
+    const sentence=rest.match(/^.*?[.!?](?=\s|$)/u)?.[0];
+    const boundary=sentence&&!/\b(?:Mr|Dr|Mrs|Ms|vs|e\.g|i\.e|\d+)\.$/i.test(sentence)
+      ?sentence:stable.match(/^(?:\S+\s+){11}\S+/u)?.[0]??(!sent&&expired?stable:"");
+    if(!boundary)return;
+    clearTimeout(timer);
+    sent=text.slice(0,text.length-rest.length+boundary.length);
+    clause(sent);
+  }
   return {
+    close,
     preview:()=>ownWords(draft,handle.toLowerCase(),roster),
     append(event: Extract<ManagedProviderEvent, { kind: "text" }>) {
       draft = (event.delta ? draft + event.text : event.text).slice(0, 32_768);
-      if(!event.delta)clause=undefined;
-      if(!clause || sent.length>=500 || draft.length>1200)return;
-      const plain=draft.split(/[{`[<]|(?:^|\n)\s*@/,1)[0]!.trim();
-      if(!plain || plain.includes("\n") || /(?:^|\s)@|:\s|\b(?:https?|[a-z]):|[\\/]/i.test(plain))return;
-      if(ownWords(plain,handle.toLowerCase(),roster)!==plain)return;
-      const text=spoken(plain,Infinity);
-      if(!text.startsWith(sent))return;
-      const rest=text.slice(sent.length).trimStart();
-      const boundary=rest.match(/^.*?[.!?](?=\s|$)/u)?.[0]??rest.match(/^(?:\S+\s+){11}\S+(?=\s)/u)?.[0];
-      if(!boundary || /\b(?:Mr|Dr|Mrs|Ms|vs|e\.g|i\.e|\d+)\.$/i.test(boundary))return;
-      sent=text.slice(0,text.length-rest.length+boundary.length);
-      clause(sent);
+      if(!event.delta)close();
+      else flush();
     },
     finish(event: Extract<ManagedProviderEvent, { kind: "result" }>) {
+      close();
       const text = ownWords(event.text.trim() || draft, handle.toLowerCase(), roster);
       return text ? { ...event, text } : { ...event, isError: true, text: "No reply in the agent's own voice." };
     },

@@ -83,13 +83,14 @@ export function portraits(members:string[]){
     speaking(id?:string){if(id&&members.includes(id))current=id;},
     pin(id:string){if(members.includes(id))pinned=pinned===id?undefined:id;},
     slots(w:number,h:number,compact:boolean):Slot[]{
-      let face=0;
-      const y=Math.max(54,Math.round(h*.125));
-      const height=Math.floor(Math.min(h*.78,(h-71-y)/.95));
-      return members.map(id=>{
-        if(compact)return {x:15+face++*40,y:17,w:38,h:38,crop:true};
-        if(id===focus())return {x:0,y,w,h:height,crop:false};
-        return {x:15+face++*38,y:15,w:34,h:34,crop:true};
+      return members.map((_,i)=>{
+        if(compact)return {x:15+i*40,y:17,w:38,h:38,crop:true};
+        if(members.length>1){
+          const stride=(w-16)/members.length;
+          return {x:12+i*stride,y:56,w:stride-8,h:Math.max(1,h-174),crop:false};
+        }
+        const y=Math.max(54,Math.round(h*.125));
+        return {x:0,y,w,h:Math.floor(Math.min(h*.78,(h-71-y)/.95)),crop:false};
       });
     }
   };
@@ -132,7 +133,7 @@ export function callCharacters(members:string[],motion:Motion,{crop=false,height
   canvas.addEventListener("webglcontextrestored",start);
   // Let call startup run before shader compilation.
   frame=requestAnimationFrame(start);
-  return {canvas,activity:cast.activity,arrange,stop(){
+  return {canvas,activity:cast.activity,people:cast.people,arrange,stop(){
     cancelAnimationFrame(frame);driver?.dispose();driver=undefined;
     canvas.removeEventListener("webglcontextlost",lost);
     canvas.removeEventListener("webglcontextrestored",start);

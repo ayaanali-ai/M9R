@@ -138,15 +138,11 @@ fn upload_link(client:&IUIAutomation,doc:&IUIAutomationElement,title:&str)->Opti
         (1..links.Length().ok()?.min(8)).filter_map(|i|links.GetElement(i).ok()).find(matching)
     }
 }
-fn destination(actual:&str,expected:&str,previous:&str)->Result<bool,String>{
-    if actual==expected {return Ok(true);}
-    if actual.is_empty() || actual==previous || actual=="about:blank" {return Ok(false);}
-    Err("navigation mismatch: unexpected destination host or URL".into())
-}
+#[path="youtube_navigation.rs"] mod navigation;
+use navigation::{destination,read_navigation};
 impl Program {
     pub(super) fn watch(&self,expected:&str,step:&Value,details:&mut Value)->Result<(),String>{
         let client=crate::shell_accessibility::create_non_focusing_automation().map_err(|e|plan_error("YouTube UIA",e))?;
-        let root=unsafe{client.ElementFromHandle(self.hwnd)}.map_err(|e|plan_error("browser window",e))?;
         let cache=unsafe{client.CreateCacheRequest()}.map_err(|e|plan_error("browser cache",e))?;
         let start=Instant::now();
         let latest=step["freshness"]=="latest";
@@ -164,14 +160,22 @@ impl Program {
         let mut changed_mode=false;
         let mut resumed=false;
         let mut selected_latest=false;
+        let mut recovered=false;
         let mut stage="search";
         details["mismatches"]=json!(0);
         loop {
             work=Instant::now();
             self.ready().map_err(|e|format!("{e} waiting for {stage}"))?;
-            if let Ok(doc)=foreground::visible_document(&client,&root,&cache,Some(Duration::from_millis(300))){
+            let read=||{
+                let root=unsafe{client.ElementFromHandle(self.hwnd)}.ok()?;
+                let doc=foreground::visible_document(&client,&root,&cache,Some(Duration::from_millis(300))).ok()?;
                 let url=value(&doc).unwrap_or_default();
-                if picked.is_none() && (!loaded || !url.starts_with(HOME)) {
+                Some((doc,url))
+            };
+            let route=videos.as_deref().zip(last_url).filter(|_|!loaded&&picked.is_none() &&
+                waiting.elapsed()>=Duration::from_millis(350) && focus(self.hwnd,self.pid).is_none());
+            if let Some((doc,url))=read_navigation(read,route,&mut recovered,||self.acquire())?{
+                if route.is_none() && picked.is_none() && (!loaded || !url.starts_with(HOME)) {
                     if let Some(prev)=last_url {destination(&url,videos.as_deref().unwrap_or(expected),prev)?;}
                     else if waiting.elapsed()>Duration::from_millis(800){destination(&url,expected,"")?;}
                 }
@@ -381,18 +385,4 @@ fn cut5_latest_grid_and_variants(){
     assert!(first_upload(&grid.replace("22h ago","6d ago"),None).is_none());
     assert!(first_upload(&grid.replace("22h ago",""),Some(true)).is_none());
     assert!(first_upload(&grid.replace("22h ago","6d ago"),Some(true)).is_none());
-}
-
-#[test]
-fn navigation_readback_and_wrong_host(){
-    let page="https://www.youtube.com/@creator/videos";
-    let prev="https://www.youtube.com/results?search_query=creator";
-    let entered=std::cell::Cell::new(false);
-    let bad=super::super::confirm_address(page,||Some(page[1..].to_owned()),||{entered.set(true);Ok(())});
-    assert!(bad.is_err() && !entered.get());
-    assert!(super::super::confirm_address(page,||Some(page.to_owned()),||Ok(())).is_ok());
-    assert_eq!(destination(prev,page,prev),Ok(false));
-    assert_eq!(destination(page,page,prev),Ok(true));
-    assert!(destination("https://www.google.com/search?q=ttps",page,prev).is_err());
-    assert!(destination("https://www.youtube.com.fake/@creator/videos",page,prev).is_err());
 }

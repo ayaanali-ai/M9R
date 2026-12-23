@@ -951,6 +951,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
         });
       }
     };
+    let reply:ReturnType<typeof conversationReply>|undefined;
     try {
       emitState(profile);
       runtimeStartedMs = Date.now();
@@ -999,7 +1000,9 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       const dispatchStartTick = performance.now();
       dispatchStartedMs = dispatchStart;
       dispatchStartedTick = dispatchStartTick;
-      const reply = voice || kind === "conversation" ? conversationReply(profile.handle, teammates(profile),onClause&&(text=>onClause(taskId,text))) : undefined;
+      reply = voice || kind === "conversation" ? conversationReply(profile.handle, teammates(profile),
+        onClause&&(text=>{if(!fenced.has(taskId)&&active.get(profile.connectionId)===running)onClause(taskId,text);}),
+        ()=>speechTiming(utteranceId,"first_safe_text",taskId,Date.now(),runId)) : undefined;
       speechTiming(utteranceId,"provider_send",taskId,dispatchStart,runId);
       for await (let event of supervisor.dispatch(task)) {
         // A stopped/replaced turn may still yield one queued provider event
@@ -1248,6 +1251,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       }
       accept(taskId, { ok: false, error: reason });
     } finally {
+      reply?.close();
       clearTimeout(confirmationWatchdog);
       if (kind === "conversation") {
         try { await deps.store.setOwnerConversationTurn?.(taskId, conversationAnswered && !fenced.has(taskId) ? "completed" : "uncertain"); }
