@@ -124,7 +124,7 @@ export type ManagedProviderOwner = SessionsPort & {
 };
 
 type ActiveTask = { taskId: string; kind: "owner" | "room" | "internal" | "conversation"; sessionId: string };
-type QueuedOwnerPrompt = { voice?:boolean; requestId?:string; taskId: string; text: string; conversation?: boolean; predecessor?: string | null; prepareReply?:()=>string|undefined;
+type QueuedOwnerPrompt = { voice?:boolean; requestId?:string; taskId: string; text: string; conversation?: boolean; predecessor?: string | null; prepareReply?:()=>string|undefined; onClause?:(id:string,text:string)=>void;
   queuedAtMs?: number; queueReason?: "active-provider-turn" | "earlier-owner-prompt" };
 type ManagedOwnerDelivery = { ok: true; sessionId: string; delivery?: "submitted" } | { ok: false; error: string };
 type PendingAcceptance = {
@@ -812,7 +812,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       return false;
     }
     pausedConnections.delete(profile.connectionId);
-    void runTask(profile, turn.taskId, conversationPrompt(profile.handle, text), "conversation", context,false,turn.requestId)
+    void runTask(profile, turn.taskId, conversationPrompt(profile.handle, text), "conversation", context,false,turn.requestId,turn.onClause)
       .catch(async (error) => {
         emit({ kind: "system", handle: profile.handle, provider: profile.provider, text: errorText(error) });
         await deps.store.setOwnerConversationTurn?.(turn.taskId, "uncertain");
@@ -871,7 +871,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
   }
 
   async function runTask(profile: ManagedProviderConnectionProfile, taskId: string, text: string, kind: ActiveTask["kind"],
-    resolvedContext?: ManagedProviderOwnerConnectionContext,voice=false,requestId?:string): Promise<void> {
+    resolvedContext?: ManagedProviderOwnerConnectionContext,voice=false,requestId?:string,onClause?:QueuedOwnerPrompt["onClause"]): Promise<void> {
     const context = resolvedContext ?? await contextFor(profile);
     if (halted.value || closed) {
       if (kind === "room") await deps.store.setDelivery?.(taskId, { state: "deferred" });
@@ -998,7 +998,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       const dispatchStartTick = performance.now();
       dispatchStartedMs = dispatchStart;
       dispatchStartedTick = dispatchStartTick;
-      const reply = voice || kind === "conversation" ? conversationReply(profile.handle, teammates(profile)) : undefined;
+      const reply = voice || kind === "conversation" ? conversationReply(profile.handle, teammates(profile),onClause&&(text=>onClause(taskId,text))) : undefined;
       for await (let event of supervisor.dispatch(task)) {
         // A stopped/replaced turn may still yield one queued provider event
         // while its transport is shutting down. Only the currently fenced
@@ -1338,10 +1338,11 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
         asides.start(profile,taskId,input.requestId,teammates(profile),()=>canStart()?prepare():undefined,
           async state=>deps.store.setOwnerConversationTurn?.(taskId,state),
           (text,isError)=>emit({kind:"result",handle:profile.handle,provider:profile.provider,
-            runId:taskId,sourceTaskId:taskId,text,isError}));
+            runId:taskId,sourceTaskId:taskId,text,isError}),
+          ()=>JSON.stringify(conversationBoard(deps.store,live.taskId,[profile.handle]).map(({taskId,status})=>({taskId,status}))),input.onClause);
         return {ok:true,mode:"started",taskId};
       }
-      const entry: QueuedOwnerPrompt = { requestId:input.requestId,voice:input.voice, taskId, text: input.text, conversation, prepareReply:input.prepareReply, predecessor, queuedAtMs: Date.now(),
+      const entry: QueuedOwnerPrompt = { requestId:input.requestId,voice:input.voice, taskId, text: input.text, conversation, prepareReply:input.prepareReply,onClause:input.onClause, predecessor, queuedAtMs: Date.now(),
         queueReason: live ? "active-provider-turn" : "earlier-owner-prompt" };
       if (!live && queue.length === 0 && !dispatcher.busy(profile.connectionId)) {
         const started = conversation ? await startConversation(profile, entry, canStart)
@@ -2089,6 +2090,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
     }),
     deliver,
     deliverOwnerTurn,
+    closeVoiceAsides:asides.close,
     conversationBoard:(id,party)=>conversationBoard(deps.store,id,party),
     hasOwnerTurnRequest: (requestId) => Boolean(deps.store.hasOwnerTurnRequest?.(safeHash(requestId))
       || deps.store.hasOwnerWorkflowRequest?.(deps.repoRoot, requestId)

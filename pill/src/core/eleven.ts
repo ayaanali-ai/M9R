@@ -104,7 +104,7 @@ export function scribe(token:Token,prepare?:()=>void){
   return {push(frame:Float32Array){if(!closed)send(encode(frame));},close,get reason(){return reason;},
     async finish(){
       if(closed)return;
-      clearTimeout(timer);timer=setTimeout(()=>close("commit-timeout"),3000);
+      clearTimeout(timer);timer=setTimeout(()=>close("commit-timeout"),1500);
       return new Promise<string|undefined>(r=>{
         resolve=r;send(encode(new Float32Array(512)),true);
       });

@@ -449,7 +449,9 @@ export interface SessionsPort {
    * delegation can recognize the recipient already has equivalent work in flight. */
   deliver(handle: string, text: string, taskId?: string, broadcastId?: string): Promise<{ ok: true; mode: "sent" | "interrupted" | "started" | "restarted-worker" } | { ok: false; error: string }> | { ok: true; mode: "sent" | "interrupted" | "started" | "restarted-worker" } | { ok: false; error: string };
   conversationBoard?(id:string,party:string[]):ReturnType<typeof import("./workspace-board").conversationBoard>;
+  closeVoiceAsides?():Promise<void>;
   deliverOwnerTurn?(input: { voice?:boolean; handle: string; text: string; intent: OwnerTurnIntent; requestId: string; prepareReply?:()=>string|undefined;
+    onClause?:(id:string,text:string)=>void;
     broadcastId?: string; broadcastRecipients?: readonly string[]; expectedTaskId?: string }): Promise<OwnerTurnDelivery> | OwnerTurnDelivery;
   deliverOwnerWorkflow?(input: { agents: string[]; text: string; requestId: string; execution?: "parallel" | "ordered" }): Promise<void>;
   ownerWorkflowAnswers?(): UiThreadEntry[];
@@ -662,7 +664,7 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
     notchPulse(command,ok,cursorEmerged);
     if(!ok && command!=="prep" && command!=="skip ad")system("Could not verify or execute the local command: "+command);
     return ok;
-  }));
+  }),()=>{void sessions?.closeVoiceAsides?.().catch(()=>undefined);});
   const workspace = workspaceAnnotations(now, changed, redact, options.elementRect, options.screen);
   function recentEmergences() { return emergences = emergences.filter((event) => now() - event.at < 2_000); }
   function cursorEmerged({agent,color,offset,tag}:CursorEmergence){
@@ -945,6 +947,7 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
             if (entry && completedTaskId) { entry.completedTaskId = completedTaskId; changed(); }
           } else if (text && (event.runId || !lastOwn || redact(text).trim() !== lastOwn.text.trim())) {
             entry=push({ kind: "say", agent: event.handle, provider: event.provider, to: "you", text: text.slice(0, SAY_CHARS),
+              ...(event.sourceTaskId?.startsWith("conversation-")&&floor.streaming(event.sourceTaskId)?{id:event.sourceTaskId}:{}),
               ...(completedTaskId ? { completedTaskId } : {}) });
           } else changed();
           liveSay.delete(runKey);
@@ -1209,6 +1212,7 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
           const prompt=()=>floor.prompt(text,handle,conversation);
           const delivery=port.deliverOwnerTurn!({handle,voice:!!selection,text:prompt(),
             prepareReply:conversation?()=>current()?prompt():undefined:undefined,
+            onClause:conversation&&selection?(id,line)=>{if(current())floor.clause(handle,id,redact(line));}:undefined,
             intent:conversation?"conversation":exactSteer?"steer":"work",requestId:followup?newId():requestId,
             ...(!followup && exactSteer ? {expectedTaskId:exactSteer[2]!.toUpperCase()}: {})});
           const result=delivery instanceof Promise?await delivery:delivery;

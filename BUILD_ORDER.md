@@ -74,7 +74,7 @@ This is the execution order for Stage 6B. The [00–14 roadmap](#original-0014-r
 
 **December 22 checkpoint** — One live huddle with synthetic input and M9R-only capture lasted 300,214 ms. All three agents worked concurrently for 25.4 s. The card ran at 59.97 fps with zero wrong-speaker jaw frames. Fresh responses took 4.94 s median, and two prepared handoffs took 179 and 230 ms. Notch exposed four routing trailers. Local replay completed the hour with zero graphics losses or stale jaws. No further paid calls.
 
-**Next** — Reproduce T1149's authenticated activity being fenced by the submission watchdog and the inline trailer leak using the [isolated cases](.workcache/cut8g/evidence.md). Keep silent-provider recovery intact. Verify Edge movement, Chromium playback evidence through ads and the pending-task hang-up case before another live acceptance run. Physical sleep/wake remains deferred.
+**Next** — The watchdog and trailer regressions have source coverage. Continue with [the demo build order](#8i-to-8j--demo-build-order). Keep silent-provider recovery intact. Physical sleep/wake remains deferred.
 
 - [ ] Repeat 8D with visuals. Run real Codex on standard Chrome for YouTube latest and theater mode, Claude on Edge for an HN headline and verified scroll, and OpenCode on disposable Notepad text for three lines and replacement. Require 3/3 independently verified outcomes, correct speaker/task identity, zero physical pointer moves, false success, duplicate actions or transparent hit interceptions.
 - [ ] Compare cold and warm solo and group calls. Report sample sizes, p50/p95 and worst cases. Separate provider generation, synthesis, playback and rendering. Check [feature proofs](scripts/feature-map.json), muted and offline operation, loss of one provider, explicit stop, sleep/wake and a one-hour mixed conversation/work soak.
@@ -88,14 +88,28 @@ This is the execution order for Stage 6B. The [00–14 roadmap](#original-0014-r
 | Visible character motion | 60 fps target. Record frame intervals and dropped frames under load. |
 | Hang-up, permissions and routing | Zero work cancellations on hang-up, unauthorized actions, stale audio or misattributed replies |
 
-### Proposed follow-up to 8G · Stage 6B
+### 8G.1 and 8H · Installed checkpoints
 
-The owner confirmed that real microphone input works. [T1152–T1160 follow-up](HANDOFF.md#solo-claude-follow-up--t1152t1160) exposed speech delays, long gaps between tools and a timeout during redirection. These proposals supplement the original 00–14 roadmap. They are not completed milestones.
+The owner confirmed that real microphone input works. [T1152–T1160 follow-up](HANDOFF.md#solo-claude-follow-up--t1152t1160) exposed speech delays, long gaps between tools and a timeout during redirection. [8H at e98554e1](HANDOFF.md#8h--execution-and-feedback) passed CI and installation. The last live multiplayer timing sample predates 8H.
 
 - [ ] **8G.1 · Reliability.** The second installed run reached 3/3 physical outcomes. T1167 reported success during a pre-roll. Its verifier now rejects that recorded case. Confirm all three receipts in an unedited installed run. [Checkpoint](HANDOFF.md#8g1--second-installed-huddle-and-pre-roll-regression).
 - [ ] **8H · Execution speed.** Both real text fixtures passed exact readback under 500 ms. Local tests cover the two-second speech budget, a busy speaker, joined utterance timings and the verified video shortcut. Measure the final build with real provider, playback and desktop events on the same utterance before demo sign-off.
-- [ ] **8I · Natural conversation.** Track Scribe token and commit failures, avoid stale retries, keep task context separate, and overlap useful replies with work. Test voice and typed redirection, speaker handoffs and explicit Stop.
-- [ ] **8J · Unedited demo.** Polish cursor, character and Notch timing against real events. Repeat the three-agent demo with live corrections and hang-up during work. Keep hardware checks and the hour of real collaborative work on the wider acceptance list.
+### 8I to 8J · Demo build order
+
+The demo runs on the owner's Windows PC with standard signed-in browsers and real subscriptions. Fresh-PC installation and broader hardware qualification stay on the release roadmap. The timings below are proposed targets. Use the same machine, comparable load, separate cold and warm results, and report sample counts, median, p95 and worst case. Obtain a new allowance before paid tests.
+
+| Order | Build | What proves it works |
+|---|---|---|
+| 8I.0 | Measure the installed 8H path. Join last voiced frame, transcript commit, routing, queue, provider start or reuse, first useful clause, first tool, input, verified effect, caption and audio. | Compare the same question with an idle peer, a working peer and all three busy. Attribute delay to the exact stage. Record physical output separately from buffer scheduling. Retest ad versus main-video evidence and the single Send approval with a disposable unsent draft. |
+| 8I.1 | Remove repeated provider startup. Measure the [busy voice path](src/lib/native/voice-aside.ts#L39) first. Reuse an isolated, tool-free transport within the call where supported. Release it on teardown. | A repeat question starts without waiting for the edit or restarting the work session. No desktop credentials, stale context, leaked process or duplicated work. |
+| 8I.2 | Speak the first useful, stable clause as it arrives. Keep attribution, draft filtering and final-only provider handling. Overlap synthesis with generation. | Aim for ≤2 s median and ≤4 s p95 from end of speech to a useful audible answer for short warm questions. Count provider delay. Exclude chimes and filler. Report slow providers individually. |
+| 8I.3 | Tune endpointing and interruption together. Preserve natural pauses, split names, self-correction and short acknowledgements. Distinguish questions, changes to current work, new work, explicit Stop and hang-up. | Measure speech onset to detection separately from detection to cutoff (<100 ms). Interrupt twice, redirect by name, then switch to typing. No lost instructions, stale audio, wrong recipient or unrelated canceled work. |
+| 8I.4 | Make teammates use the shared board, verified findings, open questions and corrections across voice and Notch. Prepare one useful successor while the current speaker talks. | A fact known to one teammate changes another's answer. A correction supersedes pending speech. One audible speaker, prepared gaps under 500 ms, silence on resolution. Repeat with speaker order reversed. |
+| 8I.5 | Reduce desktop turns across apps. Keep direct local reflexes, promote proven reversible routines through the existing JIT, and use one bounded program for predictable new work. Refresh only the missing evidence. | Change the creator, browser, window and note content. Stale matches miss safely. Measure local dispatch (<100 ms target) separately from verified movement or readback. Require exact edits, no phantom scroll, no false playback claims, no uncertain replay and one approval per consequential action. |
+| 8I.6 | Polish the live call under concurrent work. Tune voice delivery, handoffs, captions, facial timing, cursors, approval wording and failure recovery. | Target caption offset ≤100 ms, estimated lip offset ≤50 ms, 60 fps, correct speaker and no raw tool text. Exercise Compact, three card sizes, corner snapping, muted input, a stalled voice and one unavailable peer. Recover without restarting the broker. |
+| 8J | Run an uninterrupted five-minute test on the installed build. Use normal phrasing and vary the task details. | Codex plays the actual latest upload in Chrome theater mode. Claude reads and scrolls Edge. OpenCode writes and revises a three-line note. Ask a side question, have peers exchange evidence, interrupt, correct in text, stop one task and hang up during a separate accepted edit. Verify three outcomes against receipts and that the edit finishes once. Repeat with a changed request to rule out a memorized demo. |
+
+Fix the first failed step and repeat that scenario before advancing. Keep the original safety, test and build rules below.
 
 ### Rules for each change
 

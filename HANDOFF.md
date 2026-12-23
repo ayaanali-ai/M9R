@@ -1497,4 +1497,74 @@ Evidence under .workcache/cut8h. typing-red.log 0/2/0, “background text delive
 
 5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
 
-`dev-tested`. Two approved paid runs consumed on 8G.1. Do not count the independent playback sample or local pre-roll regression as a third accurate live receipt. An unedited installed 3-agent run with real speech timing and a fresh PC are outstanding for 8J.
+`dev-tested` at commit time. The subsequent [CI run](https://github.com/ayaanali-ai/M9R/actions/runs/51260646684) and dev install passed on e98554e1. The installer verified 183 artifacts, 88/0/0 tests and a matching health ID. Both approved paid huddles were used on 8G.1. Live multiplayer acceptance of 8H remains open.
+
+### 8I to 8J · Owner demo plan
+
+1. Root cause (`file:line` and wrong assumption)
+
+The [last live sample](.workcache/cut8g1/live-1798000955803-stats.json) measured 4,892 ms median and 15,866 ms p95 from routing to voice across ten turns before 8H. The 101 ms controlled 8H test excludes actual provider generation. src/lib/native/voice-aside.ts:39–41,50–55,66 opens a connection, waits for a result and stops it for each overlapping question. Measure the cost on this build before tuning. The owner wants normal conversation and fast, reliable action on this PC. Fresh-PC qualification belongs to release testing.
+
+2. Files changed + net lines added/deleted (`git diff --stat`)
+
+[BUILD_ORDER.md](BUILD_ORDER.md#8i-to-8j--demo-build-order) and HANDOFF.md only. +42/−6, net +36.
+
+3. New regression test name + proof it failed before the fix
+
+Planning only. No runtime fix or new test. Start with the same question asked while idle and busy. Preserve provider startup, completion and playback timings separately.
+
+4. Exact commands run + exact pass/fail/skip counts
+
+`git diff --check` and `git diff --stat` for this documentation change. Runtime tests 0/0/0. No paid sessions started.
+
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
+
+`source-only` for the plan. The next step is 8I.0. See the ordered checks in BUILD_ORDER.md.
+
+### Gemini handoff after 8H · e98554e1
+
+1. Root cause (`file:line` and wrong assumption)
+
+HANDOFF.md:1384 describes the earlier b47b7d2c brief. It predates the busy-question path, receipt correction and 8H benchmarks. The 101 ms fixture excludes live generation. src/lib/native/voice-aside.ts:39–56,66 still opens a separate connection and waits for the final result.
+
+2. Files changed + net lines added/deleted (`git diff --stat`)
+
+[Standalone Gemini handoff](.workcache/M9R-Gemini-Handoff-8H.md) +156 ignored lines and this entry +22. This request adds 178 lines and deletes zero. Earlier local BUILD_ORDER.md and HANDOFF.md edits remain separate.
+
+3. New regression test name + proof it failed before the fix
+
+Documentation only. No runtime defect changed or regression test added.
+
+4. Exact commands run + exact pass/fail/skip counts
+
+`git rev-parse HEAD`, `git rev-parse origin/main`, `git log -30 --oneline`, `git diff --check`, `git diff --stat`, `git diff --no-index --stat -- /dev/null .workcache/M9R-Gemini-Handoff-8H.md`. Read records with `Get-Content` and `rg`. PowerShell document checks 6/0/0 after correcting the checker to compare each table with its own header (initial 5/1/0). Runtime tests 0/0/0.
+
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
+
+`source-only` documentation. No new benchmarks, calls, commits, installs or external sharing. Use the existing evidence and fold 8I.0 checks into the first fix. Live 8H multiplayer acceptance remains open.
+
+### 8I-DEMO · Busy voice, first clause and mid-answer control
+
+1. Root cause (`file:line` and wrong assumption)
+
+On e98554e1, src/lib/native/voice-aside.ts:39–66 stopped a separate dialogue process after each busy question. The call now owns lazy tool-free connections. Per-turn status deltas are restricted to that agent's authorized task. Generation, readiness and current turn checks fence stale output. Unhealthy or interrupted transports retire. The new call teardown hook closes idle connections too.
+
+src/lib/native/conversation-reply.ts:180–191 held all text until result. The managed Claude adapter at managed-provider-adapters.ts:444 also missed partial text. Only attributed conversational deltas may start speech. Terminal routing stays in the existing floor. A later partial cannot jump ahead of an earlier speaker. Timing logs count the first accepted clause once.
+
+src/lib/native/conversation-reply.ts:15–36 missed the bounded “wait, actually” prefix. pill/src/core/eleven.ts:107 waited 3 s for commit. The 1.5 s timeout now reports RECONNECTING MIC during Whisper recovery. The 25 ms local fade remains independent of provider cancellation. No 8I.4–6 changes.
+
+2. Files changed + net lines added/deleted (`git diff --stat`)
+
+Fourteen runtime and test files +294/−49, net +245 across three fixes. Two trackers include the earlier local 8I plan and Gemini handoff. Total 16 files +384/−55, net +329. No dependency or ceiling changes.
+
+3. New regression test name + proof it failed before the fix
+
+See `.workcache/cut8i/`. “8I two busy questions” used differing OS PIDs and hashed connection IDs. Its queue timing assertion initially saw [0,1] at the first clauses. The child cleanup now waits for process exit after an EPERM on assertion failure. “8I three streaming clauses” saw zero requests. “8I Claude streams” got the terminal result. “8I wait actually” missed Claude and classified a redirect as work. “8I stalled Scribe” got a blank status. The existing single-speaker order test also failed in isolation after initial streaming and passed after preserving the first pending speaker.
+
+4. Exact commands run + exact pass/fail/skip counts
+
+`npx tsc --noEmit -p .` after each fix (initial child fixture needed NODE_ENV, corrected), `npm --prefix pill run typecheck`, `npm run check:guardrails`, `git diff --check`. `node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/managed-provider-adapters.test.ts scripts/managed-provider-owner-queue.test.ts scripts/voice.test.ts scripts/web-ui-bridge.test.ts scripts/live-session-core.test.ts scripts/web-live-sessions.test.ts scripts/notch-controls.test.mjs` 248/0/0. Earlier overlapping suites 142/0/0, 142/1/0, 200/0/0 and 203/0/0. See verify.log for `npm run verify:push`.
+
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
+
+`dev-tested` before push. Keep the controlled sub-50 ms clause launch and simulated cutoff distinct from live provider and device timing. The installed five-minute run uses one approved synthetic huddle and disposable windows. See local cut8i evidence for the outcome.

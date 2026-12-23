@@ -302,13 +302,13 @@ function discussion(voice:boolean){
   const ui=createWebUiBridge({voiceLog:()=>{}});
   ui.attachSessions({handles:()=>members,snapshot:()=>[],secrets:()=>["private-value"],stop:()=>true,stopAll(){},
     deliver:()=>assert.fail("No work delivery"),cancelOwnerTurn:(_,id)=>{stops.push(id!);return true;},
-    deliverOwnerTurn(input){calls.push(input);return {ok:true,mode:"started",taskId:"conversation-"+calls.length};}});
+    deliverOwnerTurn(input){calls.push(input);return {ok:true,mode:"started",taskId:(input.intent==="conversation"?"conversation-":"T")+calls.length};}});
   const connect=()=>ui.voice({mode:"huddle",members});
   if(voice)connect();
   const ask=(text:string)=>ui.handleExtensionMessage({type:"ui-command",text,context:{}});
   function answer(n:number,text:string){
     const handle=calls[n-1]!.handle;
-    ui.onSessionEvent({kind:"result",handle,provider:handle,text,isError:false,sourceTaskId:"conversation-"+n,runId:"r"+n});
+    ui.onSessionEvent({kind:"result",handle,provider:handle,text,isError:false,sourceTaskId:(calls[n-1]!.intent==="conversation"?"conversation-":"T")+n,runId:"r"+n});
   }
   const replies=()=>ui.snapshot().thread.filter(line=>line.kind==="say"&&line.agent!=="you");
   const play=()=>{if(ui.snapshot().voice?.turn)ui.voice({release:ui.snapshot().voice!.turn!.id});};
@@ -344,6 +344,7 @@ function callRig(t:import("node:test").TestContext,remote:boolean|"v4"=false){
   }
   const tick=async(ms=0)=>{clock.time+=ms/1000;t.mock.timers.tick(ms);await new Promise(r=>setImmediate(r));};
   const invoke=async(name:string,args?:Record<string,unknown>)=>{
+    if(name==="voice_transcribe"){commands.push({whisper:true});return new Promise(resolve=>setTimeout(()=>resolve("Recovered."),400));}
     if(name==="voice_synthesize"){synth.push(String(args?.text));return new Int16Array([500]).buffer;}
     if(name==="voice_control"){
       const body=args!.body as Record<string,unknown>;commands.push(body);
@@ -362,8 +363,47 @@ function callRig(t:import("node:test").TestContext,remote:boolean|"v4"=false){
   const start=()=>startCall("huddle",d.members,invoke,async()=>{},()=>{});
   const interrupt=()=>workers[0]!.onmessage!({data:{audio:new Float32Array(512),score:1}} as MessageEvent);
   t.after(()=>{off?.();disconnectVoice();d.ui.close();for(const [k,v] of saved)if(v)Object.defineProperty(globalThis,k,v);else Reflect.deleteProperty(globalThis,k);});
-  return {...d,clock,start,commands,tick,tracks,workers,tones,starts,stops,synth,sync,interrupt,gains,shown:()=>shown};
+  return {...d,clock,start,commands,tick,tracks,workers,tones,starts,stops,cancellations:d.stops,synth,sync,interrupt,gains,shown:()=>shown};
 }
+
+test("8I wait actually redirects the streaming answer, cuts playback under 100 ms and keeps the edit",async t=>{
+  const d=callRig(t,"v4");d.start();await d.tick();
+  d.ask("OpenCode, edit my note.");d.ask("Codex, why use a canary?");
+  d.calls[1]!.onClause?.("conversation-2","It limits exposure.");d.sync();await d.tick();
+  const ws=sockets.at(-1)!;
+  ws.emit({audio:"AEA="});await d.tick(100);
+  d.interrupt();
+  assert.ok(ws.closed && d.stops.length===1 && d.stops[0]!-d.clock.time<.1);
+  d.ui.voice({user:false,transcript:"Wait, actually... Claude, why use a canary?"});
+  assert.equal(d.calls[2]?.handle,"claude");assert.equal(d.calls[2]?.intent,"conversation");
+  assert.deepEqual(d.cancellations,["conversation-2"]);
+  d.answer(2,"This superseded answer cannot play.");
+  assert.equal(d.ui.snapshot().voice?.turn,undefined);
+  d.answer(1,"Note edited.");
+  assert.ok(d.replies().some(row=>row.text==="Note edited."));
+});
+
+test("8I wait actually steers only the active task without a named addressee",async t=>{
+  const d=workingCall("huddle");t.after(()=>d.ui.close());await d.accept();
+  d.say("Wait, actually... use the second tab.");
+  assert.equal(d.calls[1]?.intent,"steer");assert.equal(d.calls[1]?.expectedTaskId,"T1");
+  assert.deepEqual(d.canceled,[]);
+});
+
+test("8I stalled Scribe commit shows RECONNECTING MIC by 1500 ms while Whisper runs",async t=>{
+  const d=callRig(t,"v4"),states:string[]=[];
+  const listen=(e:Event)=>states.push((e as CustomEvent).detail.status);
+  voiceTelemetry.addEventListener("frame",listen);t.after(()=>voiceTelemetry.removeEventListener("frame",listen));
+  d.start();await d.tick();d.interrupt();await d.tick();
+  for(let i=0;i<13;i++)d.workers[0]!.onmessage!({data:{audio:new Float32Array(512),score:0}} as MessageEvent);
+  assert.equal(sockets.at(-1)!.sent.at(-1)?.commit,true);
+  await d.tick(1499);assert.ok(!states.includes("RECONNECTING MIC"));
+  await d.tick(1);assert.equal(states.at(-1),"RECONNECTING MIC");
+  assert.equal(d.commands.filter(c=>c.whisper).length,1);
+  await d.tick(400);await d.tick(60);
+  assert.equal(states.at(-1),"LISTENING");
+  assert.ok(d.commands.some(c=>(c.stt as {fallbackReason?:string})?.fallbackReason==="commit-timeout"));
+});
 
 test("8F speaker mute survives barge-in, preserves captions and releases stalled playback independently of capture",async t=>{
   const d=callRig(t);d.start();await d.tick();
@@ -430,6 +470,32 @@ for(const via of ["speech","typed"])test(`8D ${via} cuts audio locally and prese
   assert.match(d.calls.at(-1)!.text,/Tests passed/);
   assert.doesNotMatch(d.calls.at(-1)!.text,/never spoken|Hidden successor/);
   assert.equal(d.starts.length,2);
+});
+
+test("8I three streaming clauses reach dialogue within 50 ms of the first boundary without routing text",async t=>{
+  const d=callRig(t,"v4");
+  d.start();await d.tick();
+  d.ask("Claude, is the update ready?");
+  const start=sockets.length;
+  const reply=conversationReply("claude",["codex"],text=>d.calls[0]!.onClause?.("conversation-1",text));
+  const send=(text:string)=>{reply.append({kind:"text",delta:true,text});d.sync();};
+  send("The build passed");await d.tick();
+  assert.equal(sockets.length,start);
+  const at=performance.now();
+  send(".");await d.tick();
+  assert.equal(sockets.length,start+1,"first clause must request speech before final");
+  assert.ok(performance.now()-at<50);
+  send(" I checked rollback.");await d.tick();
+  sockets[start]!.emit({audio:"AEA=",is_final_audio_for_turn:true});await d.tick();
+  send(" Release is ready!");send(' {"ki');send('nd":"decision"}');await d.tick();
+  sockets[start+1]!.emit({audio:"AEA=",is_final_audio_for_turn:true});await d.tick();
+  const final=reply.finish({kind:"result",text:"",isError:false});
+  d.answer(1,final.text);d.sync();await d.tick();
+  sockets[start+2]!.emit({audio:"AEA=",is_final_audio_for_turn:true});await d.tick();
+  const words="The build passed. I checked rollback. Release is ready!";
+  assert.equal(sockets.slice(start).map(ws=>(ws.sent[1]?.inputs as {text:string}[])[0]!.text).join(" "),words);
+  assert.deepEqual(d.replies().map(line=>line.text),[words]);
+  assert.equal(d.starts.length,3);
 });
 
 test("8D.1 ring has an audible window even on instant readiness without delaying listening",async t=>{

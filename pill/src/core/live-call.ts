@@ -5,7 +5,7 @@ import { stopSpeaking } from "./voice";
 import {CallCaptions,type Alignment} from "./call-captions";
 
 type Mode="solo"|"huddle";
-type Seat={id:string;agent:string;voiceId:string;text:string};
+type Seat={id:string;agent:string;voiceId:string;text:string;streaming?:boolean};
 type Room={callId?:string;pendingIds?:string[];activeSpeaker:string|null;thinking?:string;turn?:Seat;upcoming?:Seat;floorQueue:string[];callMode:Mode};
 type Invoke=(name:string,args?:Record<string,unknown>)=>Promise<unknown>;
 export const voiceTelemetry=new EventTarget();
@@ -24,6 +24,8 @@ export function callSettings(){
 export function visibleThread<T extends {id:string;text:string}>(thread:T[],room?:Room){
   if(!live||!room?.pendingIds?.length||room.callId!==live.callId)return thread;
   const captions=live.captions;
+  if(room.turn?.streaming && captions?.id===room.turn.id && captions.visible)
+    return [...thread,{kind:"say",id:room.turn.id,agent:room.turn.agent,to:"you",text:captions.visible,at:new Date().toISOString()}];
   return thread.flatMap(line=>!room.pendingIds!.includes(line.id)?[line]:
     captions?.id===line.id&&captions.visible?[{...line,text:captions.visible}]:[]);
 }
@@ -70,7 +72,9 @@ class Call {
   synthesisTimer?:number;
   playbackTimer?:number;
   complete?:string;
+  partial?:{text:string;waiting:boolean};
   meterTimer?:number;
+  reportFrame?:()=>void;
   micLevel=0;
   pendingFrames=0;
   readonly mode:Mode;
@@ -171,7 +175,7 @@ class Call {
       });
       else if(voice&&!this.cloud?.voices?.[agent])void this.nativePcm(voice,"Ready.").catch(()=>{});
     }
-    this.meterTimer=window.setInterval(()=>{
+    this.reportFrame=()=>{
       const first=this.captions&&!this.captions.visible;
       if(this.captions?.advance(this.audio.currentTime)){
         voiceTelemetry.dispatchEvent(new Event("caption"));
@@ -183,12 +187,14 @@ class Call {
       const speakingState=this.playing.size?"speaking":this.speaking&&this.decoding?"transcribing":
         this.speaking?"listening":this.current||this.room?.thinking?"thinking":"listening";
       voiceTelemetry.dispatchEvent(new CustomEvent("frame",{detail:{callMode:this.mode,activeSpeaker:speaker??null,
-        status:this.retryStt===this.version&&this.decoding?"RETRYING SPEECH":
+        status:this.retryStt===this.version&&this.decoding?
+          (this.recognition?.reason==="commit-timeout"?"RECONNECTING MIC":"RETRYING SPEECH"):
           this.current&&this.voiceState?.id===this.current?this.voiceState.status:
           !this.muted&&speakingState==="listening"?"LISTENING":"",
         floorQueue:this.room?.floorQueue??[],readyAt,speakingState,retry:!this.speaking&&performance.now()<this.retryUntil,
         rms:{...amplitudes,you:this.muted?0:this.micLevel}}}));
-    },50);
+    };
+    this.meterTimer=window.setInterval(this.reportFrame,50);
     if(this.room)this.update(this.room);
   }
   async nativePcm(voice:string,text:string){
@@ -199,7 +205,7 @@ class Call {
     return Float32Array.from(samples,x=>x/32768);
   }
   async synthesize(seat:Seat,voice:string){
-    const {id}=seat,text=spoken(seat.text);
+    const {id}=seat,text=spoken(seat.text,Infinity);
     const clauses=text.split(/(?<=[,;:!?.])\s+/);
     let warm:Promise<Float32Array|undefined>|undefined,reason="voice-unavailable";
     const remote=this.cloud?.voices?.[seat.agent];
@@ -287,7 +293,8 @@ class Call {
         return;
       }
       if(!spoken(turn.text))return this.failAudio(turn.id,"No speakable text");
-      this.captions=new CallCaptions(turn.id,spoken(turn.text));
+      this.partial=turn.streaming?{text:turn.text,waiting:false}:undefined;
+      this.captions=new CallCaptions(turn.id,spoken(turn.text,Infinity));
       const staged=this.staged;
       this.staged=undefined;
       if(staged?.id===turn.id){
@@ -296,6 +303,7 @@ class Call {
         if(staged.done)this.finishAudio(turn.id);
       }else {staged?.controller?.abort();void this.synthesize(turn,voice);}
     }
+    if(this.partial?.waiting && this.current===turn.id)this.finishAudio(turn.id);
     const next=room.upcoming;
     const nextVoice=next && playbackVoice(next.agent,next.voiceId);
     if(this.staged&&this.staged.id!==next?.id){this.staged.controller?.abort();this.staged=undefined;}
@@ -305,6 +313,19 @@ class Call {
     }
   }
   finishAudio(id:string){
+    const part=this.partial,turn=this.room?.turn;
+    if(part&&turn?.id===id&&this.current===id){
+      // Drain each clause once in audio order, even if the bridge coalesced updates.
+      const extra=turn.text.startsWith(part.text)?turn.text.slice(part.text.length).trim():"";
+      if(extra){
+        part.waiting=false;part.text=turn.text;
+        if(this.captions)this.captions.text=turn.text;
+        void this.synthesize({...turn,text:extra},turn.voiceId);
+        return;
+      }
+      if(turn.streaming){part.waiting=true;return;}
+      this.partial=undefined;
+    }
     this.complete=id;
     if(!this.playing.size)this.release(id);
   }
@@ -372,6 +393,7 @@ class Call {
       .catch(()=>{if(onset)this.close("Floor unavailable");});
   }
   cut(){
+    this.partial=undefined;
     this.captions=undefined;
     clearTimeout(this.timer);
     clearTimeout(this.playbackTimer);
@@ -437,7 +459,7 @@ class Call {
       const remote=this.recognition;
       const transcript=remote?remote.finish().then(text=>{
         if(text!==undefined || !remote.reason || live!==this || id!==this.version)return text;
-        this.retryStt=id;backend="whisper";return local();
+        this.retryStt=id;backend="whisper";this.reportFrame?.();return local();
       }):local();
       void transcript.then(value=>{
         if(live===this)report();

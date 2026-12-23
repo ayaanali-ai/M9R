@@ -18,7 +18,7 @@ export { validateClaudeResumeSessionId } from "./claude-session-id-core";
 export type LiveEvent =
   | { kind: "init"; sessionId: string }
   | { kind: "tool"; name: string; summary: string }
-  | { kind: "text"; text: string }
+  | { kind: "text"; text: string; delta?:true }
   | { kind: "result"; text: string; turns: number; costUsd: number; reportedCostUsd?: number; isError: boolean; usage?:ReportedTurnUsage|null; sessionId?: string };
 
 export type LiveStatus = "starting" | "idle" | "working" | "exited";
@@ -80,6 +80,11 @@ export function parseStreamLine(line: string): LiveEvent[] {
     return [];
   }
   if (event.type === "system" && event.subtype === "init" && typeof event.session_id === "string") return [{ kind: "init", sessionId: event.session_id }];
+  if (event.type === "stream_event" && !event.parent_tool_use_id) {
+    const part=event.event as {type?:unknown;delta?:{type?:unknown;text?:unknown}}|undefined;
+    if(part?.type==="content_block_delta"&&part.delta?.type==="text_delta"&&typeof part.delta.text==="string")
+      return [{kind:"text",text:part.delta.text,delta:true}];
+  }
   if (event.type === "assistant") {
     const content = ((event.message as { content?: unknown } | undefined)?.content ?? []) as Array<Record<string, unknown>>;
     const out: LiveEvent[] = [];
@@ -138,6 +143,7 @@ export const encodeControlRequest = (requestId: string, request: Record<string, 
 export const encodeUserMessage = (text: string): string => `${JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "text", text }] } })}\n`;
 
 export interface LiveLaunchConfig {
+  partialMessages?:boolean;
   cwd: string;
   profile: "web-only" | "hands";
   mcpConfigPath: string;
@@ -167,6 +173,7 @@ export function buildClaudeLiveArgs(config: LiveLaunchConfig): string[] {
   const allowed = ["mcp__m9r", ...(config.allowedTools ?? [])];
   return [
     "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+    ...(config.partialMessages?["--include-partial-messages"]:[]),
     "--strict-mcp-config", "--mcp-config", config.mcpConfigPath,
     "--setting-sources", "project",
     "--no-chrome",

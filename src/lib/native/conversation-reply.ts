@@ -13,7 +13,7 @@ export function conversationPrompt(handle: string, instruction: string): string 
 // Only consume a leading roster. Mentions inside the question are context.
 export function address(text:string, roster:string[]){
   const source=text.trim().replace(/\bcode x\b/gi,"codex").replace(/\bopen code\b/gi,"opencode");
-  const tokens=[...source.matchAll(/[^\s,&:!?.]+/g)];
+  const tokens=[...source.matchAll(/[^\s,&:!?.…]+/g)];
   const words=tokens.map(t=>t[0].toLowerCase());
   for(let i=0;i<3 && words[0]==="no";i++)words.shift();
   if(words.slice(0,4).join(" ").replace("’","'")==="don't worry about that")words.splice(0,4);
@@ -23,6 +23,8 @@ export function address(text:string, roster:string[]){
     else break;
   }
   const names=new Set<string>();
+  const redirect=words[0]==="wait" && words[1]==="actually" && words.length>2;
+  if(redirect)words.splice(0,2);
   while(words.length){
     let word=words[0]!.replace(/^@/,"");
     if(word==="cloud"||word==="clawed")word="claude";
@@ -32,7 +34,8 @@ export function address(text:string, roster:string[]){
     if(words[0]==="and")words.shift();
   }
   const groupQuestion=!names.size&&["can you guys tell me","could you guys tell me","can you both tell me"].includes(words.slice(0,5).join(" "))&&words.length>5;
-  return {names:[...names],groupQuestion,rest:words.join(" "),instruction:names.size&&words.length?source.slice(tokens.at(-words.length)!.index):undefined};
+  const body=words.length?source.slice(tokens.at(-words.length)!.index):undefined;
+  return {names:[...names],groupQuestion,rest:words.join(" "),instruction:names.size?body:redirect?"Actually, "+body:undefined};
 }
 
 // A question with a vocative, a standalone handle or a closed handoff phrase.
@@ -176,14 +179,27 @@ function ownWords(raw: string, self: string, roster: Set<string>): string {
     ? text.slice(0, from) + text.slice(from + 6 + signature.length) : text;
 }
 
-/** Conversation drafts have no reliable speaker boundaries until completion. */
-export function conversationReply(handle: string, peers: string[]) {
+// Only append-only speech can publish a prefix. Snapshot replacements, scripts
+// and structured replies must wait for final attribution and routing.
+export function conversationReply(handle: string, peers: string[], clause?:(text:string)=>void) {
   const roster = new Set([handle, ...peers].map(name => name.toLowerCase()));
-  let draft = "";
+  let draft = "",sent="";
   return {
     preview:()=>ownWords(draft,handle.toLowerCase(),roster),
     append(event: Extract<ManagedProviderEvent, { kind: "text" }>) {
       draft = (event.delta ? draft + event.text : event.text).slice(0, 32_768);
+      if(!event.delta)clause=undefined;
+      if(!clause || sent.length>=500 || draft.length>1200)return;
+      const plain=draft.split(/[{`[<]|(?:^|\n)\s*@/,1)[0]!.trim();
+      if(!plain || plain.includes("\n") || /(?:^|\s)@|:\s|\b(?:https?|[a-z]):|[\\/]/i.test(plain))return;
+      if(ownWords(plain,handle.toLowerCase(),roster)!==plain)return;
+      const text=spoken(plain,Infinity);
+      if(!text.startsWith(sent))return;
+      const rest=text.slice(sent.length).trimStart();
+      const boundary=rest.match(/^.*?[.!?](?=\s|$)/u)?.[0]??rest.match(/^(?:\S+\s+){11}\S+(?=\s)/u)?.[0];
+      if(!boundary || /\b(?:Mr|Dr|Mrs|Ms|vs|e\.g|i\.e|\d+)\.$/i.test(boundary))return;
+      sent=text.slice(0,text.length-rest.length+boundary.length);
+      clause(sent);
     },
     finish(event: Extract<ManagedProviderEvent, { kind: "result" }>) {
       const text = ownWords(event.text.trim() || draft, handle.toLowerCase(), roster);

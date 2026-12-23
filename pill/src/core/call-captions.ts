@@ -8,7 +8,7 @@ export class CallCaptions {
   private index=0;
   visible="";
   readonly id:string;
-  readonly text:string;
+  text:string;
   constructor(id:string,text:string){this.id=id;this.text=text;}
 
   schedule(start:number,duration:number,phrase?:string,alignment?:Alignment){

@@ -2,6 +2,7 @@ import type { ManagedProviderConnection, ManagedProviderConnectionProfile as Pro
 import type { ManagedProviderOwnerConnectionContext as Context } from "./managed-provider-owner";
 import { conversationPrompt, conversationReply } from "./conversation-reply";
 import {speechTiming} from "./latency-telemetry";
+import {randomUUID} from "node:crypto";
 
 // Never copy the desktop session, its MCP configuration or its launch credentials.
 export function asideContext(original:Context,id:string):Context {
@@ -15,7 +16,14 @@ export function asideContext(original:Context,id:string):Context {
 // An overlapping voice answer owns only this transport. It never enters the
 // desktop dispatcher, changes its generation or settles its work receipt.
 export function voiceAsides(open:(profile:Profile,id:string)=>Promise<ManagedProviderConnection>){
+  type Slot={connection:ManagedProviderConnection; generation:number; board?:string};
+  const slots=new Map<string,Slot>();
   const active=new Map<string,{id:string;cancel:()=>void;done:Promise<void>}>();
+  function retire(handle:string){
+    const slot=slots.get(handle);
+    slots.delete(handle);
+    return slot?.connection.stop().catch(()=>undefined);
+  }
   function cancel(handle:string,id?:string){
     const turn=active.get(handle);
     if(!turn||id&&turn.id!==id)return false;
@@ -23,29 +31,42 @@ export function voiceAsides(open:(profile:Profile,id:string)=>Promise<ManagedPro
   }
   function start(profile:Profile,id:string,requestId:string,peers:string[],prompt:()=>string|undefined,
     settle:(state:"completed"|"canceled"|"uncertain")=>Promise<unknown>,
-    emit:(text:string,isError:boolean)=>void){
+    emit:(text:string,isError:boolean)=>void,board:()=>string,onClause?:(id:string,text:string)=>void){
     const {handle}=profile;
     cancel(handle);
     const control=new AbortController();
-    let connection:ManagedProviderConnection|undefined,stopping:Promise<void>|undefined;
-    const stop=()=>connection&&(stopping??=connection.stop().catch(()=>undefined));
-    const abort=()=>{control.abort();void stop();};
+    let stopping:Promise<void>|undefined;
+    const abort=()=>{if(!control.signal.aborted){control.abort();stopping=retire(handle);}};
     const timeout=setTimeout(abort,30000);
     const current=()=>!control.signal.aborted&&prompt();
-    const done=(async()=>{
+    const done=Promise.resolve().then(async()=>{
       let state:"completed"|"canceled"|"uncertain"="uncertain";
       try{
         speechTiming(requestId,"queue_exit",id);
-        connection=await open(profile,id);
+        let slot=slots.get(handle);
+        if(slot && (!slot.connection.readiness().healthy || slot.connection.status().generation!==slot.generation
+          || slot.connection.profile.model!==profile.model || slot.connection.profile.effort!==profile.effort)){
+          await retire(handle);
+          slot=undefined;
+        }
         if(!current())return;
-        const {generation}=await connection.start();
+        if(!slot){
+          const connection=await open(profile,"aside-"+randomUUID());
+          if(!current()){await connection.stop();return;}
+          slot={connection,generation:0};
+          slots.set(handle,slot);
+          slot.generation=(await connection.start()).generation;
+        }
+        const {connection,generation}=slot;
         const question=current();
-        if(!question)return;
-        const reply=conversationReply(handle,peers);
+        if(!question||slots.get(handle)!==slot||connection.status().generation!==generation)return;
+        const rows=board();
+        const delta=rows===slot.board?"unchanged":rows;
+        const reply=conversationReply(handle,peers,onClause&&((text)=>onClause(id,text)));
         let first=true;
-        for await(const event of connection.send({taskId:id,connectionId:id,handle,provider:profile.provider,
-          cwd:profile.cwd,generation,prompt:conversationPrompt(handle,question)})){
-          if(!current())return;
+        for await(const event of connection.send({taskId:id,connectionId:connection.profile.connectionId,handle,provider:profile.provider,
+          cwd:profile.cwd,generation,prompt:conversationPrompt(handle,question+"\nWorkspace delta (status only): "+delta)})){
+          if(!current()||slots.get(handle)!==slot||connection.status().generation!==generation)return;
           if(first&&(event.kind==="text"||event.kind==="result")){first=false;speechTiming(requestId,"first_provider_event",id);}
           if(event.kind==="text")reply.append(event);
           if(event.kind==="tool")throw Error("Unexpected tool in a conversation");
@@ -53,22 +74,27 @@ export function voiceAsides(open:(profile:Profile,id:string)=>Promise<ManagedPro
           const result=reply.finish(event);
           if(result.isError)break;
           state="completed";
+          slot.board=rows;
           emit(result.text,false);
           return;
         }
       }finally{
         clearTimeout(timeout);
-        if(active.get(handle)?.id===id)active.delete(handle);
+        if(active.get(handle)?.id===id){
+          active.delete(handle);
+          if(state!=="completed")stopping??=retire(handle);
+        }
         if(state!=="completed"){
           if(!current())state="canceled";
           else emit("I couldn't finish that answer. Your desktop work is still separate.",true);
         }
-        await Promise.all([settle(state),stop()]);
+        await Promise.all([settle(state),stopping]);
       }
-    })().catch(error=>console.warn("[voice-aside]",error instanceof Error?error.name:"failed"));
+    }).catch(error=>console.warn("[voice-aside]",error instanceof Error?error.name:"failed"));
     active.set(handle,{id,cancel:abort,done});
   }
   return {start,cancel,async close(){
-    await Promise.all([...active.values()].map(turn=>{turn.cancel();return turn.done;}));
+    const pending=[...active.values()].map(turn=>{turn.cancel();return turn.done;});
+    await Promise.all([...pending,...[...slots.keys()].map(retire)]);
   }};
 }

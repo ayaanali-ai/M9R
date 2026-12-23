@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { mkdtempSync, rmSync as removePath } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -245,6 +248,67 @@ for (const initiallyBusy of [false, true]) {
     }
   });
 }
+
+test("8I two busy questions reuse one tool-free provider PID and connection until hang-up",async()=>{
+  const queued:string[]=[],atClause:number[]=[];
+  const root=mkdtempSync(join(tmpdir(),"m9r-call-")),store=createLocalStore(root),
+    ui=createWebUiBridge({voiceLog:line=>{if(line.includes('"turn_queued"'))queued.push(line);}});
+  const children:ReturnType<typeof spawn>[]=[], identities:{osPid:number;redactedConnId:string}[]=[], prompts:string[]=[];
+  const edit:ReturnType<typeof gatedConnection>[]=[];
+  const owner=createManagedProviderOwner({storeRoot:root,repoRoot:root,brokerPort:0,store,env:{},onEvent:ui.onSessionEvent,
+    agents:[{handle:"codex",provider:"codex",folder:root}],
+    createConnection(profile,context){
+      const peer=gatedConnection(profile);
+      if(!edit.length){edit.push(peer);return peer.connection;}
+      assert.equal(context.token,"");assert.equal(context.environment.M9R_WEB_BROKER_PORT,undefined);
+      // Isolated echo process in place of a provider. No CLI, desktop or credentials.
+      const child=spawn(process.execPath,["-e","process.on('message',()=>process.send(process.pid))"],
+        {cwd:root,env:{NODE_ENV:"test"},stdio:["ignore","ignore","ignore","ipc"],windowsHide:true});
+      children.push(child);
+      peer.connection.stop=async()=>{if(child.connected)child.disconnect();};
+      peer.connection.send=async function*(task){
+        const response=once(child,"message");
+        child.send("ping");
+        const [osPid]=await response;
+        identities.push({osPid,redactedConnId:createHash("sha256").update(task.connectionId).digest("hex").slice(0,12)});
+        prompts.push(task.prompt);
+        yield {kind:"text",delta:true,text:"Ready."};
+        atClause.push(queued.length);
+        yield {kind:"result",text:'Ready. {"kind":"answer"}',isError:false};
+      };
+      return peer.connection;
+    }});
+  ui.attachSessions(owner);
+  const ask=(text:string)=>ui.handleExtensionMessage({type:"ui-command",text,requestId:text,context:{}});
+  try{
+    ask("@codex edit the disposable release note.");
+    await waitForOwnerTurn(()=>!!edit[0]?.sent.length);
+    ui.voice({mode:"solo",members:["codex"]});
+    for(const question of ["Codex, what is a canary rollout?","Codex, why use it?"]){
+      ask(question);
+      await waitForOwnerTurn(()=>!!ui.snapshot().voice?.turn);
+      ui.voice({release:ui.snapshot().voice!.turn!.id});
+    }
+    assert.equal(identities.length,2);
+    assert.deepEqual(identities[1],identities[0]);
+    assert.deepEqual(atClause,[1,2]);assert.equal(queued.length,2);
+    assert.doesNotMatch(queued.join(" "),/nextSpeaker|kind/);
+    assert.match(prompts[0]!,/Workspace delta.*working/);
+    assert.match(prompts[1]!,/Workspace delta.*unchanged/);
+    assert.equal(children[0]!.connected,true);
+    ui.voice({mode:"off"});
+    await waitForOwnerTurn(()=>children.every(child=>child.exitCode!==null));
+    assert.equal(owner.snapshot()[0]?.activeTaskId,edit[0]!.sent[0]!.taskId);
+  }finally{
+    await Promise.all(children.map(async child=>{
+      if(child.exitCode!==null||child.signalCode!==null)return;
+      const exit=once(child,"exit");
+      if(child.connected)child.disconnect();
+      await exit;
+    }));
+    edit[0]?.release();ui.close();await owner.shutdown();store.close();rmSync(root,{recursive:true,force:true});
+  }
+});
 
 test("8H a busy voice peer answers on the floor before its independent desktop receipt",async()=>{
   const root=mkdtempSync(join(tmpdir(),"m9r-aside-")),store=createLocalStore(root),ui=createWebUiBridge();

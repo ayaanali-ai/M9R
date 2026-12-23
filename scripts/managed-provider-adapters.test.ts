@@ -96,6 +96,23 @@ test("Claude reports its own live model catalog and switches models on the runni
   await connection.stop();
 });
 
+test("8I Claude streams only conversational text deltas before the terminal result",async()=>{
+  const fake=fakeClaude(["default"]);
+  let flags:string[]=[];
+  const connection=createClaudeManagedProviderConnection({profile:{...profile(),handle:"claude",provider:"claude-code"},
+    mcpConfigPath:"fixture",environment:{},spawn:(_,args)=>{flags=args;return fake.child as never;}});
+  try{
+    const ready=await connection.start();
+    const stream=connection.send({...connection.profile,taskId:"conversation-check",generation:ready.generation,prompt:"How?"})[Symbol.asyncIterator]();
+    await stream.next();await stream.next();
+    for(const type of ["thinking_delta","text_delta"])fake.child.stdout.emit("data",JSON.stringify({
+      type:"stream_event",event:{type:"content_block_delta",delta:{type,text:type==="text_delta"?"Ready.":"Private."}}})+"\n");
+    fake.child.stdout.emit("data",JSON.stringify({type:"result",result:"Ready."})+"\n");
+    assert.deepEqual((await stream.next()).value,{kind:"text",delta:true,text:"Ready."});
+    assert.ok(flags.includes("--include-partial-messages"));
+  }finally{await connection.stop();}
+});
+
 test("Claude keeps its owned process alive after completed messages", async () => {
   const fake = fakeClaude(["default"]);
   let launches = 0;

@@ -414,6 +414,7 @@ class ClaudeManagedProviderConnection extends ManagedProviderConnectionBase {
         config: {
           cwd: this.profile.cwd,
           profile: this.options.profileMode ?? "web-only",
+          partialMessages:true,
           mcpConfigPath: this.options.mcpConfigPath,
           command: this.options.command,
           model: this.selectedModel ?? this.options.model ?? this.profile.model,
@@ -441,7 +442,9 @@ class ClaudeManagedProviderConnection extends ManagedProviderConnectionBase {
             return;
           }
           if (event.kind === "tool") this.queue?.push({ kind: "tool", name: event.name, summary: event.summary });
-          else if (event.kind === "text") this.queue?.push({ kind: "text", text: event.text });
+          else if (event.kind === "text") {
+            if(!event.delta || this.activeTaskId?.startsWith("conversation-"))this.queue?.push(event);
+          }
           else if (event.kind === "result") {
             // Claude's stream-json process initializes on the first user
             // message. An eager M9R-owned process is therefore live before
