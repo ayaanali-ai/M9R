@@ -84,8 +84,8 @@ async function main() {
     openIdentity(id) { if (id) State.setFocus(id); },
     closeIdentity() {},
     decide() {},
-    async send(text, recipients) {
-      const reply = await transport.send(text, recipients);
+    async send(text, recipients,id) {
+      const reply = await transport.send(text, recipients,id);
       return reply;
     },
     canAllowForADay() { return false; },

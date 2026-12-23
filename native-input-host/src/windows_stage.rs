@@ -405,9 +405,9 @@ pub fn handle_desktop_stage_request_with_drag_progress(value: &Value, _progress:
         },
         #[cfg(windows)]
         Some("sendText") => match platform::send_text(value) {
-            Ok(()) => input_dispatch_success(
+            Ok(route) => input_dispatch_success(
                 request_id,
-                "send-input-unicode-text",
+                route,
                 value,
                 crate::InputDispatchState::Dispatched,
             ),
@@ -419,9 +419,9 @@ pub fn handle_desktop_stage_request_with_drag_progress(value: &Value, _progress:
         // `platform::send_text_to_window` and `win32::post_text_to_window`.
         #[cfg(windows)]
         Some("sendTextToWindow") => match platform::send_text_to_window(value) {
-            Ok(()) => input_dispatch_success(
+            Ok(route) => input_dispatch_success(
                 request_id,
-                "wm-char-post-message",
+                route,
                 value,
                 crate::InputDispatchState::Dispatched,
             ),
@@ -2116,7 +2116,7 @@ pub(crate) mod platform {
         value.get("delayMs").and_then(|n| n.as_u64()).unwrap_or(8).clamp(8, limit.min(200)) as u32
     }
 
-    pub(super) fn send_text(value: &serde_json::Value) -> Result<(), crate::InputDispatchError> {
+    pub(super) fn send_text(value: &serde_json::Value) -> Result<&'static str, crate::InputDispatchError> {
         let (pid, handle) = super::parse_window_identity(value)?;
         let text = value
             .get("text")
@@ -2131,7 +2131,7 @@ pub(crate) mod platform {
         // window side effect, so malformed text cannot steal focus and then
         // fail without dispatching input.
         require_real_foreground(pid, handle)?;
-        crate::win32::send_unicode_text(text, typing_pace(value, text), || require_real_foreground(pid, handle).is_ok())
+        crate::win32::text_delivery::foreground(handle,pid,text,typing_pace(value,text),process_image_identity(pid).is_some_and(|p|p.name.eq_ignore_ascii_case("notepad.exe")),||require_real_foreground(pid,handle).is_ok())
     }
 
     /// Types literal text into one specific window via `WM_CHAR` messages
@@ -2143,7 +2143,7 @@ pub(crate) mod platform {
     /// cannot be used to post text into an unrelated window.
     pub(super) fn send_text_to_window(
         value: &serde_json::Value,
-    ) -> Result<(), crate::InputDispatchError> {
+    ) -> Result<&'static str, crate::InputDispatchError> {
         let (pid, handle) = super::parse_window_identity(value)?;
         let window = validate_window(pid, handle)?;
         let text = value
@@ -2155,7 +2155,7 @@ pub(crate) mod platform {
                 "invalid input text",
             ));
         }
-        crate::win32::post_text_to_window(window as usize, text, typing_pace(value, text))
+        crate::win32::post_text_to_window(window as usize, pid, text, typing_pace(value, text),process_image_identity(pid).is_some_and(|p|p.name.eq_ignore_ascii_case("notepad.exe")),||true)
     }
 
     pub(super) fn post_close_window(

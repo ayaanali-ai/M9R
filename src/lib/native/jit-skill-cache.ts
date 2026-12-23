@@ -19,13 +19,34 @@ export function videoQuery(steps:object[]):string|undefined{
   return q;
 }
 
-type Intent={goal:string;handle:string;sessionId?:string};
-type Entry={verifiedPage?:{session?:string;query:string;url:string};key:string;generation?:string;canceled?:boolean};
+type Target={pid:number;windowId:string;processGeneration:string};
+type Page=Pick<Target,"pid"|"windowId">&{watchId?:string};
+type Intent={goal:string;handle:string;sessionId?:string;target?:Target;front?:Page};
+type Entry={verifiedPage?:{session?:string;query:string;url:string;target?:Target;watchId?:string};key:string;generation?:string;canceled?:boolean};
 const recent=new Map<string,Entry>();
 const owner=(root:string,handle:string)=>root+"\0"+handle;
 type Evidence={ok:boolean;watchUrl?:unknown;timings?:unknown};
 type Saved={version:2;skills:Record<string,{generation:string;steps:Reflex["steps"]}>};
 const edits=new Map<string,Promise<void>>();
+
+// A pre-turn hint only. No cached text, coordinates or authority reach the
+// provider. Admission checks the actual attachment again under the write fence.
+export function earlySkill(root:string,intent:Intent,front?:Page){
+  const entry=recent.get(owner(root,intent.handle)),page=entry?.verifiedPage,target=page?.target;
+  if(!page||!entry||entry.canceled||!target||!page.session)return;
+  const clean=(s:string)=>s.trim().toLowerCase().replace(/[.!]$/,"");
+  let goal=clean(intent.goal.split("\n")[0]!);
+  for(const prefix of [intent.handle+", ","@"+intent.handle+" ",intent.handle+" "])
+    if(goal.startsWith(prefix)){goal=goal.slice(prefix.length);break;}
+  const q=clean(page.query);
+  if(!front||!page.watchId||front.watchId!==page.watchId||front.pid!==target.pid||
+    front.windowId!==target.windowId||intent.sessionId!==page.session||
+    !["play the latest video from "+q,"play the latest "+q+" video","play "+q+"'s latest video"].includes(goal)){
+    delete entry.verifiedPage;
+    return;
+  }
+  return "Verified same-window latest video routine available. Use one m9r_computer_program with a YouTube search URL for the requested creator and playFirstVideo freshness latest. M9R rechecks the page before using the channel shortcut.";
+}
 function change(file:string,action:(db:Saved)=>boolean){
   const done=(edits.get(file)??Promise.resolve()).catch(()=>undefined).then(async()=>{
     const db=await read(file);
@@ -87,8 +108,15 @@ export async function prepareSkill(root:string,plan:Reflex,context?:Intent){
     }
     return false;
   });
-  const steps=hit?compiled.slice():plan.steps.slice();
   const page=previous?.verifiedPage;
+  if(context?.target){
+    const {target,front}=context,prior=page?.target;
+    hit=hit&&!!prior&&!!front&&!!page?.watchId&&front.watchId===page.watchId&&
+      target.pid===prior.pid&&front.pid===prior.pid&&front.windowId===prior.windowId&&
+      target.windowId===prior.windowId&&target.processGeneration===prior.processGeneration&&
+      page.session===context.sessionId&&page.query===query&&previous?.generation===entry.generation&&!previous?.canceled;
+  }
+  const steps=hit?compiled.slice():plan.steps.slice();
   const direct=hit && latest && previous && previous.generation===entry.generation && !previous.canceled
     && page && page.session===context?.sessionId && page.query===query ? page.url : undefined;
   steps[steps.length-2]={navigate:direct??results+new URLSearchParams({q:query}).toString().slice(2)};
@@ -115,7 +143,8 @@ export async function prepareSkill(root:string,plan:Reflex,context?:Intent){
     const evidence=reply.timings as Record<string,unknown>|undefined;
     if(good && latest && typeof evidence?.channelPage==="string" && evidence.channelPage===evidence.channel+"/videos"
       && /^https:\/\/www\.youtube\.com\/@[\w.-]+\/videos$/.test(evidence.channelPage))
-      entry.verifiedPage={session:context?.sessionId,query,url:evidence.channelPage};
+      entry.verifiedPage={session:context?.sessionId,query,url:evidence.channelPage,
+        target:context?.target,watchId:String(evidence.selectedId)};
     if(!good && !hit)return;
     await change(file,db=>{
       if(!good || entry.canceled){

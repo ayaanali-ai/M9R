@@ -1180,13 +1180,14 @@ fn plain_id(s: &str) -> bool {
 /// recipient selection and the managed provider lifecycle; the pill never
 /// parses mentions or launches a provider-specific route itself.
 #[tauri::command]
-async fn send_message(text: String, recipients: Option<Vec<String>>) -> Result<String, String> {
+async fn send_message(text: String, recipients: Option<Vec<String>>, utterance_id: Option<String>) -> Result<String, String> {
     if text.trim().is_empty() || text.chars().count() > 4000 {
         return Err("That message is empty or too long.".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
         let mut args = vec!["pill-send".to_string(), text.clone()];
-        let mut body = serde_json::json!({ "text": text, "context": {}, "requestId": pill_request_id() });
+        let id=utterance_id.filter(|v|v.len()==42 && v.starts_with("voice-") && v[6..].bytes().all(|b|b.is_ascii_hexdigit()||b==b'-'));
+        let mut body = serde_json::json!({ "text": text, "context": {}, "requestId": id.unwrap_or_else(pill_request_id) });
         if let Some(handles) = recipients.filter(|handles| !handles.is_empty()) {
             args = vec!["pill-send-to".into(), handles.join(","), args[1].clone()];
             body["recipients"] = serde_json::json!(handles);

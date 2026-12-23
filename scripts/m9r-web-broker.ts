@@ -8,7 +8,7 @@
  * (nativeDesktopRoute) against the owner's own signed-in window.
  */
 import {ownerReflex} from "@/lib/native/local-reflexes";
-import {correctVideo} from "@/lib/native/jit-skill-cache";
+import {correctVideo,earlySkill} from "@/lib/native/jit-skill-cache";
 import { elevenVoice } from "../src/lib/native/eleven-voice";
 import { readFile } from "node:fs/promises";
 import { createBrokerHealthSampler } from "@/lib/native/broker-runtime-health";
@@ -312,7 +312,9 @@ async function main(): Promise<void> {
   eyes.follow();
   const providerSessions = createManagedProviderOwner({
     clearAnnotations:ui.clearAnnotations,
-    worldHeader: () => "Use live UIA labels directly in m9r_computer_program when sufficient. Owner role assignments (agent to role) "+JSON.stringify(ui.roles())+"\n"+eyes.foreground.header(ui.currentAnnotations()),
+    worldHeader: intent => [earlySkill(root,intent,eyes.foreground.snapshot().window),
+      "Use live UIA labels directly in m9r_computer_program when sufficient. Owner role assignments (agent to role) "+JSON.stringify(ui.roles()),
+      eyes.foreground.header(ui.currentAnnotations())].filter(Boolean).join("\n"),
     agents: config.agents, storeRoot: root, repoRoot: projectRoot, brokerPort: broker.port,
     store, env: managedEnvironment, synthesizeOwnerWorkflow: workflowSynthesis, runtimeBuildFingerprint, verifiedRuntimeBuildId, onEvent: (event) => ui.onSessionEvent(event),
     onProviderStart: (line) => { process.stderr.write(`${line}\n`); },

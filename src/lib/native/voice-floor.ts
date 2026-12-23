@@ -1,9 +1,10 @@
 import { spoken, voiceFor } from "./voice-identity";
 import {address,discussion,handoff,readReply,type Reply} from "./conversation-reply";
 import {localIntent} from "./local-reflexes";
+import {speechId} from "./latency-telemetry";
 
 type Turn={id:string;agent:string;text:string};
-type Queued=Turn & {voiceId:NonNullable<ReturnType<typeof voiceFor>>;taskId?:string};
+type Queued=Turn & {voiceId:NonNullable<ReturnType<typeof voiceFor>>;taskId?:string;utteranceId?:string};
 const maxTurns=1+4; // owner reply, then at most four passes
 type Pending={agent:string;parent:string;huddle?:string[];ack?:string;stages?:number;taskId?:string;earlyFailure?:string;canceled?:boolean;early?:Map<string,()=>void>};
 type Handoff=(agent:string,text:string,accepted:(id?:string)=>void,followup:boolean,current:()=>boolean)=>Promise<void>;
@@ -16,7 +17,7 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
   let user=false, muted=false;
   let vocative:{agent:string;until:number;started?:boolean}|undefined;
   const queue:Queued[]=[];
-  let room:ReturnType<typeof discussion>|undefined;
+  let room:(ReturnType<typeof discussion>&{utteranceId?:string})|undefined;
   let party:string[]|undefined, send:Handoff|undefined;
   const jobs=new Map<string,Pending>();
   const first=()=>jobs.values().next().value;
@@ -121,11 +122,11 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
       if(jobs.get(agent)===job){jobs.delete(agent);if(!queue.length)watch();changed();}
     });
   }
- function runLocal(text:string,speechEnd?:unknown){
+ function runLocal(text:string,speechEnd?:unknown,utteranceId?:string){
    const name=localIntent(text);
    if(!local || !name)return false;
    const start=performance.now();
-   void local(name).catch(()=>false).then(ok=>log("local_command",{command:name,ok,
+   void local(name).catch(()=>false).then(ok=>log("local_command",{command:name,ok,utteranceId,speechEnd,
      endToEndMs:typeof speechEnd==="number"?Date.now()-speechEnd:null,elapsedMs:Math.round(performance.now()-start),turns:0})).catch(()=>undefined);
    return true;
  }
@@ -158,13 +159,20 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
       return true;
     }
     else if(typeof body.localFallback==="string" && members.includes(body.localFallback)){
-      log("tts_fallback",{agentId:body.localFallback,reason:"ElevenLabs unavailable, using local voice"});
+      log("tts_fallback",{agentId:body.localFallback,reason:typeof body.reason==="string"&&/^[a-z0-9-]{1,40}$/.test(body.reason)?body.reason:"unavailable"});
+      return true;
+    }
+    else if(body.feedback==="audio"||body.feedback==="caption"){
+      const current=queue[0];
+      if(!current||body.id!==current.id||!Number.isSafeInteger(body.at))return false;
+      log("utterance_timing",{stage:body.feedback,utteranceId:current.utteranceId,taskId:current.taskId,clientAt:body.at});
       return true;
     }
     else if(body.stt && typeof body.stt==="object"){
-      const {audioMs,elapsedMs,error,backend,fallbackReason}=body.stt as Record<string,unknown>;
+      const {audioMs,elapsedMs,error,backend,fallbackReason,utteranceId,speechEnd,commitAt}=body.stt as Record<string,unknown>;
       if(!Number.isFinite(audioMs)||!Number.isFinite(elapsedMs))return false;
       log(typeof error==="string"?"stt_failed":"stt_completed",{audioMs,elapsedMs,
+        utteranceId:speechId(utteranceId),speechEnd:Number.isSafeInteger(speechEnd)?speechEnd:undefined,commitAt:Number.isSafeInteger(commitAt)?commitAt:undefined,
         backend:backend==="scribe"?"scribe":"whisper",
         fallbackReason:typeof fallbackReason==="string"&&["token","connect-timeout","commit-timeout","remote-error","disconnected"].includes(fallbackReason)?fallbackReason:null,
         ...(typeof error==="string"?{error:error.slice(0,300)}:{})});
@@ -186,7 +194,7 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
         else vocative={...vocative,started:true,until:Date.now()+32000};
       }
       if(!body.user && !body.transcript && vocative?.started)vocative=undefined;
-      if(user && !body.user && !muted && !vocative && typeof body.transcript==="string" && runLocal(body.transcript,body.speechEnd)){
+      if(user && !body.user && !muted && !vocative && typeof body.transcript==="string" && runLocal(body.transcript,body.speechEnd,speechId(body.utteranceId))){
         user=false;changed();return "handled" as const;
       }
       user=body.user;
@@ -225,7 +233,7 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
       if(!text || text.length>160 || !/[.!?]$/.test(text))return;
       pending.ack=text;
       const id=taskId+"-ack";
-      queue.push({agent,id,text,voiceId,taskId});
+      queue.push({agent,id,text,voiceId,taskId,utteranceId:room?.utteranceId});
       log("turn_queued",{id,agentId:agent,voiceId,text,taskId});
       watch();changed();
     },
@@ -275,16 +283,17 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
       const discussion=["talk","discuss","debate","play"].includes(rest.split(" ")[0]!)||rest==="let's play";
       return {active, addressed:named.length>0||groupQuestion,discussion};
     },
-    start({active,addressed,discussion:debate,held}:{active:string[];addressed:boolean;discussion:boolean;held?:boolean},text:string,deliver:Handoff,work:boolean,source:{thread:Turn[];owner:Turn;roster:()=>string[];board:(id:string,party:string[])=>unknown}){
+    start({active,addressed,discussion:debate,held}:{active:string[];addressed:boolean;discussion:boolean;held?:boolean},text:string,deliver:Handoff,work:boolean,source:{thread:Turn[];owner:Turn;roster:()=>string[];board:(id:string,party:string[])=>unknown},requestId?:string){
       if(held)return;
       room=discussion(source.thread,source.owner,active,source.roster,jobs.size>0||queue.length>0,work?undefined:source.board);
+      room.utteranceId=speechId(requestId);
       if(work && ownerWork && ownerWork!==jobs.get(ownerWork.agent) && active.includes(ownerWork.agent))cancelJob(ownerWork);
       interrupt("floor.preempt",work && !!ownerWork && active.includes(ownerWork.agent));
       user=false;party=active;send=deliver;
       deadline=work?Infinity:Date.now()+75000;
       limit=debate?maxTurns:addressed?active.length:2;
       const invited=addressed&&!work?active:active.slice(0,1);
-      log("director_route",{nextSpeaker:active[0],party,reason:"user_selection"});
+      log("director_route",{nextSpeaker:active[0],party,reason:"user_selection",utteranceId:speechId(requestId),intent:work?"work":"conversation"});
       for(const agent of invited)wake(agent,text,work);
       changed();
     },
@@ -333,7 +342,7 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
         if(reply.kind==="resolved")queue.splice(1);
         const priority=room.priority(item.id);
         const index=queue.findIndex((q,i)=>i>0&&room!.priority(q.id)>priority);
-        queue.splice(index<0?queue.length:index,0,{...item,voiceId,taskId});
+        queue.splice(index<0?queue.length:index,0,{...item,voiceId,taskId,utteranceId:room.utteranceId});
         log("turn_queued",{id:item.id,agentId:item.agent,voiceId,text:item.text,taskId:taskId??null});
       }
       const stop=target==="user"?"user_handoff":count>=limit?"turn_limit":undefined;

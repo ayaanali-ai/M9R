@@ -273,7 +273,7 @@ export interface NativeWindowTextDispatchReceipt {
   /** Present only when the native helper explicitly reported a dispatch. */
   dispatchState?: "dispatched";
   /** Present only when the native route is the expected WM_CHAR message path. */
-  route?: "wm-char-post-message";
+  route?: "wm-char-post-message" | "rich-edit-replace-selection";
   /** True/false only when an explicit native target identity was returned and checked. */
   targetMatches?: boolean;
 }
@@ -1690,7 +1690,7 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
       && targetObject.pid === pid
       && typeof targetObject.windowId === "string"
       && targetObject.windowId === windowId;
-    const route = result.route === "wm-char-post-message" ? result.route : undefined;
+    const route = result.route === "wm-char-post-message" || result.route === "rich-edit-replace-selection" ? result.route : undefined;
     return {
       dispatchState: "dispatched",
       ...(route ? { route } : {}),

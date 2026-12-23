@@ -1468,3 +1468,33 @@ browser_plan.rs and youtube.rs +54/−12, plus tracker notes.
 5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
 
 `dev-tested` for the receipt correction. The installed physical outcomes and local evidence replay are separate. Keep the early receipt visible in demo readiness.
+
+### 8H · Execution and feedback
+
+1. Root cause (`file:line` and wrong assumption)
+
+At c3c1ef23, src/lib/native/cua-stage-driver.ts:4296,4330 used caret settings for delivery and native-input-host/src/win32.rs:678 paced individual UTF-16 units. Notepad on this machine reordered queued characters around Enter. Keep the throttle introduced for 7179dc8b with bounded bursts. Only identified Notepad RichEdit controls use acknowledged selection insertion. A timeout remains uncertain. The original target, foreground, readback and cancellation checks still apply.
+
+pill/src/core/eleven.ts:6–51 restarted a six-second timeout for Flash after dialogue. The first PCM now has one 2 s deadline across both, with a Windows first-clause head start and existing Kokoro warmup. A stream interrupted after playback never restarts its text. src/lib/native/managed-provider-owner.ts:1321 put speech behind unrelated work on the same connection. Overlapping conversational turns use an isolated provider transport with desktop credentials removed, under the existing floor and cancellation rules. It can incur provider startup time. Typed checkpoints are unchanged.
+
+src/lib/native/eyes-dispatch.ts:151 first consulted the verified skill after the cloud plan arrived. The broker now recognizes exact repeat requests before the initial prompt. Only a verified matching creator, session, current YouTube watch ID and same window qualify. Process generation is checked again at execution. This saves planning detours when used. It still requires a fenced provider plan. Missing evidence takes the ordinary path.
+
+2. Files changed + net lines added/deleted (`git diff --stat`)
+
+`git diff --stat c3c1ef23 HEAD` covers 39 files, +740/−176, net +564 across four fixes, tests and trackers. No dependency or ratchet increases.
+
+3. New regression test name + proof it failed before the fix
+
+Evidence under .workcache/cut8h. typing-red.log 0/2/0, “background text delivers through the WM_CHAR channel” and “owner-preview preserves the clicked HWND” both saw 48 instead of 8. voice-base.log 0/2/0, “8H timeout” missed its local buffer and “8H http-500” missed the cause. aside-red.log 0/1/0, “8H a busy voice peer answers on the floor” waited for the held edit. jit-red.log 0/1/0, “8H early video match” had no pre-turn matcher. trace-red.log 91/1/0, “resumed speech maintains Scribe continuity” had no utterance ID. The initial JIT typecheck caught optional previous-generation access. The corrected check passed.
+
+4. Exact commands run + exact pass/fail/skip counts
+
+- `npx tsc --noEmit -p .` after each change, `npm --prefix pill run typecheck` and `npm run check:guardrails` passed. `cargo test --manifest-path native-input-host/Cargo.toml -- text_delivery send_text_to_window text_line` 4/0/0. `cargo test --manifest-path native-input-host/Cargo.toml --lib early_watch_id` 1/0/0.
+- `npm run verify:push` passed with 308 lint warnings, 0 lint errors and 0 floating promises. Prefix each Node suite with `node --import ./scripts/register-alias.mjs --test --test-concurrency=1`. `scripts/notch-controls.test.mjs scripts/cua-stage-driver.test.ts scripts/windows-desktop-stage.test.ts` 205/0/0. `scripts/voice.test.ts` 92/0/0. `scripts/managed-provider-owner-queue.test.ts scripts/voice.test.ts` 141/0/0. `scripts/eyes.test.ts` 15/0/0. Final `scripts/voice.test.ts scripts/managed-provider-owner-queue.test.ts scripts/eyes.test.ts scripts/task-desktop-stage.test.ts` 257/0/0. These counts overlap.
+- `pwsh.exe -NoProfile -NonInteractive -File .workcache/cut8h/typing.ps1 before` and `after` ran the opt-in Rust test with independent UIA readback. 80 Unicode scalars, both newline forms. Old normal Chrome textarea 4087 ms and Notepad 4065 ms exact. Literal 48 ms Chrome 4935 ms, Notepad 4492 ms corrupt. One old normal Notepad trial and intermediate faster prototypes also failed. Final consecutive dispatches 467/456 and 444/240 ms respectively, all four exact. The longest wall time including witness was 607 ms.
+- `node --import ./scripts/register-alias.mjs .workcache/cut8h/fallback.mjs` simulated two silent sockets. 12016 to 2002 ms to fallback, HTTP 500 in 2 ms. `node .workcache/cut8h/side-setup.mjs` generated a local benchmark using the real broker and voice floor. `node --import ./scripts/register-alias.mjs --import ./.workcache/cut8h/pre.mjs .workcache/cut8h/side.ts` and the same without pre.mjs measured 1357 to 101 ms to the simulated Web Audio buffer start with work held for 1200 ms. Work was still active in the second case. No external provider or mic.
+- `node .workcache/cut8h/trace-setup.mjs` and `node --import ./scripts/register-alias.mjs .workcache/cut8h/trace.ts` 1/0/0. joined.log voice-b47b233a-4d91-4b81-b265-4d04a29b2d32 cumulative ms from last voiced frame to simulated STT commit 569, route 591, queue 596–601, first provider event 606, Web Audio scheduled 632, caption 633. Conversation had no tool or native effect. The first provider event is the adapter boundary. Wire arrival, speaker hardware and display scanout are unmeasured.
+
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
+
+`dev-tested`. Two approved paid runs consumed on 8G.1. Do not count the independent playback sample or local pre-roll regression as a third accurate live receipt. An unedited installed 3-agent run with real speech timing and a fresh PC are outstanding for 8J.

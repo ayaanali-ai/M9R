@@ -616,6 +616,7 @@ test("background text delivers through the WM_CHAR channel without touching real
     route: "wm-char-post-message", target: { pid: 4321, windowId: "4567" } } } });
 
   const proof = await driver.typeText("stage", "echo M9R_TERM_OK", identity, { deliveryMode: "background" });
+  assert.equal(nativeFixture(root).calls.find(c=>c.op==="sendTextToWindow")?.delayMs,8,"presentation speed must not throttle native delivery");
   assert.equal(proof.outcome.status, "unverifiable");
   assert.deepEqual(proof.outcome.dispatch, { channel: "wm-char", state: "dispatched",
     route: "wm-char-post-message", targetMatches: true },
@@ -646,6 +647,7 @@ test("owner-preview preserves the clicked HWND for the next native text step", a
   await driver.captureDesktop("preview", identity);
   await driver.clickDesktop("preview", 0, 0, identity);
   await driver.typeTextDesktop("preview", "hello", identity);
+  assert.equal(nativeFixture(root).calls.find(c=>c.op==="sendText"||c.op==="sendTextToWindow")?.delayMs,8,"exact-window delivery must use the bounded native pace");
   const ops = nativeFixture(root).calls.map((call) => String(call.op));
   assert.ok(ops.includes("postClickToWindow"));
   assert.ok(ops.includes("sendText"), "the click's exact HWND remains the target for subsequent typing");

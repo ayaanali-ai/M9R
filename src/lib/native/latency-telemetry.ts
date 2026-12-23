@@ -3,6 +3,19 @@
 export type LatencySampleKind = "dispatch_to_first_tool_event" | "dispatch_to_provider_terminal";
 export type LatencyTemperature = "cold" | "warm";
 
+export function speechId(id:unknown){
+  return typeof id==="string"&&/^voice-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id)?id:undefined;
+}
+
+// Task and run IDs remain the join keys for the existing durable stage timings.
+export function speechTiming(id:unknown,stage:string,taskId?:string,at=Date.now(),runId?:string){
+  const utteranceId=speechId(id);
+  if(!utteranceId)return;
+  try{
+    process.stderr.write("[voice-director] "+JSON.stringify({event:"utterance_timing",utteranceId,taskId,runId,stage,at:new Date(at).toISOString()})+"\n");
+  }catch{/* A timing failure cannot change delivery. */}
+}
+
 export interface LatencySample {
   readonly kind: LatencySampleKind;
   readonly temperature: LatencyTemperature;

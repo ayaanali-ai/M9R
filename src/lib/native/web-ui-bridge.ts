@@ -1219,7 +1219,7 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
         if(!followup)deliveryFailed();
         throw Error("Conversation delivery failed");
       },intent!=="conversation",{thread,owner:ownerLine,roster:()=>sessions?.handles()??[],
-        board:(id,party)=>port.conversationBoard?.(id,party).map(row=>({...row,summary:redact(row.summary)}))});
+        board:(id,party)=>port.conversationBoard?.(id,party).map(row=>({...row,summary:redact(row.summary)}))},requestId);
       return;
     }
     const execution = intent === "work" && targets.length > 1 ? ownerWorkflowExecution(message.text, targets) : undefined;

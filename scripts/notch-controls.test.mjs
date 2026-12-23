@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { typingDelay } from "../src/lib/native/caret-presentation.ts";
+import { caretInterval } from "../src/lib/native/caret-presentation.ts";
 import { buildSync } from "esbuild";
 
 const source = p => readFileSync(p, "utf8");
@@ -56,16 +56,16 @@ test("notch exposes provider marks, effort tiers, speed and accessible message t
   assert.match(css, /\.msg-act \{\s*width: 28px; height: 28px/);
   assert.match(css, /\.mc-list.*::-webkit-scrollbar \{ width: 4px/);
 });
-test("saved cursor speed controls native pacing with a normal first-run default", async () => {
+test("saved cursor speed controls caret presentation with a normal first-run default", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-speed-"));
   try {
     const dir = join(root,"ai.m9r.overlay");
     mkdirSync(dir);
     for (const [cursor_speed, delay] of [["slow",95],["normal",48],["fast",15],["unknown",48]]) {
       writeFileSync(join(dir,"window.json"),JSON.stringify({cursor_speed}));
-      assert.equal(await typingDelay({APPDATA:root}),delay);
+      assert.equal(await caretInterval({APPDATA:root}),delay);
     }
-    assert.equal(await typingDelay({}),48);
+    assert.equal(await caretInterval({}),48);
   } finally { rmSync(root,{recursive:true,force:true}); }
 });
 

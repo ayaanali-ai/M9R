@@ -1,5 +1,5 @@
 import { editorReadback, unchangedEditor, confirmSubmission, searchEditor } from "./editor-readback";
-import { followCaret, typingDelay } from "./caret-presentation";
+import { followCaret } from "./caret-presentation";
 import { freeSpawnSlot, readNotchEdge, spawnPoint, type CursorEmergence } from "./cursor-notch-spawn";
 import { createCappedLogStream } from "./capped-log";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -36,7 +36,7 @@ const MAX_TEXT_ACTION_LENGTH = 5_000;
 // Keep typing visibly human while avoiding the sluggish 30ms default that made
 // longer composer edits feel artificially slow. Callers may still choose a
 // bounded custom delay through the existing action contract.
-const DEFAULT_TYPE_DELAY_MS = 15;
+const DEFAULT_TYPE_DELAY_MS = 8;
 const MAX_TYPE_DELAY_MS = 200;
 const MAX_DESKTOP_STRUCTURE_ELEMENTS = 4096;
 const SESSION_PREFIX = "m9r-stage-";
@@ -172,7 +172,7 @@ export interface CuaStageActionOutcome {
   dispatch?: {
     channel: "wm-char";
     state: "dispatched" | "acknowledged";
-    route?: "wm-char-post-message";
+    route?: "wm-char-post-message" | "rich-edit-replace-selection";
     targetMatches?: boolean;
   };
   /** Exact outer-window bounds observed after a native geometry operation. */
@@ -1097,7 +1097,7 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
           await manager.sendClick(pid, targetWindowId, x, y, {});
           dispatched = true;
           await manager.sendKeyCombo(pid, targetWindowId, ["CTRL", "A"]);
-          await manager.sendText(pid, targetWindowId, text, await typingDelay(deps.stage?.env ?? process.env));
+          await manager.sendText(pid, targetWindowId, text, DEFAULT_TYPE_DELAY_MS);
         } catch (error) {
           if (dispatched) {
             throw new DesktopInputOutcomeUnknownError(
@@ -1347,7 +1347,7 @@ export function createCuaStageDriver(deps: CuaStageDriverDependencies = {}) {
       if (active() && !cue.live && !continuing) await cueKeyboardActivity(identity, abort, point);
     })().catch(() => undefined);
     return <T>(input: Promise<T>) => followCaret(input, () => manager.caretPoint(window.pid, window.windowId.toString()),
-      point => { cue.live = true; return cueKeyboardActivity(identity, abort, point); }, active);
+      point => { cue.live = true; return cueKeyboardActivity(identity, abort, point); }, active, deps.stage?.env);
   }
 
   /** Glides the agent's cursor onto a dialog control that is about to be activated through UI Automation. */
@@ -2825,7 +2825,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     if (typeof text !== "string" || text.length < 1 || text.length > MAX_TEXT_ACTION_LENGTH || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text)) {
       throw new DesktopInputNotDispatchedError(`Text must contain 1–${MAX_TEXT_ACTION_LENGTH} characters and no control characters.`);
     }
-    const delayMs = normalizeTypeDelayMs(options.delayMs ?? await typingDelay(deps.stage?.env ?? process.env));
+    const delayMs = normalizeTypeDelayMs(options.delayMs);
     // This desktop-wide route ignored `options.mode` entirely before, always using
     // whatever field a prior click remembered regardless of what the caller asked
     // for -- the same "replace never replaces" bug as the app-window route, fixed
@@ -3462,7 +3462,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       throw new DesktopInputNotDispatchedError(`Text must contain 1–${MAX_TEXT_ACTION_LENGTH} characters and no control characters.`);
     }
     let delayMs: number;
-    try { delayMs = normalizeTypeDelayMs(options.delayMs ?? await typingDelay(deps.stage?.env ?? process.env)); }
+    try { delayMs = normalizeTypeDelayMs(options.delayMs); }
     catch (error) {
       throw new DesktopInputNotDispatchedError(
         `${error instanceof Error ? error.message : String(error)} No popup input was sent.`,
@@ -3918,7 +3918,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
     if (typeof text !== "string" || text.length < 1 || text.length > MAX_TEXT_ACTION_LENGTH || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text)) {
       throw new DesktopInputNotDispatchedError(`Text must contain 1–${MAX_TEXT_ACTION_LENGTH} characters and no control characters.`);
     }
-    const delayMs = normalizeTypeDelayMs(options.delayMs ?? await typingDelay(deps.stage?.env ?? process.env));
+    const delayMs = normalizeTypeDelayMs(options.delayMs);
     return withRegisteredWindow(name, async ({ driver, sdk, session, pid, windowId, visualInputFrame, capture: captureWindow, elementAtPoint, elementByToken }) => {
       // Same reasoning as click()/drag()/scroll(): this step only ever uses
       // geometry (field/point mapping, screen reprojection), never pixels.
@@ -4293,7 +4293,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         if(!options.browserNavigate || options.deliveryMode!=="owner-preview" || options.semanticOnly || !deps.isBrowserWindow?.(name,pid,target)
           || active.pid!==pid || BigInt(active.windowId)!==windowId || !active.visible || active.minimized)
           throw new DesktopInputNotDispatchedError("Navigation requires the focused browser window.","target-identity");
-        const delay=await typingDelay(deps.stage?.env ?? process.env);
+        const delay=DEFAULT_TYPE_DELAY_MS;
         const outcome=await driverInputAction("press_key",{pid,window_id:Number(windowId),key:"Enter",session},"Browser navigation failed.",{
           preferForeground:true,deliveryMode:options.deliveryMode,signal:options.signal,allowForegroundEscalation:options.allowForegroundEscalation,
           nativeForeground:nativeStageInput(pid,windowId,async()=>{
@@ -4327,7 +4327,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
             ? editorReadback(field) : undefined;
           const confirmed = (set.valueConfirmed && set.focused) || (probe && await confirmSubmission(text, field.value,
             () => manager.invokeWindowElement(pid, windowId.toString(), probe), async () => {
-              const delay = await typingDelay(deps.stage?.env ?? process.env);
+              const delay = DEFAULT_TYPE_DELAY_MS;
               if (options.signal?.aborted) return;
               await manager.sendKeyCombo(pid, windowId.toString(), ["CTRL", "A"]);
               if (!options.signal?.aborted) await manager.sendText(pid, windowId.toString(), text, delay);

@@ -931,15 +931,14 @@ fn walk_window_element(
             bounded_field_value(element)
         } else { None };
         let scroll_state = cached_scroll_state(element);
-        let supports_scroll = scroll_state.as_ref().is_some_and(|state| {
-            state["horizontal"]["scrollable"].as_bool().unwrap_or(false)
-                || state["vertical"]["scrollable"].as_bool().unwrap_or(false)
-        });
+        let supports_scroll = scroll_state.as_ref().is_some_and(|s| s["horizontal"]["scrollable"]==true || s["vertical"]["scrollable"]==true);
+        let watch = if passive && is_field && !value_hidden && !focused && matches!(class_name.as_str(),"Chrome_OmniboxView"|"OmniboxViewViews")
+            { value_pattern.as_ref().and_then(|v| unsafe {v.CurrentValue()}.ok()).and_then(|s|crate::eyes::foreground::watch_id(&s.to_string())) } else {None};
         elements.push(json!({
             "ref": format!("window-ui-element-{}-{}", snapshot_id, next_ref),
             "path": path,
             "label": truncate_text(&label, 160),
-            "labelSource": label_source,
+            "labelSource": label_source, "watchId":watch,
             "role": truncate_text(&role, 80),
             "className": truncate_text(&class_name, 120),
             "automationId": truncate_text(&automation_id, 256),

@@ -8,6 +8,10 @@ use std::thread;
 
 type Hwnd = *mut c_void;
 
+#[cfg(test)]
+#[path="live_typing.rs"]
+mod live_typing;
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct Point { x: i32, y: i32 }
@@ -664,38 +668,21 @@ pub fn send_key_combo(keys: &[KeySpec]) -> Result<(), InputDispatchError> {
     Ok(())
 }
 
+#[path="text_delivery.rs"]
+pub(crate) mod text_delivery;
+
 /// Types literal text by sending a Unicode down/up pair per UTF-16 code unit.
 /// This bypasses virtual-key/keyboard-layout mapping entirely, so it works
 /// for any character the target control can render, not just what the
 /// system's active keyboard layout can produce.
 pub fn send_unicode_text(text: &str, pace: u32, focused: impl Fn() -> bool) -> Result<(), InputDispatchError> {
-    let normalized = normalize_text_line_endings(text);
-    let units = normalized.encode_utf16().collect::<Vec<_>>();
-    if units.is_empty() { return Ok(()); }
-    // One monolithic SendInput for the whole string drops/corrupts characters
-    // whenever the target control can't keep up with an unthrottled burst
-    // (observed live: everything after the first line garbled). Dispatch one
-    // character's down/up pair per SendInput call, with the same inter-key
-    // pacing every other dispatch loop in this file already uses.
-    let mut total_inserted: u32 = 0;
-    let expected = (units.len() as u32).saturating_mul(2);
-    for unit in units {
-        if total_inserted > 0 && !focused() { break; }
-        let key = foreground_text_key(unit);
-        let pair = [keyboard_input(key, false), keyboard_input(key, true)];
-        let inserted = unsafe { SendInput(2, pair.as_ptr(), size_of::<Input>() as i32) };
-        total_inserted += inserted;
-        if inserted != 2 { break; }
-        unsafe { Sleep(pace) };
-    }
-    let inserted = total_inserted;
-    if inserted == expected { return Ok(()); }
-    if inserted == 0 {
-        return Err(InputDispatchError::not_dispatched("Windows declined the Unicode text input sequence"));
-    }
-    return Err(InputDispatchError::uncertain(format!(
-        "Windows accepted {inserted} of {expected} Unicode text events; inspect the field before retrying"
-    )));
+    text_delivery::deliver(text, pace, false, focused, |units| {
+        let events: Vec<_> = units.iter().flat_map(|unit| {
+            let key = foreground_text_key(*unit);
+            [keyboard_input(key,false),keyboard_input(key,true)]
+        }).collect();
+        unsafe { SendInput(events.len() as u32, events.as_ptr(), size_of::<Input>() as i32) as usize }
+    }, |ms| unsafe { Sleep(ms) })
 }
 
 /// `WM_CHAR`: a UTF-16 code unit delivered as a window message, consumed
@@ -722,33 +709,19 @@ const WM_CHAR: u32 = 0x0102;
 /// character -- the same "best input signal available, verify the real
 /// effect separately" contract every other dispatch primitive in this module
 /// already has.
-pub fn post_text_to_window(window: usize, text: &str, pace: u32) -> Result<(), InputDispatchError> {
+pub fn post_text_to_window(window: usize, pid: u32, text: &str, pace: u32, notepad: bool, current:impl Fn()->bool) -> Result<&'static str, InputDispatchError> {
     let window = window as Hwnd;
-    if window.is_null() {
-        return Err(InputDispatchError::not_dispatched(
-            "post_text_to_window requires a non-null window handle",
-        ));
-    }
-    let mut input_sent = false;
-    let normalized = normalize_text_line_endings(text);
-    let units: Vec<u16> = normalized.encode_utf16().collect();
-    let last = units.len().saturating_sub(1);
-    for (index, unit) in units.into_iter().enumerate() {
-        let unit = background_text_char(unit);
-        if unsafe { PostMessageW(window, WM_CHAR, unit as usize, 0) } == 0 {
-            return Err(dispatch_error(
-                "Windows declined to queue a WM_CHAR message for the target window",
-                input_sent,
-            ));
-        }
-        input_sent = true;
-        // An unthrottled burst of WM_CHAR posts drops/corrupts characters on
-        // controls that process them no faster than they can repaint (the same
-        // failure `send_unicode_text` was fixed for in 7179dc8b -- this sibling
-        // path never got the same throttle). Pace posts the same way.
-        if index != last { unsafe { Sleep(pace) }; }
-    }
-    Ok(())
+    let rich = notepad && text_delivery::rich_edit(window);
+    text_delivery::deliver(text, pace, rich, || {
+        let mut owner = 0;
+        !window.is_null() && unsafe { GetWindowThreadProcessId(window,&mut owner) != 0 } && owner==pid && current()
+    }, |units| {
+        if rich { return text_delivery::insert(window, units); }
+        units.iter().take_while(|&&unit| unsafe {
+            PostMessageW(window, WM_CHAR, background_text_char(unit) as usize, 0) != 0
+        }).count()*2
+    }, |ms| unsafe { Sleep(ms) })?;
+    Ok(if rich { "rich-edit-replace-selection" } else { "wm-char-post-message" })
 }
 
 #[cfg(test)]

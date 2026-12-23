@@ -73,6 +73,20 @@ fn focus_delta(last: &Value) -> Option<Value> {
     Some(next)
 }
 
+pub(crate) fn watch_id(url:&str)->Option<String>{
+    let host=url.strip_prefix("https://").unwrap_or(url);
+    let query=host.strip_prefix("www.").unwrap_or(host).strip_prefix("youtube.com/watch?v=")?;
+    let id=query.split('&').next()?;
+    (id.len()==11 && id.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'))).then(||id.to_owned())
+}
+
+#[test]
+fn early_watch_id_discards_untrusted_origins_and_other_params(){
+    assert_eq!(watch_id("https://www.youtube.com/watch?v=12345678901&list=abc").as_deref(),Some("12345678901"));
+    assert!(watch_id("fake.youtube.com/watch?v=12345678901").is_none());
+    assert!(watch_id("youtube.com/watch?v=12345678901x").is_none());
+}
+
 fn snapshot() -> Value {
     unsafe {
         let hwnd = GetForegroundWindow();
@@ -94,6 +108,8 @@ fn snapshot() -> Value {
         let n = GetWindowTextW(hwnd, &mut title);
         let title = String::from_utf16_lossy(&title[..n as usize]);
         let controls = super::controls(hwnd.0 as usize, true);
+        let mut addresses=controls.as_array().into_iter().flatten().filter(|r|r["address"]==true);
+        let watch=addresses.next().and_then(|r|r["watchId"].as_str()).filter(|_|addresses.next().is_none());
         if GetForegroundWindow() != hwnd {
             // The foreground event queued the next scan. Don’t erase the last complete
             // window if the Notch gained focus while UIA was walking the document.
@@ -101,7 +117,7 @@ fn snapshot() -> Value {
         }
         use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
         json!({"screen":[GetSystemMetrics(SM_CXSCREEN),GetSystemMetrics(SM_CYSCREEN)],"window":{"windowId":(hwnd.0 as usize).to_string(),"pid":pid,"title":title,
-          "bounds":[rect.left,rect.top,rect.right-rect.left,rect.bottom-rect.top]},"controls":controls})
+          "watchId":watch,"bounds":[rect.left,rect.top,rect.right-rect.left,rect.bottom-rect.top]},"controls":controls})
     }
 }
 

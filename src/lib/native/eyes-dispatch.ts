@@ -1,6 +1,7 @@
 import { dispatchLocalReflex } from "./local-reflexes";
 import { notchPulse, type CursorEmergence } from "./cursor-notch-spawn";
 import { prepareSkill } from "./jit-skill-cache";
+import {speechTiming} from "./latency-telemetry";
 import { desktopEffect } from "./computer-use-policy";
 import { desktopWindowMutationTarget, type MultiplayerDispatchFence } from "./multiplayer-dispatch-fence";
 import type { MultiplayerRuntime } from "./multiplayer-runtime";
@@ -138,6 +139,7 @@ export function eyesDispatch(deps:{
                 steps=[bound];
               }catch(error){return {ok:false,error:String(error),attempted,sent};}
             }
+            speechTiming(task.ownerRequestId,"native_submit",id);
             const part=await live.submit({...v,steps,pixel:sent?undefined:v.pixel,control:sent?undefined:v.control,timeoutMs:Math.max(0,end-Date.now())},id,
               point);
             attempted ||= part.attempted!==false;
@@ -148,7 +150,8 @@ export function eyesDispatch(deps:{
           return {ok:true,sent,attempted};
         };
         let reply:Record<string,unknown>&{ok:boolean};
-        const skill=await prepareSkill(host.root,v,{handle:identity.handle,goal:task.goal,sessionId:identity.sessionId});
+        const skill=await prepareSkill(host.root,v,{handle:identity.handle,goal:task.goal,sessionId:identity.sessionId,
+          target:window,get front(){return host.foreground.snapshot().window;}});
         try {
           const first=v.steps[0]!;
           if(playerSteps(v.steps))reply=await native(v.steps);
@@ -173,6 +176,7 @@ export function eyesDispatch(deps:{
         }
         finally {if(once)live?.stop();}
         if(reply.ok){
+          if(skill?.verified(reply))speechTiming(task.ownerRequestId,"verified_effect",id);
           const receipt=await tx.commit({status:"applied"});
           if(receipt.status!=="committed")return {ok:false,error:"Input outcome unresolved. Observe the target before another action.",dispatchState:"uncertain"};
           if(skill)await skill.settle(reply).catch(()=>{reply.cacheError=true;});

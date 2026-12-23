@@ -92,8 +92,8 @@ This is the execution order for Stage 6B. The [00–14 roadmap](#original-0014-r
 
 The owner confirmed that real microphone input works. [T1152–T1160 follow-up](HANDOFF.md#solo-claude-follow-up--t1152t1160) exposed speech delays, long gaps between tools and a timeout during redirection. These proposals supplement the original 00–14 roadmap. They are not completed milestones.
 
-- [ ] **8G.1 · Reliability.** Source checks cover T1149, Claude stream ownership on steering, stale Send preflight, inline metadata, slow frame sampling and the shared player deadline. Require 3/3 independently verified outcomes and three accurate receipts in the installed run. [Checkpoint](HANDOFF.md#8g1--reliability-checkpoint).
-- [ ] **8H · Execution speed.** Measure from speech end to the first useful action. Separate provider wait, scheduling and local work. Reuse warm providers, fresh window observations and bounded native plans. Verify recovery from failed selectors without repeated cloud turns.
+- [ ] **8G.1 · Reliability.** The second installed run reached 3/3 physical outcomes. T1167 reported success during a pre-roll. Its verifier now rejects that recorded case. Confirm all three receipts in an unedited installed run. [Checkpoint](HANDOFF.md#8g1--second-installed-huddle-and-pre-roll-regression).
+- [ ] **8H · Execution speed.** Both real text fixtures passed exact readback under 500 ms. Local tests cover the two-second speech budget, a busy speaker, joined utterance timings and the verified video shortcut. Measure the final build with real provider, playback and desktop events on the same utterance before demo sign-off.
 - [ ] **8I · Natural conversation.** Track Scribe token and commit failures, avoid stale retries, keep task context separate, and overlap useful replies with work. Test voice and typed redirection, speaker handoffs and explicit Stop.
 - [ ] **8J · Unedited demo.** Polish cursor, character and Notch timing against real events. Repeat the three-agent demo with live corrections and hang-up during work. Keep hardware checks and the hour of real collaborative work on the wider acceptance list.
 

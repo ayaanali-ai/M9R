@@ -246,6 +246,55 @@ for (const initiallyBusy of [false, true]) {
   });
 }
 
+test("8H a busy voice peer answers on the floor before its independent desktop receipt",async()=>{
+  const root=mkdtempSync(join(tmpdir(),"m9r-aside-")),store=createLocalStore(root),ui=createWebUiBridge();
+  const peers:ReturnType<typeof gatedConnection>[]=[],prompts:string[]=[];
+  let finished=false,interrupted=false;
+  const owner=createManagedProviderOwner({storeRoot:root,repoRoot:root,brokerPort:0,store,env:{},onEvent:ui.onSessionEvent,
+    agents:[{handle:"claude",provider:"claude-code",folder:root},{handle:"codex",provider:"codex",folder:root}],
+    createConnection(profile,context){
+      const p=gatedConnection(profile),send=p.connection.send.bind(p.connection);
+      peers.push(p);
+      if(peers.length>1){
+        assert.equal(context.environment.M9R_SESSION_ID,undefined);
+        assert.equal(context.environment.M9R_WEB_BROKER_PORT,undefined);
+        p.release();
+      }else p.connection.interrupt=async()=>{interrupted=true;};
+      p.connection.send=async function*(task){
+        prompts.push(task.prompt);
+        for await(const e of send(task)){
+          if(e.kind!=="result"){yield e;continue;}
+          if(prompts.length===1)finished=true;
+          yield {...e,text:task.taskId.startsWith("conversation-")?"A canary rollout limits exposure.":"Note edited."};
+        }
+      };
+      return p.connection;
+    }});
+  ui.attachSessions(owner);
+  const ask=(text:string)=>ui.handleExtensionMessage({type:"ui-command",text,requestId:text,context:{}});
+  try{
+    ask("@codex edit the disposable release note.");
+    await waitForOwnerTurn(()=>!!peers[0]?.sent.length);
+    ui.voice({mode:"huddle",members:["claude","codex"]});
+    const at=performance.now();
+    ask("Codex, what is a canary rollout?");
+    const deadline=setTimeout(()=>peers[0]!.release(),1200);
+    try{await waitForOwnerTurn(()=>!!ui.snapshot().voice?.turn?.text.includes("limits exposure"));}
+    finally{clearTimeout(deadline);}
+    console.info("8H synthetic provider to audio floor ms",Math.round(performance.now()-at));
+    assert.equal(finished,false);assert.equal(interrupted,false);
+    assert.equal(peers[0]!.sent.length,1);
+    assert.match(prompts[1]!,/Do not use tools[\s\S]*canary rollout/);
+    assert.equal(ui.snapshot().voice?.activeSpeaker,"codex");
+    assert.equal(store.snapshot().tasks.length,1);
+    peers[0]!.release();
+    await waitForOwnerTurn(()=>ui.snapshot().thread.some(e=>e.text.startsWith("Note edited.")));
+  }finally{
+    for(const p of peers)p.release();
+    ui.close();await owner.shutdown();store.close();rmSync(root,{recursive:true,force:true});
+  }
+});
+
 test("8C busy teammate skips obsolete questions and reads fresh scoped evidence at the checkpoint",async()=>{
   const root=mkdtempSync(join(tmpdir(),"m9r-checkpoint-")),store=createLocalStore(root),ui=createWebUiBridge();
   const peers=new Map<string,ReturnType<typeof gatedConnection>>();

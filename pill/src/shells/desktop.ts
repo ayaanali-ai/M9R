@@ -127,9 +127,9 @@ export function createDesktopTransport(invoke: Invoke, eventListen: typeof liste
         void disconnectedEvent.then((unlisten) => unlisten()).catch(() => undefined);
       };
     },
-    async send(text, recipients) {
+    async send(text, recipients,utteranceId) {
       await invoke("pill_set_focus", { focused: false, submit: true });
-      const reply = await invoke("send_message", recipients === undefined ? { text } : { text, recipients });
+      const reply = await invoke("send_message", {text,...(recipients===undefined?{}:{recipients}),...(utteranceId?{utteranceId}:{})});
       return typeof reply === "string" ? reply.trim().slice(0, 300) : undefined;
     },
     async selectModel(handle, model, effort) {

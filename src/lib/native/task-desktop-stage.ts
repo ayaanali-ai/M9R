@@ -1,6 +1,7 @@
 import { annotationSchema, type Annotation } from "./workspace-annotations";
 import type { CursorEmergence } from "./cursor-notch-spawn";
 import { createHash, randomUUID } from "node:crypto";
+import {speechId,speechTiming} from "./latency-telemetry";
 import { isTeammateNote } from "./teammate-delegation";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { performance } from "node:perf_hooks";
@@ -452,6 +453,7 @@ export function createTaskDesktopStageService(input: {
   }
   const stageTiming = new AsyncLocalStorage<{
     taskId: string;
+    utteranceId?:string;
     operationId?: string;
     observationDetail?: string;
     callId?: string;
@@ -477,7 +479,7 @@ export function createTaskDesktopStageService(input: {
       const observation = ["window-capture", "post-action-observation", "accessibility-read"].includes(event.phase);
       const detail = [event.detail, activeTimingTask?.target, observation ? activeTimingTask?.observationDetail : undefined].filter(Boolean).join(";");
       process.stderr.write(`[stage-timing] ${JSON.stringify({ ...event, ...(detail ? { detail } : {}),
-        ...(activeTimingTask ? { taskId: activeTimingTask.taskId } : {}),
+        ...(activeTimingTask ? { taskId: activeTimingTask.taskId,utteranceId:activeTimingTask.utteranceId } : {}),
         ...(activeTimingTask?.callId ? { callId: activeTimingTask.callId } : {}),
         ...(activeTimingTask?.operationId ? { operationId: activeTimingTask.operationId } : {}) })}\n`);
       if (!activeTimingTask) return;
@@ -537,12 +539,7 @@ export function createTaskDesktopStageService(input: {
   // protection for one stage while letting unrelated stages run fully concurrently.
   const { enqueue: enqueueStage, settled: stageQueuesSettled } = createStageQueue();
 
-  /**
-   * Durable timing is intentionally orthogonal to the driver timing logger. The latter is useful
-   * for a live diagnostic, while these events let a later result reconcile queue and execution
-   * phases from the task record after the broker has gone away. A timing write is never allowed to
-   * change the action's outcome.
-   */
+  // Durable timings support later reconciliation. Logging cannot change an action's outcome.
   function recordStageTiming(taskId: string, event: {
     phase: StageTimingPhase;
     startedAt: string;
@@ -1439,6 +1436,7 @@ export function createTaskDesktopStageService(input: {
         await input.store.recordOwnerWorkflowResource(taskId, workflowResourceId).catch(() => false);
       }
       const actionTiming = stageTiming.getStore();
+      if(actionTiming)actionTiming.utteranceId=speechId(task.ownerRequestId);
       if (actionTiming) actionTiming.target = `surface=${windowSurfaceId ?? "desktop"};scope=${effectiveAction.view ?? mode}`;
       const withMutationRevision = (value: unknown): unknown => mutationRevision === undefined && !windowSurfaceId
         ? value
@@ -1531,6 +1529,7 @@ export function createTaskDesktopStageService(input: {
         const routes = [...(actionTiming?.routes ?? [])].map(([route, dispatch]) => `${route}:${dispatch}`).join(",");
         if (actionOutcome) {
           const at = new Date().toISOString();
+          if(actionOutcome.status==="confirmed")speechTiming(task.ownerRequestId,"verified_effect",taskId);
           recordStageTiming(taskId, {
             phase: "action", operationId: actionId, stageName: name, startedAt: at, endedAt: at, durationMs: 0, status: "ok",
             detail: `kind=${effectiveAction.kind};${actionTiming?.target};routes=${routes || actionOutcome.route || "unspecified"};effect=${String(actionOutcome.status)}`,

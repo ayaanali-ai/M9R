@@ -190,7 +190,7 @@ test("resumed speech maintains Scribe continuity, live huddle survives STT timeo
     assert.ok(commands.some(c=>(c as {release?:string})?.release==="stuck"));
     assert.ok(calling());
     disconnectVoice();await tick(200);
-    workers.length=0;const sent:string[]=[], local:string[]=[];
+    workers.length=0;const sent:string[]=[], local:string[]=[],utterances:unknown[]=[];
     saved.set("WebSocket",Object.getOwnPropertyDescriptor(globalThis,"WebSocket"));
     Object.defineProperty(globalThis,"WebSocket",{configurable:true,value:Socket});
     startCall("solo",["claude"],async(name,args)=>{
@@ -200,7 +200,7 @@ test("resumed speech maintains Scribe continuity, live huddle survives STT timeo
       if(body?.stt)commands.push(body.stt);
       if(name==="voice_transcribe")return "Local.";
       if(name==="voice_synthesize"){local.push(String(args?.text));return new Int16Array([999]).buffer;}
-    },async text=>{sent.push(text);},()=>{});
+    },async (text,_members,id)=>{sent.push(text);utterances.push(id);},()=>{});
     const turn=(id:string)=>syncVoice({callMode:"solo",activeSpeaker:"claude",floorQueue:[],turn:{id,agent:"claude",voiceId:"zira",text:"Fallback."}});
     await tick();turn("paid");await tick();
     const ws=sockets.at(-1)!;
@@ -216,6 +216,8 @@ test("resumed speech maintains Scribe continuity, live huddle survives STT timeo
     for(let i=0;i<13;i++)sample(0);
     mic.emit({message_type:"committed_transcript",text:"again."});
     await tick();await tick();assert.deepEqual(sent,["Hello again."]);
+    assert.match(String(utterances[0]),/^voice-[0-9a-f-]{36}$/);
+    assert.equal((commands.at(-1) as {utteranceId:string}).utteranceId,utterances[0]);
     assert.equal((commands.at(-1) as {backend:string}).backend,"scribe");
     turn("typed");await tick();
     const typed=sockets.at(-1)!;typed.emit({audio:"AEA="});
@@ -228,6 +230,8 @@ test("resumed speech maintains Scribe continuity, live huddle survives STT timeo
     sample(1);await tick();sockets.at(-1)!.emit({message_type:"quota_exceeded"});
     for(let i=0;i<13;i++)sample(0);
     await tick();await tick();assert.deepEqual(sent,["Hello again.","Local."]);
+    assert.notEqual(utterances[1],utterances[0]);
+    assert.equal((commands.at(-1) as {utteranceId:string}).utteranceId,utterances[1]);
     assert.equal((commands.at(-1) as {fallbackReason:string}).fallbackReason,"remote-error");
   }finally{
     disconnectVoice();await tick(200);
@@ -454,6 +458,25 @@ test("8D call readiness bypasses stalled fallback warmup and rings only while co
   d.tracks[0]!.onended();assert.equal(calling(),false);
   assert.equal(d.tracks[0]!.enabled,false);
   d.start();await d.tick();await d.tick(60);assert.equal(calling(),true);
+});
+
+for(const reason of ["timeout","http-500"])test(`8H ${reason} shares one speech budget and exposes real fallback states`,async t=>{
+  const d=callRig(t,"v4"),states:string[]=[];
+  const listen=(e:Event)=>states.push((e as CustomEvent).detail.status);
+  voiceTelemetry.addEventListener("frame",listen);
+  t.after(()=>voiceTelemetry.removeEventListener("frame",listen));
+  d.start();await d.tick();await d.tick(60);
+  d.ask("Claude, any news?");d.answer(1,"All clear.");d.sync();await d.tick();
+  if(reason==="http-500"){
+    sockets.at(-1)!.emit({error:true,status:500});await d.tick();await d.tick(60);
+    sockets.at(-1)!.emit({error:true,status:500});await d.tick();
+  }else{await d.tick(1500);await d.tick(800);}
+  await d.tick(60);
+  assert.equal(d.starts.length,1);
+  assert.equal(d.commands.find(c=>c.localFallback)?.reason,reason);
+  assert.ok(states.includes("LISTENING")&&states.includes("LOCAL VOICE"));
+  if(reason==="http-500")assert.ok(states.includes("RETRYING SPEECH"));
+  assert.equal(d.synth.filter(x=>x==="All clear.").length,1);
 });
 
 test("8D.1 alignment skips the v4 lead-in and follows dialogue character times through the last word",async t=>{

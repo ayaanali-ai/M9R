@@ -2,7 +2,7 @@ import { redactSecrets } from "./inbox-core";
 import type { Cue } from "./workspace-annotations";
 
 type Box={x:number;y:number;width:number;height:number};
-type WindowInfo={windowId:string;pid:number;title:string;bounds:number[]};
+type WindowInfo={windowId:string;pid:number;title:string;bounds:number[];watchId?:string};
 type ElementInfo={key:string;name:string;role:string;rect:Box;focus:boolean};
 type Frame={screen?:number[];window:WindowInfo;controls:ElementInfo[]};
 const clean=(s:string)=>redactSecrets(s).replace(/[\p{Cc}\p{Cf}]/gu," ").slice(0,48);

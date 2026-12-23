@@ -53,7 +53,7 @@ export function shareCall(members:string[]){
   };
 }
 
-export function callControls(selected:()=>string[],all:()=>string[],send:(text:string,to:string[])=>Promise<unknown>,notice:(text:string,bad:boolean)=>void){
+export function callControls(selected:()=>string[],all:()=>string[],send:(text:string,to:string[],utteranceId:string)=>Promise<unknown>,notice:(text:string,bad:boolean)=>void){
  const host=tauriInvoke();
  if(!host || !location.pathname.endsWith("/") && !location.pathname.endsWith("index.html"))return null;
  const invoke=host;
@@ -80,13 +80,18 @@ export function callControls(selected:()=>string[],all:()=>string[],send:(text:s
      const s=started===undefined?0:Math.floor((performance.now()-started)/1000);
      return Math.floor(s/60)+":"+String(s%60).padStart(2,"0");
    };
-   const update=(event:Event)=>{started??=(event as CustomEvent).detail.readyAt;};
+   const status=h("span",{class:"call-ended",role:"status",hidden:true});
+   const update=(event:Event)=>{
+     const frame=(event as CustomEvent).detail;
+     started??=frame.readyAt;
+     if(status.textContent!==(frame.status??"")){status.textContent=frame.status??"";status.hidden=!frame.status;}
+   };
    const warn=(e:Event)=>notice("ElevenLabs unavailable for "+(e as CustomEvent).detail+" · Using local voice",true);
    voiceTelemetry.addEventListener("fallback",warn);
    voiceTelemetry.addEventListener("frame",update);
    const end=button("End call",disconnectVoice);
    end.replaceChildren(svg("M2 16c0-10 20-10 20 0h-6v-3c-2-1-6-1-8 0v3z",16,{fill:"#ff4657"}));
-   row.replaceChildren(end);
+   row.replaceChildren(status,end);
    startCall(group?"huddle":"solo",members,invoke,send,error=>{
      voiceTelemetry.removeEventListener("fallback",warn);
      voiceTelemetry.removeEventListener("frame",update);

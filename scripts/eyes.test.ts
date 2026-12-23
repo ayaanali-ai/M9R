@@ -381,6 +381,36 @@ test("three providers own separate HWNDs with independent pending points and can
  }finally{host.close();store.close();removeTestFixtureRoot(root);}
 });
 
+test("8H early video match needs a verified live page, owner, generation and exact request",async()=>{
+ const root=createTestFixtureRoot("8h-");
+ try{
+  const {prepareSkill,earlySkill,correctVideo}=await import("../src/lib/native/jit-skill-cache");
+  const plan=reflexSchema.parse({appId:"chrome",operationId:"warm-video",steps:[
+    {navigate:"https://www.youtube.com/results?search_query=creator"},{playFirstVideo:true,freshness:"latest"}]});
+  const target={windowId:"120",pid:980,processGeneration:"one"};
+  const intent={goal:"Play the latest video from creator",sessionId:"s1",handle:"codex",target};
+  const front={...target,watchId:"12345678901"};
+  const evidence={...proof,timings:{...proof.timings,latest:true,channelPage:proof.timings.channel+"/videos"}};
+  const learn=async()=>{await (await prepareSkill(root,plan,intent))!.settle(evidence);};
+  await learn();
+  assert.match(earlySkill(root,intent,front)??"",/m9r_computer_program/);
+  for(const page of [undefined,{...front,pid:981},{...front,windowId:"121"},{...front,watchId:"99999999999"}]){
+    assert.equal(earlySkill(root,intent,page),undefined);
+    assert.equal(earlySkill(root,intent,front),undefined);await learn();
+  }
+  for(const goal of ["Play the latest video from another","send creator","buy creator","sign in","run a command"]){
+    assert.equal(earlySkill(root,{...intent,goal},front),undefined);await learn();
+  }
+  const stale=await prepareSkill(root,plan,{...intent,target:{...target,processGeneration:"two"},front});
+  assert.equal(stale!.hit,false);
+  await learn();await correctVideo(root,"codex");
+  assert.equal(earlySkill(root,intent,front),undefined);
+  const pending=await prepareSkill(root,plan,intent);
+  await correctVideo(root,"codex");await pending!.settle(evidence);
+  assert.equal(earlySkill(root,intent,front),undefined);
+ }finally{removeTestFixtureRoot(root);}
+});
+
 test("Cut6 only reuse the exact verified channel during the same latest session",async()=>{
  const root=createTestFixtureRoot("cut6-");
  try{

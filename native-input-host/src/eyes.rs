@@ -395,7 +395,7 @@ fn controls_in(viewport: RECT, passive: bool, scan: impl Fn(bool, u32) -> Result
       let identity=if runtime.as_array().is_some_and(|v|!v.is_empty()) {runtime.to_string()}
         else {format!("{}:{}:{}:{}",e["automationId"],e["role"],e["label"],e["rect"])};
       if passive {
-        if matches!(e["className"].as_str(),Some("Chrome_OmniboxView"|"OmniboxViewViews")) {row["address"]=json!(true);}
+        if matches!(e["className"].as_str(),Some("Chrome_OmniboxView"|"OmniboxViewViews")) {row["address"]=json!(true);row["watchId"]=e["watchId"].clone();}
         row["key"]=if runtime.as_array().is_some_and(|v|!v.is_empty()) {json!(&identity)}
             else {json!(format!("{document}:{}:{}:{}",e["automationId"],e["role"],e["path"]))};
       }

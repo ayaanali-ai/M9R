@@ -49,13 +49,14 @@ export function elevenVoice(env:NodeJS.ProcessEnv){
       return JSON.stringify({voices:preferred});
     }
   }
-  return {config:()=>cached??=load(),token:(kind:unknown)=>voiceToken(key,kind)};
+  return {config:()=>cached??=load(),token:(kind:unknown)=>voiceToken(key,kind,kind!=="realtime_scribe")};
 }
 
-export async function voiceToken(key:string,kind:unknown){
+export async function voiceToken(key:string,kind:unknown,report=false){
   if(kind!=="tts_websocket"&&kind!=="ttd_websocket"&&kind!=="realtime_scribe")return "";
   // Keep both attempts inside the original 2.5 second budget. Never reuse a token.
-  for(const timeout of [1500,1000]){
+  let cause="network";
+  for(const timeout of report?[950,750]:[1500,1000]){
     let status:number|string="network";
     try{
       const response=await fetch("https://api.elevenlabs.io/v1/single-use-token/"+kind,{
@@ -69,7 +70,8 @@ export async function voiceToken(key:string,kind:unknown){
       }else await response.body?.cancel();
     }catch(error){if(error instanceof Error&&error.name==="TimeoutError")status="timeout";}
     console.warn("[voice-director]",JSON.stringify({event:"token_error",kind,status,timeout}));
+    cause=typeof status==="number"?(status===401||status===403?"auth-":"http-")+status:"token-"+status;
     if(typeof status==="number"&&status<500&&status!==408)break;
   }
-  return "";
+  return report?"error:"+cause:"";
 }

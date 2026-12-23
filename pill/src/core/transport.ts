@@ -36,7 +36,7 @@ export interface PillTransport {
   subscribe(listener: (snapshot: PillSnapshot) => void): void | (() => void);
   /** Owner typed a message. Explicit @mentions override the composer selection. */
   /** May resolve to a short confirmation to show in the thread. Rejects with a sentence the owner can read. */
-  send(text: string, recipients?: readonly string[]): Promise<string | void>;
+  send(text: string, recipients?: readonly string[], utteranceId?:string): Promise<string | void>;
   decide(approvalId: string, decision: Decision): Promise<void>;
   /** Saves a reply to the team's shared memory. Only with `capabilities.saveMemory`. */
   saveMemory?(text: string): Promise<void>;

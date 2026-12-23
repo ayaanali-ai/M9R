@@ -3,35 +3,44 @@ const root="wss://api.elevenlabs.io/v1/";
 const encode=(x:Float32Array)=>btoa(String.fromCharCode(...new Uint8Array(
   Int16Array.from(x,v=>Math.max(-32768,Math.min(32767,v*32767))).buffer)));
 
-export async function streamVoice(token:Token,voice:string,text:string,signal:AbortSignal,play:(pcm:Float32Array,alignment?:import("./call-captions").Alignment)=>void,dialogue=false){
+export async function streamVoice(token:Token,voice:string,text:string,signal:AbortSignal,play:(pcm:Float32Array,alignment?:import("./call-captions").Alignment)=>void,dialogue=false,failure?:(reason:string)=>void){
+  const deadline=performance.now()+2000;
+  let expired=false;
   const stream=(expressive:boolean)=>new Promise<boolean|"partial">(resolve=>{
     let socket:WebSocket|undefined,done=false,played=false;
-    const finish=(ok=false)=>{
+    const finish=(ok=false,reason="empty-audio")=>{
       if(done)return;
       done=true;clearTimeout(timer);signal.removeEventListener("abort",abort);
+      if(!ok)failure?.(reason);
       socket?.close();resolve(!ok&&played?"partial":ok);
     };
     const abort=()=>finish(true);
-    let timer=setTimeout(()=>finish(),6000);
+    let timer=setTimeout(()=>{expired=true;finish(false,"timeout");},Math.max(0,deadline-performance.now()));
     if(signal.aborted)return abort();
     signal.addEventListener("abort",abort,{once:true});
     void token(expressive?"ttd_websocket":"tts_websocket").then(key=>{
-      if(done||!key)return finish();
+      if(done||!key)return finish(false,"token-unavailable");
+      if(key.startsWith("error:"))return finish(false,key.slice(6));
       const path=expressive?"text-to-dialogue/stream-input?model_id=eleven_v4_turbo":
         "text-to-speech/"+encodeURIComponent(voice)+"/stream-input?model_id=eleven_flash_v2_5";
       const ws=socket=new WebSocket(root+path+"&output_format=pcm_24000&sync_alignment=true&single_use_token="+encodeURIComponent(key));
-      ws.onerror=ws.onclose=()=>finish();
+      ws.onerror=()=>finish(false,"socket-error");
+      ws.onclose=e=>finish(false,e?.code?"socket-close-"+e.code:"socket-close");
       ws.onopen=()=>{
         if(done)return;
         const messages=expressive?[{voices:[voice]},{inputs:[{voice_id:voice,text,new_turn:false}]},{close_socket:true}]:
           [{text:" ",voice_settings:{stability:.38,similarity_boost:.77}},{text:text+" ",flush:true},{text:""}];
-        for(const message of messages)ws.send(JSON.stringify(message));
+        try{for(const message of messages)ws.send(JSON.stringify(message));}catch{finish(false,"socket-write");}
       };
       ws.onmessage=e=>{
         if(done)return;
         try{
           const m=JSON.parse(e.data);
-          if(m.error||m.message_type==="error"||m.type==="error")return finish();
+          if(m.error||m.message_type==="error"||m.type==="error"){
+            const code=Number(m.status??m.error?.status??m.code);
+            return finish(false,code===401||code===403?"auth-"+code:
+              Number.isInteger(code)&&code>=400&&code<=599?"http-"+code:"provider-error");
+          }
           if(m.audio){
             const pcm=new Int16Array(Uint8Array.from(atob(m.audio),c=>c.charCodeAt(0)).buffer);
             if(!pcm.length)return finish();
@@ -40,15 +49,15 @@ export async function streamVoice(token:Token,voice:string,text:string,signal:Ab
             const timing=a?.char_start_times_ms?{chars:a.chars,charStartTimesMs:a.char_start_times_ms}:
               a??(expressive?{chars:[],charStartTimesMs:[]}:undefined);
             play(Float32Array.from(pcm,x=>x/32768),timing);played=true;
-            clearTimeout(timer);timer=setTimeout(()=>finish(),5000);
+            clearTimeout(timer);timer=setTimeout(()=>finish(false,"stream-timeout"),5000);
           }
           if(m.isFinal||m.is_final||m.is_final_audio_for_turn)finish(played);
-        }catch{finish();}
+        }catch{finish(false,"invalid-frame");}
       };
-    }).catch(()=>finish());
+    }).catch(()=>finish(false,"token-error"));
   });
   const result=await stream(dialogue);
-  return result===false&&dialogue&&!signal.aborted?stream(false):result;
+  return result===false&&dialogue&&!expired&&performance.now()<deadline&&!signal.aborted?stream(false):result;
 }
 
 // One socket per VAD utterance. Keep local frames for Whisper until a final commit arrives.
