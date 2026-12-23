@@ -109,6 +109,18 @@ pub(crate) fn verified(window:usize,pid:u32,x:i32,y:i32,amount:i32,horizontal:bo
 }
 
 #[test]
+fn foreground_lease_uses_input_thread_not_process(){
+    // Read a real system HWND without focusing it or sending any input.
+    let desktop=unsafe{GetDesktopWindow()};
+    let mut pid=0;
+    let thread=unsafe{GetWindowThreadProcessId(desktop,Some(&mut pid))};
+    assert_ne!(thread,0);
+    assert_ne!(pid,thread);
+    assert_eq!(win32::input_thread(desktop.0),thread);
+    assert_eq!(win32::input_thread(std::ptr::null_mut()),0);
+}
+
+#[test]
 fn cut7_phantom_and_directional_scroll(){
     let start:Vec<_>=(1..100).collect();
     let mut changed=start.clone();

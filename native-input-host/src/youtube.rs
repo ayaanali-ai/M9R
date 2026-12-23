@@ -11,9 +11,6 @@ fn channel(el:&IUIAutomationElement)->Option<String>{
     let handle=url.strip_prefix("https://www.youtube.com/@")?;
     (!handle.is_empty() && !handle.contains(['/','?','#','\\'])).then_some(url)
 }
-fn name(el:&IUIAutomationElement)->Option<String>{
-    unsafe{el.CurrentName().ok().map(|s|s.to_string())}
-}
 fn age(text:&str)->Option<&str>{
     let input=text.trim().strip_suffix(" ago")?;
     let (number,unit)=input.split_at(input.find(|c:char|!c.is_ascii_digit())?);
@@ -188,7 +185,6 @@ impl Program {
                     loaded=true;
                 }
                 let link=|class|find(&client,&doc,UIA_HyperlinkControlTypeId,UIA_ClassNamePropertyId,class);
-                let button=|label|find(&client,&doc,UIA_ButtonControlTypeId,UIA_NamePropertyId,label);
                 if step.is_null() && url==expected {
                     details["homeMs"]=json!(start.elapsed().as_millis());
                     return Ok(());
@@ -209,27 +205,31 @@ impl Program {
                                     return Err("Video identity or upload age mismatch. Inspect the channel before continuing.".into());
                                 }
                                 stage="active player";
+                                let Ok(buttons)=watch_buttons(&client,&doc) else{std::thread::sleep(Duration::from_millis(80));continue;};
+                                let button=|label:&str|buttons.iter().find(|(s,_)|s==label).map(|(_,el)|el.clone());
                                 if value(&doc).as_deref().and_then(video_id)!=Some(id){return Err("watch page changed".into());}
-                                if awaiting_main_video(Instant::now(),self.deadline,|s|button(s).is_some())?{
-                                    stage="ad on selected video";
-                                    uia+=work.elapsed();
-                                    std::thread::sleep(Duration::from_millis(180));
-                                    continue;
-                                }
+                                let ad=awaiting_main_video(Instant::now(),self.deadline,|s|button(s).is_some())?;
                                 let wide=theater && foreground::WIDE.into_iter().find_map(button).is_some();
                                 if theater && !wide && !changed_mode {
                                     if let Some(control)=foreground::THEATER.into_iter().find_map(button) {
                                         self.ready()?;
+                                        if !name(&control).is_some_and(|s|foreground::THEATER.contains(&s.as_str())){return Err("player changed".into());}
                                         waypoint::element(&control,"click",0);
                                         invoke(&control)?;
                                         changed_mode=true;
                                     }
                                 }
+                                if ad {
+                                    stage="ad on selected video";
+                                    uia+=work.elapsed();
+                                    std::thread::sleep(Duration::from_millis(180));
+                                    continue;
+                                }
                                 let playing=button("Pause (k)").or_else(||button("Pause"));
                                 if playing.is_none() && !resumed {
                                     if let Some(play)=button("Play (k)").or_else(||button("Play")){
                                         self.ready()?;
-                                        if value(&doc).as_deref().and_then(video_id)!=Some(id){return Err("video changed".into());}
+                                        if value(&doc).as_deref().and_then(video_id)!=Some(id) || !matches!(name(&play).as_deref(),Some("Play (k)"|"Play")){return Err("video changed".into());}
                                         invoke(&play)?;
                                         resumed=true;
                                     }

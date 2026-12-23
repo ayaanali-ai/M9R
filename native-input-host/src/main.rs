@@ -465,10 +465,9 @@ fn run_spawn_foreground_typer() -> ! {
         unsafe {
             let foreground = GetForegroundWindow();
             let current_thread = GetCurrentThreadId();
-            let mut foreground_thread = 0u32;
-            if !foreground.0.is_null() {
-                GetWindowThreadProcessId(foreground, Some(&mut foreground_thread));
-            }
+            let foreground_thread = if foreground.0.is_null() { 0 } else {
+                GetWindowThreadProcessId(foreground, None)
+            };
             let attached = foreground_thread != 0 && foreground_thread != current_thread
                 && AttachThreadInput(current_thread, foreground_thread, 1) != 0;
             let _ = BringWindowToTop(window);

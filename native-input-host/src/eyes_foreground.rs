@@ -107,10 +107,11 @@ fn snapshot() -> Value {
 
 pub(super) const THEATER:[&str;3]=["Theater mode (t)","Theater mode keyboard shortcut t","Theater mode"];
 pub(super) const WIDE:[&str;3]=["Default view (t)","Default view keyboard shortcut t","Default view"];
+pub(super) const SKIP:[&str;6]=["Skip","Skip Ad (k)","Skip ad","Skip ads","Skip Ad","Skip Ads"];
 pub(super) fn media(row: &Value) -> Option<&'static str> {
     if row["role"]!="button" {return None;}
     match row["name"].as_str()? {
-        "Skip"|"Skip Ad (k)"|"Skip ad"|"Skip ads"|"Skip Ad"|"Skip Ads"=>Some("skip ad"),
+        label if SKIP.contains(&label)=>Some("skip ad"),
         label if THEATER.contains(&label)=>Some("theater_mode"),
         label if WIDE.contains(&label)=>Some("default_view"),
         "Pause"|"Pause (k)"=>Some("pause"), "Play"|"Play (k)"=>Some("play"), _=>None

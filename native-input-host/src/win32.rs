@@ -411,18 +411,20 @@ fn keyboard_input(key: KeySpec, up: bool) -> Input {
     } } }
 }
 
+pub(crate) fn input_thread(window: Hwnd) -> u32 {
+    if window.is_null() { return 0; }
+    // AttachThreadInput takes the return value. The out parameter is a PID.
+    unsafe { GetWindowThreadProcessId(window, std::ptr::null_mut()) }
+}
+
 /// One attempt at `AttachThreadInput` + `SetForegroundWindow` for `window`.
 /// Returns true once `GetForegroundWindow()` actually reports `window`.
 pub(crate) fn try_raise_to_foreground(window: Hwnd) -> bool {
     unsafe {
         let foreground = GetForegroundWindow();
         let current_thread = GetCurrentThreadId();
-        let mut foreground_thread = 0u32;
-        if !foreground.is_null() {
-            GetWindowThreadProcessId(foreground, &mut foreground_thread);
-        }
-        let mut target_thread = 0u32;
-        GetWindowThreadProcessId(window, &mut target_thread);
+        let foreground_thread = input_thread(foreground);
+        let target_thread = input_thread(window);
         let attached_to_foreground = foreground_thread != 0
             && foreground_thread != current_thread
             && AttachThreadInput(current_thread, foreground_thread, 1) != 0;

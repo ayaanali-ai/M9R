@@ -1424,3 +1424,25 @@ T1149 authenticated work was interrupted. The inline installed huddle case leake
 5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
 
 `dev-tested`. Check the installed identity and independent huddle evidence before advancing. Use the synthetic-only harness and keep the real mic off.
+
+### 8G.1 · Installed follow-up after T1162–T1164
+
+1. Root cause (`file:line` and wrong assumption)
+
+On 008a0ea8, win32.rs:420–432 and main.rs:467–472 passed process IDs to AttachThreadInput. In T1163, the broker acquired the lease but Edge never gained focus. The native timing log omits responses below 250 ms. youtube.rs:211–237 searched the document separately for each button and deferred theater mode behind ad completion. browser_plan.rs:12 omitted two Skip variants. Use one cached button scan, check the live control before invocation and keep the ad exclusion and deadline. T1164 completed after hangup. Independent Notepad readback confirmed all three lines, including Ready for review. The first installed five-minute gate failed.
+
+2. Files changed + net lines added/deleted (`git diff --stat`)
+
+Six Rust files +64/−25 including tests, plus BUILD_ORDER.md and this entry. No package or ratchet changes.
+
+3. New regression test name + proof it failed before the fix
+
+`foreground_lease_uses_input_thread_not_process` read PID 28308 instead of TID 9448 on a real desktop HWND, without changing focus. `watch_confirmation_does_not_count_skip_variants_as_content` failed on Skip. Both red logs are in [.workcache/cut8g1](.workcache/cut8g1/).
+
+4. Exact commands run + exact pass/fail/skip counts
+
+`npx tsc --noEmit -p .` passed. `cargo test --manifest-path native-input-host/Cargo.toml -- wheel:: watch_confirmation youtube::` 10/0/0. `node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/eyes.test.ts scripts/cua-stage-driver.test.ts scripts/windows-desktop-stage.test.ts scripts/stage-operation-receipts.test.ts scripts/multiplayer-dispatch-fence.test.ts scripts/multiplayer-mutation-scheduler.test.ts` 240/0/0. `npm run verify:push` log in verify2.log. First install matched HEAD 008a0ea8, 183 artifacts, 88 tests passed.
+
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
+
+`dev-tested` for the follow-up. Do not infer installed acceptance from a CI pass. Run the second approved synthetic-only huddle once on a matching installed build and use the corresponding live-*.windows, broker, and receipt evidence. 8H is blocked until 3/3 pass.

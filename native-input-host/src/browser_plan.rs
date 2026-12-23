@@ -9,9 +9,34 @@ const WATCH:&str="https://www.youtube.com/watch?v=";
 // Never click an advertiser or restart the original plan's clock.
 fn awaiting_main_video(now:Instant,deadline:Instant,button:impl Fn(&'static str)->bool)->Result<bool,String>{
     if now>=deadline{return Err("Player not confirmed. Inspect this watch page without replaying search.".into());}
-    Ok(["Skip Ad","Skip ad","Skip Ads","Skip ads","Visit advertiser","About this ad"].into_iter().any(button))
+    Ok(foreground::SKIP.into_iter().chain(["Visit advertiser","About this ad"]).any(button))
 }
 
+fn name(el:&IUIAutomationElement)->Option<String>{
+    unsafe{el.CurrentName().ok().map(|s|s.to_string())}
+}
+// One UIA traversal for the player tick. Never infer ad absence from a failed read.
+fn watch_buttons(client:&IUIAutomation,doc:&IUIAutomationElement)->windows::core::Result<Vec<(String,IUIAutomationElement)>>{
+    unsafe{
+        let kind=client.CreatePropertyCondition(UIA_ControlTypePropertyId,&VARIANT::from(UIA_ButtonControlTypeId.0))?;
+        let cache=client.CreateCacheRequest()?;
+        cache.AddProperty(UIA_NamePropertyId)?;
+        let buttons=doc.FindAllBuildCache(TreeScope_Descendants,&kind,&cache)?;
+        (0..buttons.Length()?).map(|i|{
+            let el=buttons.GetElement(i)?;
+            Ok((el.CachedName()?.to_string(),el))
+        }).collect()
+    }
+}
+
+#[test]
+fn watch_confirmation_does_not_count_skip_variants_as_content(){
+    let start=Instant::now();
+    for skip in ["Skip","Skip Ad (k)","Skip Ad","Skip ad","Skip Ads","Skip ads"]{
+        assert_eq!(foreground::media(&json!({"role":"button","name":skip})),Some("skip ad"));
+        assert!(awaiting_main_video(start,start+Duration::from_secs(18),|s|[skip,"Pause (k)","Theater mode (t)"].contains(&s)).unwrap(),"{skip}");
+    }
+}
 #[test]
 fn watch_confirmation_survives_two_ad_slots_within_plan_deadline(){
     let now=Instant::now();
@@ -143,12 +168,12 @@ impl Program {
             "theater_mode"=>&modes,
             "play_pause"=>&["Pause (k)","Play (k)","Pause","Play"],
             "mute_toggle"=>&["Mute (m)","Unmute (m)","Mute","Unmute"],
-            "skip_ad"=>&["Skip Ad","Skip ad","Skip ads","Skip","Skip Ads","Skip Ad (k)"],
+            "skip_ad"=>&foreground::SKIP,
             _=>return Err("unknown player control".into())
         };
         let (label,el)=labels.iter().find_map(|&l|Some((l,find(&client,&doc,UIA_ButtonControlTypeId,UIA_NamePropertyId,l)?))).ok_or("player control unavailable")?;
         self.ready()?;
-        if value(&doc).as_deref().and_then(video_id)!=Some(id) || unsafe{el.CurrentName()}.ok().map(|s|s.to_string()).as_deref()!=Some(label){return Err("player changed".into());}
+        if value(&doc).as_deref().and_then(video_id)!=Some(id) || name(&el).as_deref()!=Some(label){return Err("player changed".into());}
         details["watchUrl"]=json!(url);
         if !foreground::WIDE.contains(&label){
             waypoint::element(&el,"reflex",0);
