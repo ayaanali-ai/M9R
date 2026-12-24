@@ -7,7 +7,7 @@ import {CallCaptions,type Alignment} from "./call-captions";
 type Mode="solo"|"huddle";
 type Seat={id:string;agent:string;voiceId:string;text:string;streaming?:boolean};
 type Room={callId?:string;pendingIds?:string[];activeSpeaker:string|null;thinking?:string;turn?:Seat;upcoming?:Seat;floorQueue:string[];callMode:Mode};
-type Invoke=(name:string,args?:Record<string,unknown>)=>Promise<unknown>;
+type Invoke=(name:string,args?:Record<string,unknown>,options?:{headers:Record<string,string>})=>Promise<unknown>;
 export const voiceTelemetry=new EventTarget();
 let live:Call|undefined;
 export function syncVoice(room?:Room){live?.update(room);}
@@ -450,14 +450,31 @@ class Call {
       const started=performance.now();
       let backend=this.recognition?"scribe":"whisper";
       const {utteranceId,speechEnd}=this;
+      const remaining=()=>Math.max(0,Math.min(2900,speechEnd+2900-Date.now()));
+      let localAt:number|undefined;
       const report=(error?:unknown)=>{
         const stt={utteranceId,speechEnd,commitAt:Date.now(),backend,fallbackReason:remote?.reason||null,audioMs:pcm.length/16,elapsedMs:Math.round(performance.now()-started),
+          scribeMs:remote?Math.round((localAt??performance.now())-started):0,
+          whisperMs:localAt===undefined?0:Math.round(performance.now()-localAt),
           ...(error===undefined?{}:{error:String(error).slice(0,300)})};
         void this.control({stt}).catch(e=>console.error("[voice-director] STT report failed",e));
       };
-      const local=()=>this.invoke("voice_transcribe",new Uint8Array(bytes.buffer) as unknown as Record<string,unknown>);
+      const local=async()=>{
+        localAt=performance.now();
+        const data=new Uint8Array(bytes.buffer) as unknown as Record<string,unknown>;
+        if(!remote)return this.invoke("voice_transcribe",data);
+        const ms=remaining(),timeout=Error("Local recognition timeout");
+        if(!ms)throw timeout;
+        let timer:ReturnType<typeof setTimeout>|undefined;
+        try{
+          const result=await Promise.race([this.invoke("voice_transcribe",data,{headers:{"x-m9r-stt-ms":String(ms)}}),
+            new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(timeout),ms);})]);
+          if(!remaining())throw timeout;
+          return result;
+        }finally{clearTimeout(timer);}
+      };
       const remote=this.recognition;
-      const transcript=remote?remote.finish().then(text=>{
+      const transcript=remote?remote.finish(remaining()).then(text=>{
         if(text!==undefined || !remote.reason || live!==this || id!==this.version)return text;
         this.retryStt=id;backend="whisper";this.reportFrame?.();return local();
       }):local();
@@ -472,7 +489,7 @@ class Call {
         if(id!==this.version||this.muted||!this.speaking)return;
         this.retryUntil=performance.now()+3000;
         this.finishSpeech("");
-      }).finally(()=>{this.decoding=false;});
+      }).finally(()=>{this.decoding=false;if(this.retryStt===id){this.retryStt=undefined;if(live===this)this.reportFrame?.();}});
     }
     if(this.frames.length>900){this.version++;this.retryUntil=performance.now()+3000;this.finishSpeech("");}
   }

@@ -15,6 +15,64 @@ fn awaiting_main_video(now:Instant,deadline:Instant,button:impl Fn(&'static str)
     Ok(!actual.is_some_and(|(total,_)| total>0 && total>=listed && total-listed<precision))
 }
 
+#[derive(Default)]
+struct Playback {
+    previous: Option<(u64,u64)>,
+    skipped: bool,
+    refocused: bool,
+}
+#[derive(Debug,PartialEq)]
+enum Tick { Wait, Skip, Main(bool) }
+impl Playback {
+    fn sample(&mut self,waiting:bool,skip_visible:bool,actionable:bool,playing:bool,clock:Option<&str>)->Tick {
+        if !skip_visible {self.skipped=false;}
+        if waiting {
+            self.previous=None;
+            if skip_visible && actionable && !self.skipped {
+                self.skipped=true;
+                return Tick::Skip;
+            }
+            return Tick::Wait;
+        }
+        let last=self.previous.take();
+        if !playing {return Tick::Main(false);}
+        let Some((at,total))=clock.and_then(|s|s.split_once(" of ")).and_then(|(a,b)|
+            Some((duration_seconds(a)?.0,duration_seconds(b)?.0))) else{return Tick::Wait;};
+        if at>=total {return Tick::Wait;}
+        self.previous=Some((at,total));
+        Tick::Main(last.is_some_and(|(before,len)|total==len && at>before))
+    }
+    fn poll(&mut self,plan:&Program,doc:&IUIAutomationElement,id:&str,buttons:&[(String,IUIAutomationElement)],
+            duration:&str,clock:Option<&str>,playing:bool,details:&mut Value)->Result<Option<bool>,String>{
+        let has=|label:&str|buttons.iter().any(|(s,_)|s==label);
+        let waiting=awaiting_main_video(Instant::now(),plan.deadline,has,duration,clock)?;
+        let mut skips=buttons.iter().filter(|(s,_)|foreground::SKIP.contains(&s.as_str()));
+        let first=skips.next();
+        let available=|el:&IUIAutomationElement|unsafe{
+            el.CurrentIsEnabled().is_ok_and(|x|x.as_bool()) && el.CurrentIsOffscreen().is_ok_and(|x|!x.as_bool())
+        };
+        let unique=first.filter(|(_,el)|skips.next().is_none() && available(el));
+        match self.sample(waiting,first.is_some(),unique.is_some(),playing,clock){
+            Tick::Main(advanced)=>return Ok(Some(advanced)),
+            Tick::Skip=>{
+                let (label,el)=unique.ok_or("missing skip control")?;
+                plan.ready()?;
+                if value(doc).as_deref().and_then(video_id)!=Some(id){return Err("watch page changed".into());}
+                if name(el).as_ref()!=Some(label) || !available(el) {self.skipped=false;return Ok(None);}
+                youtube::invoke(el)?;
+                details["skipCount"]=json!(details["skipCount"].as_u64().unwrap_or(0)+1);
+            }
+            Tick::Wait if !self.refocused && focus(plan.hwnd,plan.pid).is_none()=>{
+                // Chromium can suspend a covered player between two pre-roll slots.
+                drop(plan.acquire()?);
+                self.refocused=true;
+            }
+            Tick::Wait=>{}
+        }
+        Ok(None)
+    }
+}
+
 // The accessible card can say "45 minutes" for 45:54. Preserve its precision.
 fn duration_seconds(text:&str)->Option<(u64,u64)>{
     let mut words=text.split_whitespace();
@@ -59,6 +117,33 @@ fn watch_buttons(client:&IUIAutomation,doc:&IUIAutomationElement)->windows::core
     }
 }
 
+#[test]
+fn t1182_preroll_requires_advancing_main_clock(){
+    let now=Instant::now();
+    let mut player=Playback::default();
+    let mut wait=|clock|{
+        let waiting=awaiting_main_video(now,now+Duration::from_secs(45),|s|s=="Pause (k)","45 minutes",Some(clock)).unwrap();
+        player.sample(waiting,false,false,true,Some(clock))!=Tick::Main(true)
+    };
+    assert!(wait("0 Minutes 2 Seconds of 0 Minutes 5 Seconds"));
+    assert!(wait("4 Minutes 44 Seconds of 45 Minutes 54 Seconds"),"first matching clock is not evidence of progress");
+    assert!(wait("4 Minutes 44 Seconds of 45 Minutes 54 Seconds"));
+    assert!(!wait("4 Minutes 45 Seconds of 45 Minutes 54 Seconds"));
+}
+#[test]
+fn t1182_skip_only_once_per_actionable_slot_and_reset_progress(){
+    let mut player=Playback::default();
+    let tick=|p:&mut Playback,secs|p.sample(false,false,false,true,Some(&format!("{secs} seconds of 45 minutes")));
+    assert_eq!(tick(&mut player,1),Tick::Main(false));
+    for _ in 0..2 {
+        assert_eq!(player.sample(true,true,false,true,None),Tick::Wait);
+        assert_eq!(player.sample(true,true,true,true,None),Tick::Skip);
+        assert_eq!(player.sample(true,true,true,true,None),Tick::Wait);
+        assert_eq!(player.sample(true,false,false,true,None),Tick::Wait);
+    }
+    assert_eq!(tick(&mut player,2),Tick::Main(false));
+    assert_eq!(tick(&mut player,3),Tick::Main(true));
+}
 #[test]
 fn t1167_unskippable_preroll_is_not_main_video(){
     let now=Instant::now();

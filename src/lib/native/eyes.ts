@@ -41,7 +41,7 @@ export const reflexFields = {
   steps:z.array(step).min(1).max(32),
   pixel:z.tuple([z.number().int().min(0).max(16384),z.number().int().min(0).max(16384),extent,extent,z.string().regex(/^#[0-9a-fA-F]{6}$/)]).optional(),
   control:z.string().trim().min(1).max(60).optional(),
-  timeoutMs:z.number().int().min(50).max(18000).default(2000)
+  timeoutMs:z.number().int().min(50).max(50000).default(2000)
 };
 export function playerSteps(steps:z.infer<typeof step>[]){
   return steps.length<=4 && steps.every(s=>"reflex" in s && ["play_pause","mute_toggle","theater_mode","skip_ad"].includes(s.reflex));

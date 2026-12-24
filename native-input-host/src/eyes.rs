@@ -533,10 +533,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let result = if expired {
                     Err("watch expired".to_string())
                 } else {
-                    let deadline = *start + Duration::from_millis(v["timeoutMs"].as_u64().unwrap_or(2000).min(if v["steps"].as_array().and_then(|a|a.last()).is_some_and(|s|s["playFirstVideo"]==true){18000}else{10000}));
+                    let video=v["steps"].as_array().and_then(|a|a.last()).is_some_and(|s|s["playFirstVideo"]==true);
+                    let deadline = *start + Duration::from_millis(v["timeoutMs"].as_u64().unwrap_or(2000).min(if video{50000}else{10000}));
                     let epoch=crate::win32::physical_input_epoch()?;
                     let session=browser::Program{hwnd,pid,epoch,deadline};
-                    let video=v["steps"].as_array().and_then(|a|a.last()).is_some_and(|s|s["playFirstVideo"]==true);
                     fire(batch, matched, |s| {
                         session.step(s,video,&mut details,&mut attempted)?;
                         sent += 1;

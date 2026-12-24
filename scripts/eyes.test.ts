@@ -92,6 +92,13 @@ test("Cut 3 warm local reflexes target one window, miss cleanly and acknowledge 
   }finally{host.close();store.close();removeTestFixtureRoot(root);}
 });
 
+test("T1182 reserves the longer pre-roll budget for verified playback only",()=>{
+ const plan={appId:"chrome",operationId:"watch",timeoutMs:50000,steps:[{navigate:"https://www.youtube.com/results?search_query=Creator"},{playFirstVideo:true}]};
+ assert.ok(reflexSchema.safeParse(plan).success);
+ assert.ok(!reflexSchema.safeParse({...plan,timeoutMs:50001}).success);
+ assert.ok(!reflexSchema.safeParse({...plan,steps:[{key:"Enter"}]}).success);
+});
+
 test("Cut 4 preserves ordinary deadlines and allows a verified channel round trip",()=>{
  const plan={appId:"chrome",operationId:"watch",timeoutMs:18000};
  assert.ok(reflexSchema.safeParse({...plan,steps:[{navigate:"https://www.youtube.com/results?search_query=Creator"},{playFirstVideo:true}]}).success);

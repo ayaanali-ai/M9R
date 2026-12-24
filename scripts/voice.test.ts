@@ -315,8 +315,8 @@ function discussion(voice:boolean){
   return {ui,connect,ask,answer,replies,play,calls,stops,members};
 }
 
-function callRig(t:import("node:test").TestContext,remote:boolean|"v4"=false){
-  t.mock.timers.enable({apis:["setTimeout","setInterval"]});
+function callRig(t:import("node:test").TestContext,remote:boolean|"v4"=false,whisperMs=400){
+  t.mock.timers.enable({apis:whisperMs===400?["setTimeout","setInterval"]:["setTimeout","setInterval","Date"],now:Date.now()});
   const d=discussion(false),saved=new Map<string,PropertyDescriptor|undefined>();
   const tracks=[{enabled:true,onended:()=>{},stop(){this.enabled=false;}}];
   const starts:number[]=[],stops:number[]=[],tones:{at:number;end:number}[]=[],synth:string[]=[],commands:Record<string,unknown>[]=[];
@@ -344,7 +344,7 @@ function callRig(t:import("node:test").TestContext,remote:boolean|"v4"=false){
   }
   const tick=async(ms=0)=>{clock.time+=ms/1000;t.mock.timers.tick(ms);await new Promise(r=>setImmediate(r));};
   const invoke=async(name:string,args?:Record<string,unknown>)=>{
-    if(name==="voice_transcribe"){commands.push({whisper:true});return new Promise(resolve=>setTimeout(()=>resolve("Recovered."),400));}
+    if(name==="voice_transcribe"){commands.push({whisper:true});return new Promise(resolve=>setTimeout(()=>resolve("Recovered."),whisperMs));}
     if(name==="voice_synthesize"){synth.push(String(args?.text));return new Int16Array([500]).buffer;}
     if(name==="voice_control"){
       const body=args!.body as Record<string,unknown>;commands.push(body);
@@ -396,6 +396,20 @@ test("8I wait actually steers only the active task without a named addressee",as
   assert.deepEqual(d.canceled,[]);
 });
 
+test("8I final bounds Scribe and stalled Whisper together from speech end and ignores late text",async t=>{
+  const d=callRig(t,"v4",7762);
+  d.start();await d.tick();d.interrupt();await d.tick(500);
+  const quiet=()=>{for(let i=0;i<13;i++)d.workers[0]!.onmessage!({data:{audio:new Float32Array(512),score:0}} as MessageEvent);};
+  quiet();await d.tick(650);await d.tick(1850);
+  const stt=d.commands.find(c=>c.stt)?.stt as {error:string;speechEnd:number;commitAt:number;fallbackReason:string};
+  assert.ok(stt?.error,"must relinquish the floor by 3000 ms");
+  assert.ok(stt.commitAt-stt.speechEnd<=3000);
+  assert.equal(stt.fallbackReason,"commit-timeout");
+  d.interrupt();await d.tick();quiet();sockets.at(-1)!.emit({message_type:"committed_transcript",text:"Next."});
+  await d.tick();await d.tick(8000);
+  assert.deepEqual(d.commands.filter(c=>c.transcript).map(c=>c.transcript),["Next."]);
+});
+
 test("8I stalled Scribe commit shows RECONNECTING MIC by 1500 ms while Whisper runs",async t=>{
   const d=callRig(t,"v4"),states:string[]=[];
   const listen=(e:Event)=>states.push((e as CustomEvent).detail.status);
@@ -403,7 +417,7 @@ test("8I stalled Scribe commit shows RECONNECTING MIC by 1500 ms while Whisper r
   d.start();await d.tick();d.interrupt();await d.tick();
   for(let i=0;i<13;i++)d.workers[0]!.onmessage!({data:{audio:new Float32Array(512),score:0}} as MessageEvent);
   assert.equal(sockets.at(-1)!.sent.at(-1)?.commit,true);
-  await d.tick(1499);assert.ok(!states.includes("RECONNECTING MIC"));
+  await d.tick(649);assert.ok(!states.includes("RECONNECTING MIC"));
   await d.tick(1);assert.equal(states.at(-1),"RECONNECTING MIC");
   assert.equal(d.commands.filter(c=>c.whisper).length,1);
   await d.tick(400);await d.tick(60);

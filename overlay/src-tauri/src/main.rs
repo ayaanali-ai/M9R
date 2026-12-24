@@ -1230,7 +1230,9 @@ async fn voice_transcribe(window: tauri::WebviewWindow, request: tauri::ipc::Req
         return Err("Invalid voice frame".into());
     }
     let samples = bytes.chunks_exact(2).map(|x| i16::from_le_bytes([x[0],x[1]]) as f32/32768.0).collect();
-    tauri::async_runtime::spawn_blocking(move || native_dictation::voice(samples)).await.map_err(|e|e.to_string())?
+    let deadline = request.headers().get("x-m9r-stt-ms").and_then(|h| h.to_str().ok()?.parse::<u64>().ok())
+        .map(|ms| std::time::Instant::now() + std::time::Duration::from_millis(ms.min(2900)));
+    tauri::async_runtime::spawn_blocking(move || native_dictation::voice(samples, deadline)).await.map_err(|e|e.to_string())?
 }
 
 #[tauri::command]

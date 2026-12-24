@@ -32,7 +32,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration,Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use tauri::{AppHandle, Emitter};
@@ -57,7 +57,7 @@ const MAX_CAPTURE_SECONDS: usize = 46;
 const STOP_REPLY_TIMEOUT: Duration = Duration::from_secs(60);
 
 enum Command_ {
-    Voice { samples: Vec<f32>, reply: Sender<Result<String, String>>, slot: VoiceSlot },
+    Voice { samples: Vec<f32>, deadline: Option<Instant>, reply: Sender<Result<String, String>>, slot: VoiceSlot },
     Start { session_id: String, reply: Sender<Result<(), String>> },
     Stop { session_id: String, reply: Sender<Result<String, String>> },
 }
@@ -324,7 +324,7 @@ fn resample_to_mono_16k(raw: &[f32], input_rate: u32, channels: u16) -> Vec<f32>
 /// per transcription -- that allocates ~220MB of fresh compute buffers every time (see the
 /// `whisper_init_state` log lines), which was most of the "couple seconds" lag the user felt between
 /// release and getting text back. Confirmed live 2026-11-22.
-fn transcribe(state: &mut whisper_rs::WhisperState, samples: &[f32]) -> Result<String, String> {
+fn transcribe(state: &mut whisper_rs::WhisperState, samples: &[f32], deadline: Option<Instant>) -> Result<String, String> {
     if samples.is_empty() {
         return Ok(String::new());
     }
@@ -338,8 +338,23 @@ fn transcribe(state: &mut whisper_rs::WhisperState, samples: &[f32]) -> Result<S
     params.set_print_realtime(false);
     params.set_print_timestamps(false);
     let threads = std::thread::available_parallelism().map(|n| n.get() as i32).unwrap_or(4);
-    params.set_n_threads(threads.min(4));
-    state.full(params, samples).map_err(|e| e.to_string())?;
+    params.set_n_threads(threads.min(if deadline.is_some(){6}else{4}));
+    if let Some(limit)=deadline.as_ref() {
+        if Instant::now()>=*limit {return Err("Local recognition timeout".into());}
+        // 50 encoder frames/second plus one second of padding, without trimming any samples.
+        params.set_audio_ctx((samples.len().div_ceil(320)+50).clamp(256,1500) as i32);
+        unsafe extern "C" fn expired(data:*mut std::ffi::c_void)->bool {
+            Instant::now()>=*data.cast::<Instant>()
+        }
+        // SAFETY: full is synchronous. The read-only Instant lives until all worker callbacks finish.
+        unsafe {
+            params.set_abort_callback(Some(expired));
+            params.set_abort_callback_user_data(std::ptr::from_ref(limit).cast_mut().cast());
+        }
+    }
+    let result=state.full(params, samples);
+    if deadline.is_some_and(|limit| Instant::now()>=limit){return Err("Local recognition timeout".into());}
+    result.map_err(|e| e.to_string())?;
     let n = state.full_n_segments();
     let mut text = String::new();
     for i in 0..n {
@@ -423,7 +438,7 @@ fn run(app: AppHandle, rx: std::sync::mpsc::Receiver<Command_>) {
                     continue;
                 }
                 preview_passes += 1;
-                if let Ok(text) = transcribe(&mut state, &samples) {
+                if let Ok(text) = transcribe(&mut state, &samples, None) {
                     if session.accepting_samples.load(Ordering::Acquire) && !text.is_empty() && text != last_partial {
                         last_partial = text;
                         let _ = app.emit("dictation-interim", Interim { session_id: &session.id, text: &last_partial });
@@ -431,8 +446,8 @@ fn run(app: AppHandle, rx: std::sync::mpsc::Receiver<Command_>) {
                 }
             }
             Err(RecvTimeoutError::Disconnected) => break,
-            Ok(Command_::Voice { samples, reply, slot }) => {
-                let result = transcribe(&mut state, &samples);
+            Ok(Command_::Voice { samples, deadline, reply, slot }) => {
+                let result = transcribe(&mut state, &samples, deadline);
                 drop(slot);
                 let _ = reply.send(result);
             }
@@ -468,7 +483,7 @@ fn run(app: AppHandle, rx: std::sync::mpsc::Receiver<Command_>) {
                 }
                 let (_, microphone) = capture.take().expect("verified active dictation session");
                 let transcribe_started = std::time::Instant::now();
-                let result = microphone.finish().and_then(|samples| transcribe(&mut state, &samples));
+                let result = microphone.finish().and_then(|samples| transcribe(&mut state, &samples, None));
                 if debug {
                     eprintln!("M9R: final transcription finished in {:.2}s", transcribe_started.elapsed().as_secs_f32());
                 }
@@ -479,20 +494,21 @@ fn run(app: AppHandle, rx: std::sync::mpsc::Receiver<Command_>) {
     }
 }
 
-pub fn voice(samples: Vec<f32>) -> Result<String,String> {
+pub fn voice(samples: Vec<f32>, deadline: Option<Instant>) -> Result<String,String> {
     ready()?;
     let tx = COMMANDS.get().ok_or("Local recognizer unavailable")?;
     if VOICE_BUSY.swap(true, Ordering::AcqRel) { return Err("Previous recognition still finishing".into()); }
     let (reply, receive)=channel();
-    tx.send(Command_::Voice {samples,reply,slot:VoiceSlot})
+    tx.send(Command_::Voice {samples,deadline,reply,slot:VoiceSlot})
         .map_err(|_| recognizer_stopped())?;
-    receive.recv_timeout(Duration::from_secs(25)).map_err(|err| match err {
+    let timeout=deadline.map(|end|end.saturating_duration_since(Instant::now())).unwrap_or(Duration::from_secs(25));
+    receive.recv_timeout(timeout).map_err(|err| match err {
         RecvTimeoutError::Timeout => "Local recognition timeout".to_string(),
         RecvTimeoutError::Disconnected => recognizer_stopped(),
     })?
 }
 } // mod enabled
 #[cfg(not(feature = "dictation"))]
-pub fn voice(_: Vec<f32>) -> Result<String,String> { Err("Local dictation unavailable".into()) }
+pub fn voice(_: Vec<f32>, _: Option<std::time::Instant>) -> Result<String,String> { Err("Local dictation unavailable".into()) }
 #[cfg(feature = "dictation")]
 pub use enabled::{init, start, stop, voice};

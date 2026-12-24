@@ -158,6 +158,7 @@ impl Program {
         let mut work;
         let mut picked:Option<(String,String,String)>=None;
         let mut changed_mode=false;
+        let mut playback=Playback::default();
         let mut resumed=false;
         let mut selected_latest=false;
         let mut recovered=false;
@@ -215,7 +216,13 @@ impl Program {
                                 details["selectedId"]=json!(id);
                                 details["expectedTitle"]=json!(title);
                                 details["seekClock"]=json!(clock);
-                                let ad=awaiting_main_video(Instant::now(),self.deadline,|s|button(s).is_some(),label[title.len()..].trim(),clock.as_deref())?;
+                                let playing=button("Pause (k)").or_else(||button("Pause"));
+                                let Some(advanced)=playback.poll(self,&doc,id,&buttons,label[title.len()..].trim(),clock.as_deref(),playing.is_some(),details)? else{
+                                    stage="selected video's seek clock (unconfirmed or pre-roll)";
+                                    uia+=work.elapsed();
+                                    std::thread::sleep(Duration::from_millis(180));
+                                    continue;
+                                };
                                 let wide=theater && foreground::WIDE.into_iter().find_map(button).is_some();
                                 if theater && !wide && !changed_mode {
                                     if let Some(control)=foreground::THEATER.into_iter().find_map(button) {
@@ -226,13 +233,6 @@ impl Program {
                                         changed_mode=true;
                                     }
                                 }
-                                if ad {
-                                    stage="selected video's seek clock (unconfirmed or pre-roll)";
-                                    uia+=work.elapsed();
-                                    std::thread::sleep(Duration::from_millis(180));
-                                    continue;
-                                }
-                                let playing=button("Pause (k)").or_else(||button("Pause"));
                                 if playing.is_none() && !resumed {
                                     if let Some(play)=button("Play (k)").or_else(||button("Play")){
                                         self.ready()?;
@@ -241,10 +241,11 @@ impl Program {
                                         resumed=true;
                                     }
                                 }
-                                if let Some(player)=playing.filter(|_|(!theater || wide) && value(&doc).as_deref().and_then(video_id)==Some(id)){
+                                if let Some(player)=playing.filter(|_|advanced && (!theater || wide) && value(&doc).as_deref().and_then(video_id)==Some(id)){
                                     self.ready()?;
                                     waypoint::element(&player,"hover",0);
                                     details["watchUrl"]=json!(url);
+                                    details["clockAdvanced"]=json!(true);
                                     details["title"]=json!(title);
                                     details["publishedAge"]=json!(age);
                                     details["channel"]=json!(owner);

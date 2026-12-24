@@ -1658,3 +1658,25 @@ Under .workcache/cut8ipolish, red1.log saw zero speech requests by 600 ms (0/1/0
 5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
 
 `dev-tested`. 234d0164 passed verify:push, hook and CI, installed and matched health. Single 300 s live test 2/3. T1183 local audit and T1184 Notepad verified. T1182 reached the correct watch URL but only pre-roll was observed. All three rigs visible. First reply provider event → queued clause p50/p95 64/369 ms, safe text → queued 57/367 ms. Both pairs of busy asides cold. Codex model_not_found prompted a follow-up at src/lib/native/managed-provider-owner.ts:412,1354. The cached desktop launch profile lacked the validated model and effort. T1174 in scripts/managed-provider-owner-queue.test.ts reproduced null/null before the fix (0/1/0), then passed with identical PID/hash and separate tool bindings (1/0/0). T1167 in native-input-host/src/browser_plan.rs:69 failed on ambiguous player timeout (0/1/0). Keep selected landing and clock evidence distinct from watchUrl. Follow-up runs with the same commands above plus scripts/managed-provider-adapters.test.ts and scripts/codex-app-server-adapter.test.ts in the voice suite gave 228/0/0, 116/0/0 and 13/0/0. No second huddle. Live reuse and main playback remain open.
+
+### 8I-FINAL · verified playback through pre-roll and bounded speech recovery
+
+1. Root cause (`file:line` and wrong assumption)
+
+T1182 had 11.1 s left for playback. native-input-host/src/youtube.rs:218 used Skip as a wait signal and one duration match as playback. native-input-host/src/browser_plan.rs:27–80 now tracks each ad slot and requires advancing main time after rechecking the selected page. Verified video plans can explicitly allow 50 s. The old 9,762 ms commit included 500 ms before decode. pill/src/core/eleven.ts:107 set a 1,500 ms timer but the trace had no actual handoff timestamp. overlay/src-tauri/src/native_dictation.rs:496 gave the local call 25 s. pill/src/core/live-call.ts:453 now budgets 2,900 ms from speech end including up to 650 ms for Scribe. Only fallback gets the remaining native budget and shortened encoder context. Ignore late text, retain reconnect state and log both intervals.
+
+2. Files changed + net lines added/deleted (`git diff --stat`)
+
+12 implementation/test files +181/−39 plus this entry. No changes to the huddle UI, clause streaming, team reasoning, JIT, packaging, dependencies or ratchets.
+
+3. New regression test name + proof it failed before the fix
+
+`t1182_preroll_requires_advancing_main_clock` accepted a stationary first sample. `T1182 reserves the longer pre-roll budget for verified playback only` rejected 50 s. `8I final bounds Scribe and stalled Whisper together from speech end and ignores late text` retained the floor past 3 s. Each failed 0/1/0 before the fix. Offline native deadline replay also caught Whisper error −6. It now returns a timeout and the next decode succeeds. Same 7.424 s synthetic clip, three trials median 6,431 → 1,398 ms inference with a homophone error on “smoke tests passed”.
+
+4. Exact commands run + exact pass/fail/skip counts
+
+`npx tsc --noEmit -p .` after each fix, `npm --prefix pill run typecheck`, `cargo check --manifest-path overlay/src-tauri/Cargo.toml` and `npm run check:guardrails` passed. `cargo test --manifest-path native-input-host/Cargo.toml --lib eyes::browser` 15/0/0 with 65 filtered. `node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/eyes.test.ts scripts/task-desktop-stage.test.ts` 117/0/0. `node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/voice.test.ts scripts/managed-provider-owner-queue.test.ts scripts/web-ui-bridge.test.ts` 196/0/0.
+
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
+
+`dev-tested` before push. See [delivery and single installed acceptance](.workcache/cut8ifinal/result.md) for the final commit, CI, build identity, receipts, timed evidence, real versus induced fallback and live reuse.

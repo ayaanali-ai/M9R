@@ -171,9 +171,9 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
       return true;
     }
     else if(body.stt && typeof body.stt==="object"){
-      const {audioMs,elapsedMs,error,backend,fallbackReason,utteranceId,speechEnd,commitAt}=body.stt as Record<string,unknown>;
+      const {audioMs,elapsedMs,error,backend,fallbackReason,utteranceId,speechEnd,commitAt,scribeMs,whisperMs}=body.stt as Record<string,unknown>;
       if(!Number.isFinite(audioMs)||!Number.isFinite(elapsedMs))return false;
-      log(typeof error==="string"?"stt_failed":"stt_completed",{audioMs,elapsedMs,
+      log(typeof error==="string"?"stt_failed":"stt_completed",{audioMs,elapsedMs,scribeMs:Number.isFinite(scribeMs)?scribeMs:undefined,whisperMs:Number.isFinite(whisperMs)?whisperMs:undefined,
         utteranceId:speechId(utteranceId),speechEnd:Number.isSafeInteger(speechEnd)?speechEnd:undefined,commitAt:Number.isSafeInteger(commitAt)?commitAt:undefined,
         backend:backend==="scribe"?"scribe":"whisper",
         fallbackReason:typeof fallbackReason==="string"&&["token","connect-timeout","commit-timeout","remote-error","disconnected"].includes(fallbackReason)?fallbackReason:null,
