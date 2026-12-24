@@ -18,6 +18,33 @@ pub(super) fn open_creator(plan:&Program,doc:&IUIAutomationElement,el:&IUIAutoma
     Ok(true)
 }
 
+// Chromium can acknowledge SelectionItem.Select without activating the tab.
+fn tab_target(r:RECT,id:Vec<i32>)->Result<Step,String>{
+    if r.right<=r.left || r.bottom<=r.top || id.is_empty(){return Err("missing tab target".into());}
+    Ok(Step::Target(r.left.midpoint(r.right),r.top.midpoint(r.bottom),json!(id).to_string(),0))
+}
+pub(super) fn activate_tab(plan:&Program,doc:&IUIAutomationElement,url:&str,tab:&IUIAutomationElement,
+                matches:impl FnOnce(&str)->bool)->Result<(),String>{
+    let _guard=plan.acquire()?;
+    let rect=unsafe{tab.CurrentBoundingRectangle()}.map_err(|e|plan_error("tab bounds",e))?;
+    let step=tab_target(rect,crate::shell_accessibility::element_runtime_id(tab).ok_or("missing tab identity")?)?;
+    if !name(tab).as_deref().is_some_and(matches) || value(doc).as_deref()!=Some(url)
+        || focus(plan.hwnd,plan.pid).is_none(){return Err("channel or tab changed".into());}
+    plan.ready()?;
+    dispatch(plan.hwnd,plan.pid,&step)
+}
+#[test]
+fn t1189_videos_uses_identity_checked_activation_before_grid_readback(){
+    let r=RECT{left:282,top:749,right:345,bottom:810};
+    assert_eq!(tab_target(r,vec![42,17]).unwrap(),Step::Target(313,779,"[42,17]".into(),0));
+    assert!(tab_target(r,vec![]).is_err());
+    assert!(tab_target(RECT::default(),vec![42,17]).is_err());
+    let grid="https://www.youtube.com/@strawberryparkchannel/videos";
+    let creator=next_page(grid,"",true);
+    assert!(!destination(creator,grid,creator).unwrap());
+    assert!(destination(grid,grid,creator).unwrap());
+}
+
 pub(super) fn open_videos(plan:&Program,client:&IUIAutomation,doc:&IUIAutomationElement,
                          creator:&str,page:&str,elapsed:Duration)->Result<bool,String>{
     let tab=find(client,doc,UIA_TabItemControlTypeId,UIA_NamePropertyId,"Videos");
@@ -25,10 +52,7 @@ pub(super) fn open_videos(plan:&Program,client:&IUIAutomation,doc:&IUIAutomation
     plan.ready()?;
     if value(doc).as_deref()!=Some(creator){return Err("channel changed".into());}
     let Some(tab)=tab else {plan.navigate(page)?;return Ok(true);};
-    if name(&tab).as_deref()!=Some("Videos"){return Err("Videos tab changed".into());}
-    if let Some(choice)=selection(&tab) {
-        unsafe{choice.Select()}.map_err(|e|plan_error("select Videos",e))?;
-    }else{invoke(&tab)?;}
+    activate_tab(plan,doc,creator,&tab,|s|s=="Videos")?;
     Ok(true)
 }
 pub(super) fn destination(actual: &str, expected: &str, previous: &str) -> Result<bool, String> {

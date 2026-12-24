@@ -296,12 +296,7 @@ impl Program {
                                     .filter(|el|name(el).is_some_and(|s|latest_name(&s)))));
                         let active=chip.as_ref().and_then(selected);
                         if active==Some(false) && !selected_latest {
-                            self.ready()?;
-                            let item=chip.as_ref().unwrap();
-                            waypoint::element(item,"click",0);
-                            if let Some(choice)=selection(item){
-                                unsafe{choice.Select()}.map_err(|e|plan_error("select Latest",e))?;
-                            }else{invoke(item)?;}
+                            navigation::activate_tab(self,&doc,&url,chip.as_ref().unwrap(),latest_name)?;
                             selected_latest=true;
                         }
                         let query=step["creator"].as_str().unwrap_or_default();

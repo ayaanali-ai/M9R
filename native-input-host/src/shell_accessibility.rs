@@ -240,7 +240,7 @@ impl Drop for ComApartment {
 
 /// UIA's live runtime identity is shared across observers and does not depend on
 /// a snapshot's generated ref or the control's current tree position.
-fn element_runtime_id(element: &IUIAutomationElement) -> Option<Vec<i32>> {
+pub(crate) fn element_runtime_id(element: &IUIAutomationElement) -> Option<Vec<i32>> {
     use windows::Win32::System::Com::SAFEARRAY;
     use windows::Win32::System::Ole::{SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetDim,
         SafeArrayGetElemsize, SafeArrayGetLBound, SafeArrayGetUBound, SafeArrayUnaccessData};
