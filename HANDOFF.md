@@ -1725,7 +1725,7 @@ t1191_creator_link_navigates_directly_to_grid_without_tab_activation and t1191_a
 
 4. Exact commands run + exact pass/fail/skip counts
 
-`npx tsc --noEmit -p .`, `npm run check:guardrails` and `npm run verify:push` passed. Focused serial TS 337/0/0. `cargo test --manifest-path native-input-host/Cargo.toml -- --test-threads=1` 107/0/3. Installed OpenCode with local Qwen returned both standalone texts, and the managed aside completed in 26,322 ms. The saved Big Pickle model remains unchanged. Hosted free asides returned 429.
+`npx tsc --noEmit -p .`, `npm run check:guardrails` and `npm run verify:push` passed. Focused serial TS 337/0/0. `cargo test --manifest-path native-input-host/Cargo.toml -- --test-threads=1` 107/0/3. The CLI package test reproduced a missing import at voice-aside.ts:6 (0/1/0). Reused native inbox-core redaction and reran typecheck and package/provider tests (123/0/0). Local Qwen returned both standalone texts and the managed aside completed in 26,322 ms. Hosted free asides returned 429. No saved model change.
 
 5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
 

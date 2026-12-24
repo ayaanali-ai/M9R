@@ -3,7 +3,7 @@ import type { ManagedProviderOwnerConnectionContext as Context } from "./managed
 import { conversationPrompt, conversationReply } from "./conversation-reply";
 import {speechTiming} from "./latency-telemetry";
 import {createHash,randomUUID} from "node:crypto";
-import {redactSession} from "../session-redaction";
+import {redactSecrets} from "./inbox-core";
 
 // Never copy the desktop session, its MCP configuration or its launch credentials.
 export function asideContext(original:Context,id:string):Context {
@@ -89,7 +89,7 @@ export function voiceAsides(open:(profile:Profile,id:string)=>Promise<ManagedPro
           return;
         }
       }catch(error){
-        failure=redactSession(error instanceof Error?error.message:String(error)).redactedText.slice(0,1200);
+        failure=redactSecrets(error instanceof Error?error.message:String(error)).slice(0,1200);
       }finally{
         reply?.close();
         clearTimeout(timeout);
