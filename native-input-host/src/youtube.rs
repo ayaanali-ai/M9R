@@ -150,7 +150,8 @@ impl Program {
         let mut videos=channel_page(expected).then(||expected.to_string());
         if videos.is_some(){details["channelPage"]=json!(expected);}
         let prior=details["previous"].take();
-        let mut last_url=prior.as_str();
+        let mut last_url=prior.as_str().map(str::to_owned);
+        let mut via_link=false;
         let mut waiting=Instant::now();
         let mut loaded=false;
         let mut uia=Duration::ZERO;
@@ -173,12 +174,19 @@ impl Program {
                 let url=value(&doc).unwrap_or_default();
                 Some((doc,url))
             };
-            let route=videos.as_deref().zip(last_url).filter(|_|!loaded&&picked.is_none() &&
+            let next=navigation::next_page(videos.as_deref().unwrap_or(expected),last_url.as_deref().unwrap_or(""),via_link);
+            let route=videos.as_ref().map(|_|next).zip(last_url.as_deref()).filter(|_|!loaded&&picked.is_none() &&
                 waiting.elapsed()>=Duration::from_millis(350) && focus(self.hwnd,self.pid).is_none());
             if let Some((doc,url))=read_navigation(read,route,&mut recovered,||self.acquire())?{
                 if route.is_none() && picked.is_none() && (!loaded || !url.starts_with(HOME)) {
-                    if let Some(prev)=last_url {destination(&url,videos.as_deref().unwrap_or(expected),prev)?;}
+                    if let Some(prev)=last_url.as_deref() {destination(&url,next,prev)?;}
                     else if waiting.elapsed()>Duration::from_millis(800){destination(&url,expected,"")?;}
+                }
+                if let Some(page)=videos.as_deref().filter(|page|via_link && *page!=next && url==next){
+                    if navigation::open_videos(self,&client,&doc,next,page,waiting.elapsed())?{
+                        last_url=Some(url);waiting=Instant::now();stage="Videos tab";
+                    }
+                    std::thread::sleep(Duration::from_millis(60));continue;
                 }
                 if !loaded && (if let Some((id,_,_))=&picked {video_id(&url)==Some(id.as_str())}
                     else {url==videos.as_deref().unwrap_or(expected)}) {
@@ -270,11 +278,11 @@ impl Program {
                         self.ready()?;
                         uia+=work.elapsed();
                         let input=Instant::now();
-                        self.navigate(&page)?;
+                        via_link=navigation::open_creator(self,&doc,&el,expected,&creator,&page)?;
                         details["inputDispatchMs"]=json!(details["inputDispatchMs"].as_u64().unwrap_or(0)+input.elapsed().as_millis() as u64);
                         work=Instant::now();
                         waiting=work;loaded=false;
-                        last_url=Some(expected);
+                        last_url=Some(expected.to_owned());
                         details["channelPage"]=json!(page);
                         videos=Some(page);
                         stage="channel navigation";

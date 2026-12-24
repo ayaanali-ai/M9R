@@ -1,4 +1,36 @@
 //! Keep the renderer visible across a channel transition without repeating the input.
+use super::*;
+
+// Only the link path may visit the exact creator before the Videos grid.
+pub(super) fn next_page<'a>(page:&'a str,previous:&str,via_link:bool)->&'a str {
+    page.strip_suffix("/videos").filter(|c|via_link && *c!=previous).unwrap_or(page)
+}
+
+pub(super) fn open_creator(plan:&Program,doc:&IUIAutomationElement,el:&IUIAutomationElement,
+                          search:&str,creator:&str,page:&str)->Result<bool,String>{
+    let link=unsafe{el.GetCurrentPattern(UIA_InvokePatternId).and_then(|p|p.cast::<IUIAutomationInvokePattern>())};
+    plan.ready()?;
+    if value(doc).as_deref()!=Some(search) || channel(el).as_deref()!=Some(creator) || !channel_page(page){
+        return Err("creator link changed".into());
+    }
+    let Ok(link)=link else {plan.navigate(page)?;return Ok(false);};
+    unsafe{link.Invoke()}.map_err(|e|plan_error("open creator link",e))?;
+    Ok(true)
+}
+
+pub(super) fn open_videos(plan:&Program,client:&IUIAutomation,doc:&IUIAutomationElement,
+                         creator:&str,page:&str,elapsed:Duration)->Result<bool,String>{
+    let tab=find(client,doc,UIA_TabItemControlTypeId,UIA_NamePropertyId,"Videos");
+    if tab.is_none() && elapsed<Duration::from_secs(3){return Ok(false);}
+    plan.ready()?;
+    if value(doc).as_deref()!=Some(creator){return Err("channel changed".into());}
+    let Some(tab)=tab else {plan.navigate(page)?;return Ok(true);};
+    if name(&tab).as_deref()!=Some("Videos"){return Err("Videos tab changed".into());}
+    if let Some(choice)=selection(&tab) {
+        unsafe{choice.Select()}.map_err(|e|plan_error("select Videos",e))?;
+    }else{invoke(&tab)?;}
+    Ok(true)
+}
 pub(super) fn destination(actual: &str, expected: &str, previous: &str) -> Result<bool, String> {
     if actual == expected {
         return Ok(true);
@@ -38,6 +70,22 @@ pub(super) fn read_navigation<T, G>(
 mod tests {
     use super::super::first_upload;
     use super::*;
+    #[test]
+    fn t1186_channel_link_lands_before_selecting_videos() {
+        let search="https://www.youtube.com/results?search_query=Strawberry+Park";
+        let creator="https://www.youtube.com/@strawberryparkchannel";
+        let grid="https://www.youtube.com/@strawberryparkchannel/videos";
+        let mut recovered=false;
+        let mut read=|observed:&str, previous:&str| {
+            read_navigation(||Some(((),observed.to_owned())),Some((next_page(grid,previous,true),previous)),&mut recovered,||Ok(()))
+        };
+        assert!(read(search,search).unwrap().is_none());
+        assert!(read("https://www.youtube.com/@other",search).is_err());
+        assert!(read(creator,search).expect("the existing channel link must be usable without a second omnibox").is_some());
+        assert!(read(creator,creator).unwrap().is_none());
+        assert!(read(grid,creator).unwrap().is_some());
+        assert_eq!(next_page(grid,search,false),grid);
+    }
     #[test]
     fn t1178_channel_transition_recovers_without_replaying_navigation() {
         use std::cell::Cell;
