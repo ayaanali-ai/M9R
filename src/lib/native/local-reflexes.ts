@@ -1,8 +1,19 @@
+import {deadline} from "./speculative-runner";
 import { z } from "zod";
 import type { EyesHost } from "./eyes-host";
 
 export const localCommand=z.enum([
-  "play_pause","mute_toggle","nav_back","nav_forward","tab_close","tab_refresh","skip_ad","theater_mode"
+  "focus_window","minimize_window","maximize_window","restore_window","close_window","snap_left","snap_right","switch_window","new_tab","close_tab","next_tab","prev_tab","reopen_tab","navigate_url","back","forward","reload","find_in_page","scroll","zoom_in","zoom_out","zoom_reset","play_pause","mute_toggle","volume_up","volume_down","theater_mode","fullscreen_toggle","skip_ad","seek_forward","seek_backward","select_all","copy","cut","paste_text","replace_text","undo","redo","save","submit_enter","dismiss_escape",
+  "nav_back","nav_forward","tab_close","tab_refresh"
+]);
+const text=z.string().min(1).max(4096).refine(s=>!s.includes("\0"));
+export const reflexStep=z.union([
+  z.object({...deadline,reflex:z.literal("navigate_url"),args:z.object({url:z.string().max(2048).url().refine(s=>{
+    const u=URL.parse(s);return !!u && ["https:","http:"].includes(u.protocol)&&!u.username&&!u.password&&!/\s/.test(s);
+  })}).strict()}).strict(),
+  z.object({...deadline,reflex:z.enum(["paste_text","replace_text","find_in_page"]),args:z.object({text,restoreClipboard:z.boolean().optional()}).strict()}).strict(),
+  z.object({...deadline,reflex:z.literal("scroll"),args:z.object({direction:z.enum(["up","down","left","right","top","bottom","page_up","page_down"]),amount:z.number().int().min(1).max(50).optional()}).strict()}).strict(),
+  z.object({...deadline,reflex:localCommand.exclude(["navigate_url","paste_text","replace_text","find_in_page","scroll"])}).strict()
 ]);
 const direct=new Set(["skip ad","pause","play","volume up","volume down","mute","unmute","close tab","go back","scroll down","scroll up","open chrome","open file explorer","theater_mode","tab_refresh"]);
 export function localIntent(text:string){

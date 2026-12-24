@@ -1,4 +1,5 @@
-import { dispatchLocalReflex } from "./local-reflexes";
+import {compileTrace} from "./jit-skills";
+import {generic,receipt as summarize} from "./speculative-runner";
 import { notchPulse, type CursorEmergence } from "./cursor-notch-spawn";
 import { prepareSkill } from "./jit-skill-cache";
 import {speechTiming} from "./latency-telemetry";
@@ -7,7 +8,7 @@ import { desktopWindowMutationTarget, type MultiplayerDispatchFence } from "./mu
 import type { MultiplayerRuntime } from "./multiplayer-runtime";
 import type { StageApprovalRequest } from "./web-broker-core";
 import type { EyesHost } from "./eyes-host";
-import { playerSteps,worldSchema,reflexSchema,type Reflex } from "./eyes";
+import { worldSchema,reflexSchema,type Reflex } from "./eyes";
 import type { Task } from "./inbox-core";
 
 type Identity={handle:string;provider:string;sessionId:string};
@@ -63,9 +64,14 @@ export function eyesDispatch(deps:{
   const {controls,window:front}=host.foreground.snapshot();
   const visible=front?.pid===window.pid && BigInt(front.windowId)===BigInt(window.windowId) ? controls : [];
   const risk=start ? "desktop" : v.steps.map(s=>{
+    if("uiaInvoke" in s)return desktopEffect({...s.uiaInvoke,label:s.uiaInvoke.label??s.uiaInvoke.name});
+    if("hotkey" in s && s.hotkey.some(k=>k.toLowerCase()==="delete"))return "destroy";
     if("click" in s && !Array.isArray(s.click))return desktopEffect(s.click);
     return visible.filter(c=>{
+      if("reflex" in s)return s.reflex==="submit_enter" && c.focus;
       if("elementId" in s)return c.id===s.elementId;
+      if("doubleClick" in s){const [x,y]=s.doubleClick,r=c.rect;return x>=r.x&&x<r.x+r.width&&y>=r.y&&y<r.y+r.height;}
+      if("hotkey" in s)return c.focus&&s.hotkey.some(k=>["enter","space"].includes(k.toLowerCase()));
       if("key" in s)return c.focus && ["Enter","Space"].includes(s.key);
       if(!("click" in s) || !Array.isArray(s.click))return false;
       const [x,y]=s.click,r=c.rect;
@@ -154,13 +160,11 @@ export function eyesDispatch(deps:{
           target:window,get front(){return host.foreground.snapshot().window;}});
         try {
           const first=v.steps[0]!;
-          if(playerSteps(v.steps) || (!skill && v.steps.some(s=>"playFirstVideo" in s)))reply=await native(v.steps);
-          else if("reflex" in first){
-            reply=await dispatchLocalReflex(host,window,first.reflex,point);
-            notchPulse(first.reflex,!!reply.hit,deps.feedback);
-            if(!reply.hit){
-              await tx.abort("Local precondition absent",{status:"refused"});
-              return reply;
+          if(v.steps.some(s=>"reflex" in s||generic(s))||(!skill&&v.steps.some(s=>"playFirstVideo" in s))){
+            reply=await native(v.steps);
+            if("reflex" in first){
+              if(v.steps.length===1)Object.assign(reply,(reply.timings as {reflex?:object}|undefined)?.reflex,{hit:reply.ok});
+              notchPulse(first.reflex,reply.ok,deps.feedback);
             }
           }else if(skill){
             try{reply=await native(skill.steps);}
@@ -175,11 +179,17 @@ export function eyesDispatch(deps:{
           }else reply=await deps.chrome?.(window,v,recheck,native)??await native(v.steps);
         }
         finally {if(once)live?.stop();}
+        reply=await summarize(reply,host.desktop,window,v.steps.length);
         if(reply.ok){
           if(skill?.verified(reply))speechTiming(task.ownerRequestId,"verified_effect",id);
           const receipt=await tx.commit({status:"applied"});
           if(receipt.status!=="committed")return {ok:false,error:"Input outcome unresolved. Observe the target before another action.",dispatchState:"uncertain"};
           if(skill)await skill.settle(reply).catch(()=>{reply.cacheError=true;});
+          else if(!risk&&!v.operationId.startsWith("jit-")&&once){
+            const learned=await compileTrace({root:host.root,sessionId:identity.sessionId,handle:identity.handle,goal:task.goal,
+              target:window,appWindowHandle:app,taskId:id},v,reply).catch(()=>{reply.cacheError=true;});
+            if(learned){reply.skillId=learned;reply.skillHit=false;}
+          }
           return reply;
         }
         const refused=reply.attempted===false;

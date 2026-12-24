@@ -1498,8 +1498,8 @@ export function createTaskDesktopStageService(input: {
             const dom=await chromePlan(space,manager.currentForegroundWindow,()=>controller.signal.throwIfAborted());
             if(dom?.ok)return dom;
           }
-          return runTaskStageAction(driver, name, effectiveAction, identity, mode, controller.signal,
-            { semanticOnly: Boolean(mutationRegionId) && !sharedPointer });
+          const run=()=>runTaskStageAction(driver,name,effectiveAction,identity,mode,controller.signal,{semanticOnly:Boolean(mutationRegionId)&&!sharedPointer});
+          return attachment && input.eyes && effectiveAction.view==="app" ? input.eyes.desktop.stage(attachment,effectiveAction,run) : run();
         };
         result = await manager.withProgramDeadline(dispatchDeadline, controller.signal, runAction, () => { programNativeInputSent = true; });
         if (fenceTransaction) {

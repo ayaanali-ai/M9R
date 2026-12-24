@@ -4,6 +4,59 @@ Read this at the start of every session; update it before ending every session.
 
 ## Current state
 
+### Cut 9 phases 1–5 on main, 2026-12-24
+
+1. Root cause (`file:line` and wrong assumption)
+
+The former player-only batch rules in eyes.ts:71–75 and browser_plan.rs:182 rejected general commands. Local reflexes now run through the same native plan and fence. The prior LiveWorld only forwarded revisions to explicit subscribers. world-state.ts:62 now scopes reuse to fresh, matching attachments. program_runner.rs:87 stops at failed predicates. jit-skills.ts:150 can dispatch a verified routine through the existing stage service before a provider prompt. The disk file never supplies execution authority. A live binding and a completed prior task are required.
+
+2. Files changed + net lines added/deleted (`git diff --stat`)
+
+See `git diff --stat 7e6aa21f HEAD` after commit and .workcache/cut9/report.md. Two protected ceilings reduced. No added packages.
+
+3. New regression test name + proof it failed before the fix
+
+Native reflex batches, generic mixed program and TS bounds failed on the previous validators. LiveWorld tests failed on missing event ingestion. DXGI and JIT tests initially lacked modules. The first DXGI live read exposed an empty baseline on pointer-only acquisition. A fixed-height multiline edit also lost line four in isolation twice. Enabling scrolling on the Windows fixture kept the exact-text test intact.
+
+4. Exact commands run + exact pass/fail/skip counts
+
+The commands below overlap. Each passed with 0 failures and 0 skips unless noted.
+- `node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/voice.test.ts scripts/web-broker-server.test.ts` 134 passed
+- `node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/task-browser-launch.test.ts scripts/computer-use-program.test.ts scripts/eyes.test.ts scripts/cua-stage-driver.test.ts` 188 passed
+- `node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/native-reflexes.test.ts scripts/eyes.test.ts scripts/computer-use-program.test.ts scripts/cursor-choreography.test.ts` 22 passed
+- `node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/world-state.test.ts scripts/eyes.test.ts scripts/task-desktop-stage.test.ts scripts/computer-execution-loop.test.ts scripts/stage-operation-receipts.test.ts` 163 passed
+- `node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/native-reflexes.test.ts scripts/eyes.test.ts scripts/computer-use-program.test.ts scripts/cursor-choreography.test.ts scripts/speculative-runner.test.ts scripts/world-state.test.ts scripts/multiplayer-dispatch-fence.test.ts` 40 passed
+- `node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/native-reflexes.test.ts scripts/eyes.test.ts scripts/computer-use-program.test.ts scripts/cursor-choreography.test.ts scripts/speculative-runner.test.ts scripts/world-state.test.ts scripts/multiplayer-dispatch-fence.test.ts scripts/jit-skills.test.ts scripts/managed-provider-owner-queue.test.ts scripts/owner-dispatch-invariants.test.ts scripts/owner-workflow-coordination.e2e.test.ts scripts/multiplayer-coordination-invariants.test.ts` 128 passed
+- `node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/cli-package.test.ts scripts/guardrails.test.mjs scripts/engine-build-transaction.test.mjs scripts/runtime-install-transaction.test.ts scripts/runtime-build-identity.test.ts scripts/computer-use-program.test.ts scripts/computer-execution-loop.test.ts scripts/multiplayer-dispatch-fence.test.ts scripts/stage-operation-receipts.test.ts` 111 passed
+- `cargo test --manifest-path native-input-host/Cargo.toml -- --test-threads=1 --nocapture` 115 passed and 3 ignored.
+- `npx tsc --noEmit -p .`, `npm run check:guardrails -- --update-ratchet` and `npm run verify:push` passed per phase. Final eslint had 308 warnings and zero errors.
+
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
+
+dev-tested at commit. Local timings and installation status belong in the external report. No paid demo, no voice latency or idle CPU claim. No assurance of universal app reliability. Warm reads can exceed 16 ms under load. Saved routines deliberately exclude raw clicks, sends, authentication and shell traces. Existing video support remains specialized. T1155 missing-Send preflight still runs. Separate Send operations cannot inherit consent.
+
+### Cut 9 working tree on 7e6aa21f (2026-12-24)
+
+1. Root cause (`file:line` and wrong assumption)
+
+T1205 assumed one owner assignment in voice-floor.ts:314. Spoken restarts turned work into conversation in logical-task-context.ts. T1208 matched wt.exe instead of the packaged host in task-stage-apps.ts:207. T1209 expected a capture after a close click in cua-stage-driver.ts:3159. workspace-annotations.ts:96 overrode explicit color. Full screenshot protection was correctly refusing an opted-in overlay. Owner approved turning off the saved include_notch flag. Overlay restarted. T1207 has roughly eight seconds outside MCP between observe and program, attribution unresolved.
+
+2. Files changed + net lines added/deleted (`git diff --stat`)
+
+Phase 0 before this entry, 22 files +247/-115 including 44 prior handoff lines. Driver ceiling lowered by nine. Only first cleanup performed, recovered 30.62 GiB before compiler caches regenerated. Keep the six untracked media files.
+
+3. New regression test name + proof it failed before the fix
+
+Cut9 compound, retry, topic correction and spatial color failed 4/4. Cut9 redirecting one parallel assignment canceled T1 and T2 instead of T2. Packaged Terminal, generic bounds, close and native playback schema each failed first. See .workcache/cut9 logs red, redir, rbase, redclose and rplay.
+
+4. Exact commands run + exact pass/fail/skip counts
+
+`npx tsc --noEmit -p .` passed. `node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/voice.test.ts scripts/web-broker-server.test.ts` 134/0/0. Same prefix with scripts/task-browser-launch.test.ts scripts/computer-use-program.test.ts scripts/eyes.test.ts scripts/cua-stage-driver.test.ts 188/0/0. scripts/cursor-choreography.test.ts 1/0/0 after adding the missing verified foreground fixture required since e98554e1. `cargo test --manifest-path native-input-host/Cargo.toml -- --test-threads=1` 107/0/3. `npm run check:guardrails -- --update-ratchet` passed.
+
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
+
+dev-tested. No paid huddles. No live product claims from fixture tests.
+
 ### Cut 5 at 91ab2087aa5a8e543a54ea0b440c668fe7b76fa6 on main and origin/main
 
 1. Root cause (`file:line` and wrong assumption)
@@ -1730,3 +1783,47 @@ t1191_creator_link_navigates_directly_to_grid_without_tab_activation and t1191_a
 5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
 
 dev-tested. computer-use-program.test.ts:14 still rejected valid handles (isolated 0/1/0). Updated the assertion to prove exact normalization and reject malformed handles. Installer tests 88/0/0. No huddle, ElevenLabs, actual Chrome attachment or playback claim. See the linked receipt for deployment. No automatic model switch.
+
+### Laptop storage and demo diagnosis · 2026-12-24
+
+1. Root cause (`file:line` and wrong assumption)
+
+scripts/install-dev.mjs:29 creates a dated output per build. 27 dev install directories used 14.95 GiB. Retain 7e6aa21f with a valid receipt and 942a9f8f for rollback. Other dev installs, six old engine staging folders, main Rust targets and .next total about 30.8 GiB. Another 38.9 GiB of potential generated output across other checkouts and candidate-src-9c1d68ae needs review. 28 of 38 other worktrees have changes or untracked files, four more have unmerged tips. Never bulk-delete. Git separately flagged 2.03 GiB of garbage. scripts/m9r-web-broker.ts:384–395 logged 19 old unfinished receipts, not evidence of running jobs.
+
+2. Files changed + net lines added/deleted (`git diff --stat`)
+
+Only this 22-line handoff. No cleanup or runtime changes.
+
+3. New regression test name + proof it failed before the fix
+
+None. Diagnostic inventory only.
+
+4. Exact commands run + exact pass/fail/skip counts
+
+`git worktree list --porcelain`, `git count-objects -vH`, Python metadata scans, `Get-Process`, `Get-CimInstance Win32_OperatingSystem`, `Invoke-RestMethod http://127.0.0.1:47821/health`. No test suite (0/0/0). Last sample 115.3 GiB free, M9R tree 33 processes, 458 MiB summed working sets, 2,616 MiB private commit and 4.68% CPU over ten seconds. Drive scan skipped inaccessible folders, reparse points and excluded paths.
+
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
+
+Installed health matched 7e6aa21f. No fresh call or playback test. Rehearse Claude and Codex before recording. OpenCode hosted aside quota remains unverified since the 429.
+
+### Demo rehearsal review · T1204
+
+1. Root cause (`file:line` and wrong assumption)
+
+At 18:28:30 UTC the director classified the owner's topic correction as work. Claude asked Codex about Saratoga and Yorktown, then added an unrelated Notepad sentence. conversation-reply.ts:45–46 infers a peer only from the last sentence. voice-floor.ts:350–351 selected no peer and logged complete at 18:28:41. Earlier, a separate handoff queued Codex before a barge-in.
+
+2. Files changed + net lines added/deleted (`git diff --stat`)
+
+HANDOFF.md only, +22/−0 this review.
+
+3. New regression test name + proof it failed before the fix
+
+No code change. Reproduction for future tests is a spoken topic redirect followed by a peer question before an unrelated status sentence.
+
+4. Exact commands run + exact pass/fail/skip counts
+
+`Get-Content ~/.m9r/broker.log -Tail 4500`, `Get-Content src/lib/native/voice-floor.ts`, `Get-Content src/lib/native/conversation-reply.ts`. No tests (0/0/0).
+
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
+
+Installed call trace reviewed. No fix or fresh test. Use explicit agent direction in demo rehearsals pending topic and handoff fixes.

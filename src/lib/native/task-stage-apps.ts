@@ -205,7 +205,11 @@ export async function resolveStageLaunchApp(appId: string, input: {
   // activation route. Ask the installed-app inventory first for names; only an
   // explicit absolute executable path keeps the direct route authoritative.
   const explicitPath = isAbsolute(appId) || win32.isAbsolute(appId);
-  const installed = explicitPath ? undefined : await input.discoverInstalledApp(appId.toLowerCase()==="edge"?"msedge":appId);
+  const name=/^(?:windows[ -]?terminal|terminal|wt)(?:\.exe)?$/i.test(appId)?"Windows Terminal":appId.toLowerCase()==="edge"?"msedge":appId;
+  const installed = explicitPath ? undefined : await input.discoverInstalledApp(name);
+  const launch=installed ?? direct;
+  if(launch && !launch.windowExecutablePath && /\\Microsoft\.WindowsTerminal_[\d.]+_(?:x64|x86|arm64)__8wekyb3d8bbwe\\wt\.exe$/i.test(launch.executable))
+    return {...launch,windowExecutablePath:win32.join(win32.dirname(launch.executable),"WindowsTerminal.exe")};
   if (installed) return installed;
   const packageShim = direct !== undefined && isPackageManagerShimPath(direct.executable, env);
   if (direct && !packageShim) return direct;

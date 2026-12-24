@@ -359,6 +359,9 @@ export const computerUseActionSchema = z.discriminatedUnion("kind", [
 ]);
 
 export const computerUseResultSchema = z.object({
+  windowClosed:z.boolean().optional(),
+  inlineDelta:z.object({worldVersion:z.number().int(),windowAlive:z.boolean(),dirtyRects:z.array(z.array(z.number()).length(4)).max(64),
+    changedControls:z.array(z.object({role:z.string().optional(),label:z.string().optional(),enabled:z.boolean().optional()})).max(64)}).optional(),
   operationId: opaqueRef,
   targetId: opaqueRef,
   routeId: opaqueRef.optional(),

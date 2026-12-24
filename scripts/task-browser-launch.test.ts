@@ -1,5 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+test("Cut 9 matches the packaged terminal host instead of waiting for a launcher HWND",async()=>{
+  const dir="C:\\Program Files\\WindowsApps\\Microsoft.WindowsTerminal_1.25.3551.0_x64__8wekyb3d8bbwe";
+  const host={pid:55,windowId:"91",title:"Console",appName:"WindowsTerminal",processPath:dir+"\\WindowsTerminal.exe"};
+  for(const alias of ["windows-terminal","terminal","wt"]){
+    const app=await resolveStageLaunchApp(alias,{resolveDirect:()=>({executable:dir+"\\wt.exe",args:[]}),
+      discoverInstalledApp:async name=>name==="Windows Terminal"?{executable:dir+"\\wt.exe",args:[]}:undefined});
+    assert.ok(stageWindowMatchesApp(host,app));
+    assert.equal(stageWindowMatchesApp({...host,processPath:"C:\\Temp\\WindowsTerminal.exe"},app),false);
+  }
+});
 import { join } from "node:path";
 import { isPackageManagerShimPath, ownedBrowserLaunch,
   resolveStageLaunchApp, selectTargetAppWindow, stageWindowMatchesApp } from "../src/lib/native/task-stage-apps";

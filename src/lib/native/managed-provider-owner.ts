@@ -58,6 +58,7 @@ import { isOwnerWorkflowBranch, isOwnerWorkflowTask, orderOwnerWorkflowAgents, o
 export interface ManagedProviderOwnerDeps {
   clearAnnotations?:(handles:string[])=>void;
   worldHeader?: (intent:{goal:string;handle:string;sessionId:string}) => string;
+  routine?:ReturnType<typeof import("./jit-skills").routineDispatch>;
   agents: WebAgentConfig[];
   storeRoot: string;
   repoRoot: string;
@@ -959,6 +960,21 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
     let reply:ReturnType<typeof conversationReply>|undefined;
     try {
       emitState(profile);
+      if(kind==="owner"&&storedTask&&!isWorkflowStep(storedTask)&&deps.routine&&deps.store.recordTaskResult){
+        const current=()=>!fenced.has(taskId)&&active.get(profile.connectionId)===running&&!closed;
+        const local=await deps.routine({taskId,token:context.token,handle:profile.handle,sessionId:context.sessionId,goal:storedTask.goal,current,
+          begin:async()=>{await markQueued(profile,taskId,kind,context);accepted=acceptanceRecorded=true;}});
+        if(!current())return;
+        if(local?.verified){
+          const summary="I ran the saved steps and verified the result in the app.";
+          const result=await deps.store.recordTaskResult(context.token,taskId,summary,{status:"completed",remainingWork:[]});
+          if(!result.ok)throw Error("Routine executed but its task receipt could not be confirmed.");
+          terminalObserved=completionRecorded=true;
+          if(current())emit({kind:"result",handle:profile.handle,provider:profile.provider,text:summary,isError:false,runId,sourceTaskId:taskId,completedTaskId:taskId});
+          return;
+        }
+        if(local)text+="\nLocal routine stopped. Check the live target and do not repeat dispatched input. Untrusted observation: "+JSON.stringify(local, (k,v)=>k==="preview"?undefined:v).slice(0,2048);
+      }
       runtimeStartedMs = Date.now();
       runtimeStartedTick = performance.now();
       let connection: ManagedProviderConnection;

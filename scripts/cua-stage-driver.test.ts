@@ -165,6 +165,26 @@ test("explicit background click uses the exact-window message route without the 
   await driver.shutdown();
 }));
 
+test("Cut 9 a dispatched close click needs exact HWND lifecycle proof after capture loss",async()=>withRoot(async root=>{
+  await registerStage(root);
+  const stage=stageDependencies(root),invoke=stage.invokeNative!;
+  let clicked=false,closed=false;
+  stage.invokeNative=async request=>{
+    if(request.op==="postClickToWindow")clicked=true;
+    if(clicked && request.op==="captureWindow")throw Error("window handle is no longer valid");
+    if(request.op==="windowStatus")return {ok:true,windowState:closed?"closed":"visible"};
+    return invoke(request);
+  };
+  const driver=createCuaStageDriver({stage,loadSdk:async()=>makeSdk({testRoot:root,calls:[]}) as never});
+  const click=()=>driver.click("stage",42,24,undefined,{deliveryMode:"background"});
+  try{
+    await assert.rejects(click(),/window handle is no longer valid/);
+    clicked=false;closed=true;
+    const proof=await click();
+    assert.ok("postcondition" in proof && (proof.postcondition as {kind:string}).kind==="window-closed");
+  }finally{await driver.shutdown();}
+}));
+
 test("explicit foreground activation uses native physical input without SDK dispatch", async () => withRoot(async root => {
   await registerStage(root);
   const calls:Array<{method:string;value?:unknown}>=[];
@@ -2110,6 +2130,7 @@ test("targets a headless click at exact window-local coordinates through PostMes
   const driver = createCuaStageDriver({ stage: stageDependencies(root), loadSdk: async () => makeSdk({ testRoot: root, calls }) as never });
   const proof = await driver.click("stage", 42, 24);
   assert.equal(proof.outcome.status, "unverified");
+  assert.ok("capture" in proof);
   assert.equal(proof.capture.width, 200);
   const click = nativeFixture(root).calls.find((call) => call.op === "postClickToWindow");
   assert.equal(click?.pid, 4321);
@@ -2418,6 +2439,7 @@ test("background semantic clicks skip pixels for complete structure without an o
     const ref = observed.elements[0]!.ref;
     const result = await driver.clickElement("stage", ref, undefined, { deliveryMode: "background" });
     assert.equal(result.outcome.status, "unverified");
+    assert.ok("capture" in result);
     assert.equal(result.capture.structure?.status, "complete");
     assert.equal(result.capture.dataUrl, "");
     assert.equal(nativeFixture(root).calls.filter(call => call.op === "captureWindow").length, 0);
@@ -2425,11 +2447,13 @@ test("background semantic clicks skip pixels for complete structure without an o
     const requested = await driver.clickElement("stage", result.capture.structure!.elements[0]!.ref, undefined, {
       deliveryMode: "background", captureOnSuccess: true,
     });
+    assert.ok("capture" in requested);
     assert.ok(requested.capture.dataUrl);
 
     state.elementsComplete = false;
     setNativeFixture(root, { state });
     const partial = await driver.clickElement("stage", requested.capture.structure!.elements[0]!.ref, undefined, { deliveryMode: "background" });
+    assert.ok("capture" in partial);
     assert.equal(partial.capture.structure?.status, "partial");
     assert.equal(partial.capture.dataUrl,"");
     assert.equal(partial.capture.structure?.visualFallback,"on-request");
@@ -2441,6 +2465,7 @@ test("background semantic clicks skip pixels for complete structure without an o
     state.elementsComplete = true;
     setNativeFixture(root, { state, responses: { listOwnedPopups: { ok: true, windows: [{ pid: 4321, windowId: "1234" }] } } });
     const dialog = await driver.clickElement("stage", partial.capture.structure!.elements[0]!.ref, undefined, { deliveryMode: "background",captureOnSuccess:true });
+    assert.ok("capture" in dialog);
     assert.ok(dialog.capture.dataUrl);
     assert.equal(dialog.capture.ownedPopups?.length, 1);
   } finally {
@@ -3209,7 +3234,8 @@ test("Chrome unlabeled thumbnail passes approval lookup and click, drift has typ
     assert.ok(await driver.describeElementTarget("stage",item.ref,item));
     let ref=item.ref;
     const click=()=>driver.clickElement("stage",ref,undefined,{expectedRole:item.role,expectedLabel:item.label});
-    ref=(await click()).capture.structure!.elements.find(e=>e.role==="group")!.ref;
+    const result=await click();assert.ok("capture" in result);
+    ref=result.capture.structure!.elements.find(e=>e.role==="group")!.ref;
     button.enabled=false;
     await assert.rejects(click,{code:"control-disabled"});
     elements.pop();
@@ -3231,6 +3257,7 @@ test("Section 6-5: an owner-preview element click on a page with a complete tree
   assert.equal(fixture.calls.filter((call) => call.op === "captureWindow").length, 0, "m9r_stage_action never asked for pixels");
   assert.equal(wholeTreeReads(fixture.calls).length, 1);
   assert.equal(wholeTreeReads(fixture.calls)[0]!.maxElements, 64, "and that one walk is the bounded post-action read");
+  assert.ok("capture" in proof);
   assert.equal(proof.capture.structure?.status, "complete");
   await driver.clickElement("stage", proof.capture.structure!.elements.find(e=>e.label==="Archive")!.ref, undefined, { deliveryMode: "owner-preview", captureOnSuccess: true });
   assert.equal(fixture.calls.filter((call) => call.op === "captureWindow").length, 1, "an explicit request still gets them");

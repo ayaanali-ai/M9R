@@ -1044,6 +1044,16 @@ pub fn post_click_to_window(window: usize, pid: u32, x: i32, y: i32, button: Mou
     post_mouse_message(target, up, 0, point, &mut input_sent)
 }
 
+pub fn post_double_click(window:usize,pid:u32,x:i32,y:i32)->Result<(),InputDispatchError>{
+    let (target,local)=window_message_target(window,pid,x,y)?;
+    let point=packed_signed_point(local.x,local.y)?;
+    let mut sent=false;
+    for (msg,mask) in [(WM_LBUTTONDOWN,MK_LBUTTON),(WM_LBUTTONUP,0),(0x203,MK_LBUTTON),(WM_LBUTTONUP,0)]{
+        post_mouse_message(target,msg,mask,point,&mut sent)?;
+    }
+    Ok(())
+}
+
 /// Posts a wheel event to the deepest same-process control at the exact screen
 /// point without using the system pointer. `amount` is a signed number of
 /// standard wheel notches, bounded to keep the packed delta well-formed.

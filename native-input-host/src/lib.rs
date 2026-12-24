@@ -85,6 +85,8 @@ pub enum MouseButton {
 mod win32;
 #[cfg(windows)]
 pub mod eyes;
+#[cfg(windows)]
+pub(crate) mod dxgi_capture;
 
 #[cfg(windows)]
 mod native_screenshot;

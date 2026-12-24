@@ -13,10 +13,10 @@ pub(super) fn validate(s: &Value) -> Result<(), String> {
         return Err("invalid URL".into());
     }
     let selector = selector(s).ok_or("missing selector")?;
-    if selector["role"].as_str().is_none_or(str::is_empty) || !selector["label"].is_string() {
+    if selector["role"].as_str().is_none_or(str::is_empty) || (!selector["label"].is_string()&&!selector["automationId"].is_string()) {
         return Err("exact role and label required".into());
     }
-    let valid = if s.get("type").is_some() {
+    let valid = if s.get("type").is_some()||s.get("uiaSetValue").is_some() {
         fields == 2 && s["text"].as_str().is_some_and(|v| (1..=16384).contains(&v.len()))
     } else if s.get("scroll").is_some() {
         fields == 2 && s["lines"].as_i64().is_some_and(|v| v != 0 && (-50..=50).contains(&v))
@@ -27,7 +27,7 @@ pub(super) fn validate(s: &Value) -> Result<(), String> {
 }
 
 fn selector(s: &Value) -> Option<&Value> {
-    ["click", "type", "scroll", "waitFor", "verify"].iter().find_map(|k| s.get(k))
+    ["click", "type", "scroll", "waitFor", "verify","uiaFocus","uiaInvoke","uiaSetValue","waitForControl"].iter().find_map(|k| s.get(k))
 }
 
 fn address(e: &Value) -> bool {
@@ -52,7 +52,7 @@ pub(super) fn resolve(
         let rows = tree["elements"].as_array().map(Vec::as_slice).unwrap_or_default();
         let selector = selector(s);
         let mut matches = rows.iter().filter(|e| match selector {
-            Some(q) => e["role"] == q["role"] && e["label"] == q["label"],
+            Some(q) => e["role"] == q["role"] && ["label","automationId"].iter().all(|k|q.get(k).is_none_or(|v|e[k]==*v)),
             None => address(e),
         });
         let found = matches.next();
@@ -65,7 +65,7 @@ pub(super) fn resolve(
             return Err("ambiguous control".into());
         }
         let Some(e) = found.filter(|e| selector.and_then(|q| q.get("value")).is_none_or(|v| *v == e["value"])) else {
-            if s.get("waitFor").is_some() && Instant::now() + Duration::from_millis(30) < deadline {
+            if (s.get("waitFor").is_some()||s.get("waitForControl").is_some()) && Instant::now() + Duration::from_millis(30) < deadline {
                 std::thread::sleep(Duration::from_millis(30));
                 continue;
             }
@@ -74,7 +74,7 @@ pub(super) fn resolve(
         if e["enabled"] != true || e["valueRedacted"] == true {
             return Err("control disabled or protected".into());
         }
-        if s.get("verify").is_some() || s.get("waitFor").is_some() {
+        if s.get("verify").is_some() || (s.get("waitFor").is_some()||s.get("waitForControl").is_some()) {
             if s.get("verify").is_some(){super::waypoint::verified(&e["rect"]);}
             return Ok(None);
         }
@@ -109,7 +109,7 @@ pub(super) fn resolve(
             if e["actions"]["setValue"] != true && !matches!(e["role"].as_str(),Some("edit"|"document"|"combobox")) {
                 return Err("not an editor".into());
             }
-            return Ok(Some(Step::Type(x, y, key, text.into(), s["type"]["value"].as_str().map(str::to_owned))));
+            return Ok(Some(Step::Type(x, y, key, text.into(), selector.and_then(|q|q["value"].as_str()).map(str::to_owned))));
         }
         if let Some(n) = s["lines"].as_i64() {
             return Ok(Some(Step::Target(x, y, key, n as i32)));

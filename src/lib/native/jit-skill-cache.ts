@@ -1,4 +1,4 @@
-import { readFile, rename, unlink, writeFile } from "node:fs/promises";
+import {change,forgetRoutines} from "./jit-skills";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { Reflex } from "./eyes";
@@ -26,9 +26,6 @@ type Entry={verifiedPage?:{session?:string;query:string;url:string;target?:Targe
 const recent=new Map<string,Entry>();
 const owner=(root:string,handle:string)=>root+"\0"+handle;
 type Evidence={ok:boolean;watchUrl?:unknown;timings?:unknown};
-type Saved={version:2;skills:Record<string,{generation:string;steps:Reflex["steps"]}>};
-const edits=new Map<string,Promise<void>>();
-
 // A pre-turn hint only. No cached text, coordinates or authority reach the
 // provider. Admission checks the actual attachment again under the write fence.
 export function earlySkill(root:string,intent:Intent,front?:Page){
@@ -47,29 +44,8 @@ export function earlySkill(root:string,intent:Intent,front?:Page){
   }
   return "Verified same-window latest video routine available. Use one m9r_computer_program with a YouTube search URL for the requested creator and playFirstVideo freshness latest. M9R rechecks the page before using the channel shortcut.";
 }
-function change(file:string,action:(db:Saved)=>boolean){
-  const done=(edits.get(file)??Promise.resolve()).catch(()=>undefined).then(async()=>{
-    const db=await read(file);
-    if(!db || !action(db))return;
-    const temp=file+"."+randomUUID()+".tmp";
-    try{
-      await writeFile(temp,JSON.stringify(db),{flag:"wx",mode:0o600});
-      await rename(temp,file);
-    }finally{await unlink(temp).catch(()=>undefined);}
-  }).finally(()=>{if(edits.get(file)===done)edits.delete(file);});
-  edits.set(file,done);
-  return done;
-}
-async function read(file:string):Promise<Saved|undefined>{
-  const empty:Saved={version:2,skills:{}};
-  try{
-    const data=JSON.parse(await readFile(file,"utf8"));
-    if(data.version===1 && Array.isArray(data.youtube))return empty; // never trust pre-verification templates
-    if(data.version===2 && data.skills && typeof data.skills==="object" && !Array.isArray(data.skills))return data;
-  }catch(error){if((error as NodeJS.ErrnoException).code==="ENOENT")return empty;}
-}
-
 export async function correctVideo(root:string,handle:string){
+  forgetRoutines(root,handle);
   const id=owner(root,handle),entry=recent.get(id);
   if(!entry)return;
   recent.delete(id);

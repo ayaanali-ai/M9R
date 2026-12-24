@@ -157,7 +157,8 @@ export async function startAnnotations() {
       if (!c.text) continue;
       const bubble = document.createElement("div");
       bubble.className = "cue";
-      if(c.cursorColor)bubble.style.color="rgb("+c.cursorColor.join(",")+")";
+      if(c.color)bubble.style.color=c.color;
+      else if(c.cursorColor)bubble.style.color="rgb("+c.cursorColor.join(",")+")";
       const logo = agentMark(c.agent);
       const el = document.createElement("span");
       el.className = "cue-line";

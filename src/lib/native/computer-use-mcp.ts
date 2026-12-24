@@ -2272,12 +2272,12 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         operationId: action.operationId,
         targetId: action.targetId,
         routeId: selection.routeId,
-        dispatchStatus,
-        effectStatus,
+        dispatchStatus, effectStatus,
+        ...(resultObject?.inlineDelta?{inlineDelta:resultObject.inlineDelta as ComputerUseResult["inlineDelta"]}:{}),
         ...(operationReceipt && operationReceipt.state !== "claimed" && operationReceipt.state !== "conflict"
           ? { operationReceipt: { status: operationReceipt.state, ...(operationReceipt.updatedAt ? { updatedAt: operationReceipt.updatedAt } : {}) } } : {}),
         ...(updated ? { observation: { revision: updated.record.target.revision, observedAt: updated.record.target.observedAt, evidenceRef: updated.record.target.revision } }
-          : targetClosed || stateVerified ? { observation: { revision: nativePostcondition!.evidenceRef as string, observedAt: Date.parse(nativePostcondition!.observedAt as string), evidenceRef: nativePostcondition!.evidenceRef as string } } : {}),
+          : targetClosed || stateVerified ? { ...(targetClosed?{windowClosed:true}:{}), observation: { revision: nativePostcondition!.evidenceRef as string, observedAt: Date.parse(nativePostcondition!.observedAt as string), evidenceRef: nativePostcondition!.evidenceRef as string } } : {}),
         ...(windowFrame ? { windowFrame } : {}),
         ...(systemControl ? { systemControl } : {}),
         ...(batchOutcomeRecord?.status === "complete"

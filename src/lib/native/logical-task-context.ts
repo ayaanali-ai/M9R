@@ -56,10 +56,13 @@ export function ownerTurnIntent(text: string): OwnerTurnIntent {
   // An affirmative lead-in can introduce a command or a question.
   // Remove it before applying the existing intent rules to the instruction.
   const body = ownerInstruction(text)
+    .replace(/^(?:[a-z]-\s+|(?:ok(?:ay)?|and then|uh|um|now|just)[.,\s]+)+/i,"")
+    .replace(/^(?:beside|next to|above|below|to the (?:left|right) of) [^,?!.\n]{1,100},\s+(?=(?:can|could|would|will) you )/i,"")
     .replace(/^ok(?:ay)?[\s,]+/i, "")
     .replace(/^(?:ok(?:ay)?[\s,]+)?(?:now[\s,]+)?go ahead(?:\s+and\s+|[,:]\s*)/i, "")
     .replace(/^please\s+/i, "");
   if (/^(?:status(?: update| report)?|progress(?: update| report)?|any (?:updates?|progress)|what(?:'s| is) (?:the )?(?:status|progress)|how(?:'s| is) (?:it|the (?:task|work)) going|(?:are you|is it|is the task) (?:done|finished)(?: yet)?)[.!?\s]*$/i.test(body)) return "work";
+  if (/^(?:no[,.\s]+)?(?:guys[,.\s]+)?(?:(?:uh|um)[,.\s]+)?(?:i said )?(?:talk about|discuss|debate)\b/i.test(body)) return "conversation";
   if (isExplicitNewWork(body)) return "work";
   const opensWithQuestion = /^(?:(?:actually|no|nope|instead)[,\s]*)?(?:who|what|when|where|why|how)\b/i.test(body) && !isLogicalContinuation(body);
   if (/^(?:no|nope|actually|instead|rather)[.!?\s]*$/i.test(body)) return "work";

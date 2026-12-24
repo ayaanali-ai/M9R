@@ -1296,6 +1296,49 @@ test("voice generation follows matching tool progress and still expires after re
   }finally{d.ui.close();}
 });
 
+test("Cut9 parallel named assignments keep independent work and shared context",t=>{
+  const d=director("I'm thinking of going to Tokyo for three days. Codex, open Google Maps and pull up Shibuya Crossing. Claude, open Notepad and start putting together a three-day itinerary for me.");
+  t.after(()=>d.ui.close());
+  assert.deepEqual(d.calls,["codex","claude"]);
+  assert.equal(new Set(d.deliveries.map(x=>x.requestId)).size,2);
+  for(const [i,p] of d.prompts.entries()){
+    assert.equal(d.deliveries[i]?.intent,"work");
+    const request=p.split("Room (")[0]!;
+    assert.match(request,/Tokyo/);
+    assert.doesNotMatch(request,i?/open Google Maps/:/open Notepad/);
+  }
+  d.say("How would you explain what Codex, open Chrome means?");
+  assert.equal(d.deliveries.filter(x=>x.intent==="work").length,2);
+});
+test("Cut9 redirecting one parallel assignment preserves its teammate",async t=>{
+  const d=director("Codex, open Maps. Claude, open Notepad.");
+  t.after(()=>d.ui.close());
+  await new Promise<void>(resolve=>setImmediate(resolve));
+  d.type("Claude, open the terminal instead.");
+  assert.deepEqual(d.canceled,["T2"]);
+});
+test("Cut9 spoken false starts, followups and positioned drawing stay actionable",t=>{
+  const d=director("Kodex. K- Can you open Google Maps and pull up Shibuya Crossing like I asked you to?");
+  t.after(()=>d.ui.close());
+  assert.equal(d.deliveries[0]?.intent,"work");
+  for(const text of ["Okay. Now, can you close Google Chrome?","And then, uh, open up my File Explorer.","Actually, no. Just close Google Chrome. Open the terminal."]){
+    d.finish("Done.","codex");
+    d.ui.handleExtensionMessage({type:"ui-command",text,context:{}});
+    assert.equal(d.calls.at(-1),"codex");
+    assert.equal(d.deliveries.at(-1)?.intent,"work");
+  }
+  d.type("Claude, beside Codex's currently drawn smiley face, can you draw a frowny face?");
+  assert.equal(d.calls.at(-1),"claude");
+  assert.equal(d.deliveries.at(-1)?.intent,"work");
+});
+test("Cut9 topic correction hands off an explicit question before a status sentence",t=>{
+  const d=director("No, guys. Um, I said talk about the American Revolution to one another.");
+  t.after(()=>d.ui.close());
+  assert.equal(d.deliveries[0]?.intent,"conversation");
+  d.finish("Codex, would you pick Saratoga or Yorktown? Also, I spotted another tab.");
+  assert.deepEqual(d.calls,["claude","codex"]);
+});
+
 test("T1094 opening vocative routes the second-sentence question only to Codex",()=>{
   const d=director("Hello");
   try{

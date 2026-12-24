@@ -7,7 +7,7 @@ import { createEyesHost } from "../src/lib/native/eyes-host";
 import { eyesDispatch } from "../src/lib/native/eyes-dispatch";
 import { createMultiplayerDispatchFence } from "../src/lib/native/multiplayer-dispatch-fence";
 const proof={ok:true,watchUrl:"https://www.youtube.com/watch?v=12345678901",
-  timings:{selectedId:"12345678901",expectedTitle:"First upload",title:"First upload",publishedAge:"2 hours ago",
+  timings:{latest:true,channelPage:"https://www.youtube.com/@creator/videos",selectedId:"12345678901",expectedTitle:"First upload",title:"First upload",publishedAge:"2 hours ago",
     expectedChannel:"https://www.youtube.com/@creator",channel:"https://www.youtube.com/@creator",mismatches:0,theaterMode:false}};
 test("Cut 5 broker forwards real target bounds for native edits and cold and warm video plans",async()=>{
  const root=createTestFixtureRoot("cut5-waypoint-"),store=createLocalStore(root);
@@ -29,13 +29,17 @@ test("Cut 5 broker forwards real target bounds for native edits and cold and war
    const run=eyesDispatch({host,fence,prepare:async()=>"app",authorize:()=>({identity:store.verifyIdentity(token)!,task:store.getTask(task.id)!}),
      attachment:()=>target,revision:()=>[0,0],approve:async()=>true,queue:(_,f)=>f(),beginWrite:()=>({ok:true,finish(){}}),
      cursor:async(identity,x,y,point)=>{events.push([identity.handle,x,y,point]);}});
-   const steps=[{navigate:"https://www.youtube.com/results?search_query=Strawberry+Park"},{playFirstVideo:true}];
+   const steps=[{navigate:"https://www.youtube.com/results?search_query=Strawberry+Park"},{playFirstVideo:true,freshness:"latest"}];
    const execute=(op:string,s:object[])=>run(token,task.id,{steps:s,operationId:op,appId:"chrome",timeoutMs:3000});
    const cold=await execute("cold",steps);assert.ok("skillHit" in cold && cold.skillHit===false);
+   host.foreground.update({window:{...target,title:"First upload",bounds:[0,0,800,600],watchId:proof.timings.selectedId},controls:[]});
    const warm=await execute("warm",steps);assert.ok("skillHit" in warm && warm.skillHit===true);
    const control={role:"edit",label:"Editor"};
    assert.ok((await execute("native",[{type:control,text:"apple"},{scroll:control,lines:3}])).ok);
    assert.deepEqual(events,["type","hover","click","type","hover","click","type","scroll"].map(action=>
      ["codex",50,42,{action,rect:{x:10,y:32,width:80,height:20}}]));
+   assert.ok((await execute("single",[{reflex:"new_tab"}])).ok);
+   assert.ok((await execute("mixed",[{reflex:"focus_window"},{key:"Tab"},{reflex:"dismiss_escape"}])).ok);
+   await assert.rejects(execute("mixed",[{reflex:"new_tab"}]),/already claimed|duplicate|operation/i);
  }finally{host.close();store.close();removeTestFixtureRoot(root);}
 });

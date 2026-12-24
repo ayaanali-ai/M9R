@@ -14,6 +14,7 @@ export function createEyesHost(executable:string,store:LocalStore,
   const windows=new Map<bigint,ReturnType<typeof connect>>();
   const pendingTask=()=>[...windows.values()].find(w=>w.pendingTask())?.pendingTask();
   const foreground=new Foreground();
+  const desktop=new LiveWorld();
   let monitor:ChildProcessWithoutNullStreams|undefined, retry:NodeJS.Timeout|undefined;
   let closed=false, request:{id:string;finish:(ok?:boolean,motion?:unknown)=>void}|undefined;
   const refreshed=new Set<()=>void>();
@@ -35,8 +36,16 @@ export function createEyesHost(executable:string,store:LocalStore,
       if(child!==monitor)return;
       try{
         const event=JSON.parse(line);
+        if(event && ("visual" in event||"inventory" in event||"invalidate" in event)){
+          desktop.event(event);
+          if(!("visual" in event))return;
+          for(const current of windows.values())if(!event.visual || (current.target.pid===event.pid && BigInt(current.target.windowId)===BigInt(event.windowId)))
+            current.world.publish({visual:event.visual});
+          return;
+        }
         if(event?.id){if(request?.id===event.id)request?.finish(event.uncertain?undefined:event.ok===true,event.waypoint);return;}
         const delta=foreground.update(event);
+        if(delta && event?.window)desktop.event({invalidate:event.window.windowId});
       if(event?.refreshed)for(const notify of refreshed)notify();
         if(delta)for(const current of windows.values())current.world.publish({foreground:foreground.snapshot()});
       }catch{child.kill();}
@@ -44,6 +53,7 @@ export function createEyesHost(executable:string,store:LocalStore,
     function lost(){
       if(child!==monitor)return;
       lines.close();monitor=undefined;request?.finish();foreground.update(null);
+      desktop.event({visual:null,inventory:[],foregroundHwnd:null});
       for(const current of windows.values())current.world.publish({foreground:null});
       if(!closed)retry=setTimeout(follow,5000).unref();
     }
@@ -116,7 +126,7 @@ export function createEyesHost(executable:string,store:LocalStore,
     return {world,once,owner:task.id,room,app,target,started,stop,submit,present:()=>pending?.point,pendingTask:()=>pending?.task};
   }
   return {
-    foreground,resolveControl,follow,root:store.root,pendingTask,
+    desktop,foreground,resolveControl,follow,root:store.root,pendingTask,
     async local(command:string,target?:{pid:number;windowId:string},present?:PresentPoint){
       const child=monitor;
       if(closed || !child || request || !child.stdin.writable)return false;

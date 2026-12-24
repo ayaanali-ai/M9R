@@ -1,14 +1,12 @@
 import { spoken, voiceFor } from "./voice-identity";
-import {address,discussion,handoff,readReply,type Reply} from "./conversation-reply";
+import {assignments,address,discussion,handoff,readReply,type Reply} from "./conversation-reply";
 import {localIntent} from "./local-reflexes";
 import {speechId} from "./latency-telemetry";
-
 type Turn={id:string;agent:string;text:string};
 type Queued=Turn & {voiceId:NonNullable<ReturnType<typeof voiceFor>>;taskId?:string;utteranceId?:string;streaming?:boolean};
 const maxTurns=1+4; // owner reply, then at most four passes
 type Pending={agent:string;parent:string;huddle?:string[];ack?:string;stages?:number;taskId?:string;earlyFailure?:string;canceled?:boolean;early?:Map<string,()=>void>};
 type Handoff=(agent:string,text:string,accepted:(id?:string)=>void,followup:boolean,current:()=>boolean)=>Promise<void>;
-
 export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:string)=>void,
   log:(event:string,data:Record<string,unknown>)=>void, activeWindow?:()=>string|undefined, local?:(command:string)=>Promise<boolean>,closeAsides?:()=>void){
   let mode:"off"|"solo"|"huddle"="off";
@@ -24,8 +22,7 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
   // Speech can move to another agent while the original job still accepts Stop or steer.
   let ownerWork:Pending|undefined;
   let next:{agent:string;parent:string}|undefined;
-  let count=0,limit=0,deadline=Infinity;
-  let timer:ReturnType<typeof setTimeout>|undefined;
+  let count=0,limit=0,deadline=Infinity,timer:ReturnType<typeof setTimeout>|undefined;
   function watch(){
     clearTimeout(timer);
     const pending=first(), owner=queue[0]??pending;
@@ -60,7 +57,7 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
     job.canceled=true;
     if(job.taskId)cancel(job.agent,job.taskId);
   }
-  function interrupt(reason:string,cancelWork=false){
+  function interrupt(reason:string,cancelWork:boolean|string[]=false){
     clearTimeout(timer);
     const pending=first();
     if(queue[0]||pending)log("floor_release",{id:queue[0]?.id,agentId:queue[0]?.agent??pending?.agent,reason});
@@ -68,8 +65,8 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
     endReplies(cancelWork);
     count=0;
   }
-  function endReplies(cancelWork=false){
-    for(const job of jobs.values())if(cancelWork||job!==ownerWork)cancelJob(job);
+  function endReplies(cancelWork:boolean|string[]=false){
+    for(const job of jobs.values())if(cancelWork===true||(cancelWork&&cancelWork.includes(job.agent))||(!job.huddle&&job!==ownerWork))cancelJob(job);
     jobs.clear();send=undefined;next=undefined;
   }
   function disconnect(){
@@ -224,7 +221,7 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
     },
     stopWork(){
       if(!ownerWork)return;
-      if(jobs.get(ownerWork.agent)===ownerWork)interrupt("explicit_stop",true);
+      if(jobs.get(ownerWork.agent)===ownerWork)interrupt("explicit_stop",[ownerWork.agent]);
       else cancelJob(ownerWork);
       changed();
     },
@@ -282,15 +279,18 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
       if(busy&&mode==="huddle"&&groupQuestion)return members.filter(h=>h!==busy);
       if(vocative && Date.now()<vocative.until)return [vocative.agent];
     },
-    participants(text:string,selected:string[],known:string[]){
+    participants(text:string,selected:string[],known:string[],work=false){
       if(mode==="off")return;
       log("user_utterance",{text:text.slice(0,1200)});
       const {names:named,rest,groupQuestion}=address(text,known);
       const held=vocative;
       vocative=undefined;
+      const split=mode==="huddle"?assignments(text,members):undefined;
+      if(split)return {active:[...split.keys()],addressed:true,discussion:false,split};
       if(!named.length && held && Date.now()<held.until && known.includes(held.agent)
         && (!selected.length||selected.includes(held.agent)))named.push(held.agent);
-      const active=(named.length?named:selected.length?selected:members).filter(h=>members.includes(h));
+      const prior=work && party?.length===1 && !groupQuestion?party:members;
+      const active=(named.length?named:selected.length?selected:prior).filter(h=>members.includes(h));
       if(!rest && active.length===1 && named.length===1 && mode==="huddle"){
         vocative={agent:active[0]!,until:Date.now()+3500};
         user=false;changed();
@@ -300,18 +300,18 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
       const discussion=["talk","discuss","debate","play"].includes(rest.split(" ")[0]!)||rest==="let's play";
       return {active, addressed:named.length>0||groupQuestion,discussion};
     },
-    start({active,addressed,discussion:debate,held}:{active:string[];addressed:boolean;discussion:boolean;held?:boolean},text:string,deliver:Handoff,work:boolean,source:{thread:Turn[];owner:Turn;roster:()=>string[];board:(id:string,party:string[])=>unknown},requestId?:string){
+    start({active,addressed,discussion:debate,held,split}:{active:string[];addressed:boolean;discussion:boolean;held?:boolean;split?:Map<string,string>},text:string,deliver:Handoff,work:boolean,source:{thread:Turn[];owner:Turn;roster:()=>string[];board:(id:string,party:string[])=>unknown},requestId?:string){
       if(held)return;
       room=discussion(source.thread,source.owner,active,source.roster,jobs.size>0||queue.length>0,work?undefined:source.board);
       room.utteranceId=speechId(requestId);
       if(work && ownerWork && ownerWork!==jobs.get(ownerWork.agent) && active.includes(ownerWork.agent))cancelJob(ownerWork);
-      interrupt("floor.preempt",work && !!ownerWork && active.includes(ownerWork.agent));
+      interrupt("floor.preempt",work && active);
       user=false;party=active;send=deliver;
       deadline=work?Infinity:Date.now()+75000;
       limit=debate?maxTurns:addressed?active.length:2;
-      const invited=addressed&&!work?active:active.slice(0,1);
+      const invited=split||addressed&&!work?active:active.slice(0,1);
       log("director_route",{nextSpeaker:active[0],party,reason:"user_selection",utteranceId:speechId(requestId),intent:work?"work":"conversation"});
-      for(const agent of invited)wake(agent,text,work);
+      for(const agent of invited)wake(agent,split?.get(agent)??text,work);
       changed();
     },
     reject,

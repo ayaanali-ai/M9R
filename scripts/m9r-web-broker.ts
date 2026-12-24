@@ -9,6 +9,7 @@
  */
 import {ownerReflex} from "@/lib/native/local-reflexes";
 import {correctVideo,earlySkill} from "@/lib/native/jit-skill-cache";
+import {routineDispatch} from "@/lib/native/jit-skills";
 import { elevenVoice } from "../src/lib/native/eleven-voice";
 import { readFile } from "node:fs/promises";
 import { createBrokerHealthSampler } from "@/lib/native/broker-runtime-health";
@@ -311,6 +312,7 @@ async function main(): Promise<void> {
   const stopPillStartup = startDesktopOverlay(root);
   eyes.follow();
   const providerSessions = createManagedProviderOwner({
+    routine:routineDispatch(root,()=>eyes.foreground.snapshot().window,id=>store.getTask(id)?.receipt?.state==="completed",taskStages.eyes),
     clearAnnotations:ui.clearAnnotations,
     worldHeader: intent => [earlySkill(root,intent,eyes.foreground.snapshot().window),
       "Use live UIA labels directly in m9r_computer_program when sufficient. Owner role assignments (agent to role) "+JSON.stringify(ui.roles()),

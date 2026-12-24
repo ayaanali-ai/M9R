@@ -1087,7 +1087,7 @@ pub(crate) mod platform {
         Ok(search.windows)
     }
 
-    pub(super) fn clipboard_read() -> Result<String, String> {
+    pub(crate) fn clipboard_read() -> Result<String, String> {
         const CF_UNICODETEXT: u32 = 13;
         if unsafe { OpenClipboard(std::ptr::null_mut()) } == 0 {
             return Err("Windows could not open the shared clipboard".into());
@@ -1119,7 +1119,7 @@ pub(crate) mod platform {
         Ok(value)
     }
 
-    pub(super) fn clipboard_write(text: &str) -> Result<(), String> {
+    pub(crate) fn clipboard_write(text: &str) -> Result<(), String> {
         const CF_UNICODETEXT: u32 = 13;
         const GMEM_MOVEABLE: u32 = 0x0002;
         let units: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
@@ -1608,7 +1608,7 @@ pub(crate) mod platform {
     /// UWP launchers (which hand off to ApplicationFrameHost) are observable
     /// even when the launcher PID exits immediately.
     /// Geometry and stacking only. The app inventory omits small shell and popup windows.
-    pub(super) fn capture_layout() -> Option<Vec<serde_json::Value>> {
+    pub(crate) fn capture_layout() -> Option<Vec<serde_json::Value>> {
         unsafe extern "system" fn visit(window: Hwnd, parameter: isize) -> i32 {
             let layout = unsafe { &mut *(parameter as *mut Vec<serde_json::Value>) };
             // Check before filtering transparent windows, on both sides of BitBlt.
@@ -1636,7 +1636,7 @@ pub(crate) mod platform {
         Some(layout)
     }
 
-    pub(super) fn list_visible_windows(include_minimized: bool) -> Result<Vec<serde_json::Value>, String> {
+    pub(crate) fn list_visible_windows(include_minimized: bool) -> Result<Vec<serde_json::Value>, String> {
         // Windows can keep ApplicationFrameHost shells visible to Win32 while
         // DWM has cloaked them. Exclude those OS-hidden surfaces before they
         // enter the app inventory, otherwise every packaged-app launch can
@@ -2674,7 +2674,7 @@ mod tests {
                 PCWSTR::null(),
                 WS_OVERLAPPED
                     | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(
-                        ES_MULTILINE as u32,
+                        (ES_MULTILINE | windows::Win32::UI::WindowsAndMessaging::ES_AUTOVSCROLL) as u32,
                     ),
                 0,
                 0,

@@ -51,7 +51,7 @@ fn encode_png(width: u32, height: u32, color: png::ColorType, palette: Option<Ve
 
 /// Encode a capture within a bounded size. The image always keeps the window's own width and height,
 /// because point actions are addressed in these pixel coordinates; only color and detail are reduced.
-fn png_data_url(width: u32, height: u32, bgra: &[u8]) -> Result<String, String> {
+pub(crate) fn png_data_url(width: u32, height: u32, bgra: &[u8]) -> Result<String, String> {
     let mut rgb = Vec::new();
     rgb.try_reserve_exact(bgra.len() / 4 * 3)
         .map_err(|error| format!("Windows could not allocate PNG pixels: {error}"))?;

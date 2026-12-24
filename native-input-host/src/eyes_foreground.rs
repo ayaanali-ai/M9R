@@ -5,7 +5,7 @@ use std::sync::{
     OnceLock,
 };
 static RESCAN: AtomicBool = AtomicBool::new(true);
-use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
+#[path="world_watcher.rs"] mod world_watcher;
 
 // Search inside the verified HWND, letting the provider cross anonymous panes.
 // Only Eyes consumes these relative paths. Stage action paths stay window-rooted.
@@ -31,31 +31,6 @@ pub(crate) fn visible_document(
 }
 
 static WAKE: OnceLock<mpsc::SyncSender<()>> = OnceLock::new();
-unsafe extern "system" fn event(
-    _: HWINEVENTHOOK,
-    kind: u32,
-    hwnd: HWND,
-    object: i32,
-    _: i32,
-    _: u32,
-    _: u32,
-) {
-    if kind != EVENT_SYSTEM_FOREGROUND {
-        if hwnd.is_invalid()
-            || object == OBJID_CURSOR.0
-            || unsafe { GetAncestor(hwnd, GA_ROOT) } != unsafe { GetForegroundWindow() }
-        {
-            return;
-        }
-    }
-    if kind != EVENT_OBJECT_FOCUS {
-        RESCAN.store(true, Ordering::Release);
-    }
-    if let Some(tx) = WAKE.get() {
-        let _ = tx.try_send(());
-    }
-}
-
 fn focus_delta(last: &Value) -> Option<Value> {
     let hwnd = unsafe { GetForegroundWindow() };
     if last["window"]["windowId"] != (hwnd.0 as usize).to_string() {
@@ -202,6 +177,7 @@ fn local(req:&Value, frame:&Value, player:Option<super::browser::Player>, attemp
 }
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    crate::dxgi_capture::follow();
     let (tx, rx) = mpsc::sync_channel(1);
     WAKE.set(tx.clone())
         .map_err(|_| "duplicate foreground watcher")?;
@@ -248,35 +224,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 println!("{}",response);
             }
             // A single queued refresh absorbs bursts. No timer wakes an idle watcher.
-            std::thread::sleep(Duration::from_millis(60));
+            std::thread::sleep(Duration::from_millis(40));
         }
     });
-    unsafe {
-        for (lo, hi) in [
-            (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
-            (EVENT_OBJECT_DESTROY, EVENT_OBJECT_FOCUS),
-            (EVENT_OBJECT_STATECHANGE, EVENT_OBJECT_NAMECHANGE),
-        ] {
-            let hook = SetWinEventHook(
-                lo,
-                hi,
-                None,
-                Some(event),
-                0,
-                0,
-                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
-            );
-            if hook.is_invalid() {
-                return Err("accessibility event subscription failed".into());
-            }
-        }
-        let _ = tx.try_send(());
-        let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
-            let _ = DispatchMessageW(&msg);
-        }
-    }
-    Ok(())
+    world_watcher::watch(tx)
 }
 
 #[test]

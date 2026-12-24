@@ -1,5 +1,20 @@
 import type { ManagedProviderEvent } from "./managed-provider-contract";
 import { spoken } from "./voice-identity";
+import {ownerTurnIntent} from "./logical-task-context";
+
+// Only a sentence-initial vocative can assign work. Keep any shared preface.
+export function assignments(text:string,members:string[]){
+  const parts=text.split(/(?<=[.!?;])\s+/), turns=new Map<string,string>();
+  let context="",agent="";
+  for(const part of parts){
+    const {names,instruction}=address(part,members);
+    if(names.length===1 && instruction && ownerTurnIntent(instruction)==="work")agent=names[0]!;
+    else if(names.length)return;
+    if(agent)turns.set(agent,((turns.get(agent)??context)+" "+(instruction??part)).trim());
+    else context+=part+" ";
+  }
+  if(turns.size>1)return turns;
+}
 
 export function conversationPrompt(handle: string, instruction: string): string {
   return [
@@ -43,7 +58,8 @@ export function address(text:string, roster:string[]){
 
 // A question with a vocative, a standalone handle or a closed handoff phrase.
 export function handoff(text:string, peers:string[]){
-  const line=text.trim().toLowerCase().split(/(?<=[.!?])\s+/).at(-1)!;
+  const sentences=text.trim().toLowerCase().split(/(?<=[.!?])\s+/);
+  const line=sentences.findLast(s=>s.endsWith("?") && address(s,peers).names.length===1)??sentences.at(-1)!;
   const phrase=line.replace(/[.!?]+$/,"");
   const peer=(target:string)=>{
     const {names,rest}=address(target,peers);

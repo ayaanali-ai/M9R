@@ -179,24 +179,16 @@ fn channel_page(url:&str)->bool{
     url.strip_prefix("https://www.youtube.com/@").and_then(|p|p.strip_suffix("/videos"))
        .is_some_and(|h|!h.is_empty() && h.bytes().all(|b|b.is_ascii_alphanumeric() || b"._-".contains(&b)))
 }
+#[path="program_runner.rs"] pub(super) mod runner;
+#[path="reflexes.rs"] mod reflexes;
 pub(super) fn validate(items:&[Value])->Result<(),String>{
-    if items.iter().any(|s|s.get("reflex").is_some()){
-        return if items.len()<=4 && items.iter().all(|s|s.as_object().is_some_and(|o|o.len()==1) &&
-            matches!(s["reflex"].as_str(),Some("play_pause"|"mute_toggle"|"theater_mode"|"skip_ad"))){
-            Ok(())
-        }else{Err("expected bounded player controls".into())};
+    for step in items.iter().filter(|s|s.get("reflex").is_some()){reflexes::validate(step)?;}
+    for step in items.iter().filter(|s|s.get("playFirstVideo").is_some()) {
+        if step["playFirstVideo"]!=true || !step.as_object().is_some_and(|o|o.keys().all(|k|matches!(k.as_str(),"playFirstVideo"|"creator"|"freshness"|"theaterMode"))){
+            return Err("invalid playback step".into());
+        }
     }
-    if !items.iter().any(|s|s.get("playFirstVideo").is_some()){return Ok(());}
-    if let [last]=items {
-        if last["playFirstVideo"]==true && last["freshness"]=="latest" && last.as_object().unwrap().keys().all(|k|matches!(k.as_str(),"playFirstVideo"|"freshness"|"theaterMode")){return Ok(());}
-    }
-    let items=if items.len()==3 && items[0]["navigate"]==HOME {&items[1..]}else{items};
-    if let [search,last]=items {
-        if last["playFirstVideo"]==true && last.as_object().is_some_and(|o|o.keys().all(|k|matches!(k.as_str(),"playFirstVideo"|"creator"|"freshness"|"theaterMode"))) && (search["navigate"].as_str()
-            .and_then(|s|s.strip_prefix("https://www.youtube.com/results?search_query="))
-            .is_some_and(|q|!q.is_empty() && !q.contains(['&','#'])) || last["freshness"]=="latest" && search["navigate"].as_str().is_some_and(channel_page)) {return Ok(());}
-    }
-    Err("expected exact YouTube search before playback".into())
+    Ok(())
 }
 
 fn value(el:&IUIAutomationElement)->Option<String>{
@@ -326,10 +318,14 @@ impl Program {
         self.ready()?;
         let browser=crate::windows_stage::platform::chromium(pid);
         if let Step::Resolve(v)=s {
-            if let Some(cmd)=v["reflex"].as_str(){return self.control(cmd,details,attempted);}
+            if let Some(result)=self.special(v,attempted){return result;}
+            if let Some(cmd)=v["reflex"].as_str(){return self.reflex(cmd,&v["args"],details,attempted);}
             if v["playFirstVideo"]==true {
                 let url=details["search"].take();
-                if let Some(dest)=url.as_str(){return self.watch(dest,v,details);}
+                if let Some(dest)=url.as_str(){
+                    if dest.starts_with("https://www.youtube.com/"){return self.watch(dest,v,details);}
+                    return Err("No verified playback adapter for this page. Inspect its current controls.".into());
+                }
                 let page=self.current_page().ok_or("missing channel")?;
                 let grid=youtube::navigation::grid(&page)?;
                 *attempted=true;
@@ -372,6 +368,14 @@ impl Program {
                 _=>Some(self.acquire()?),
             };
             *attempted=true;
+            if let (Step::Resolve(v),Step::Target(x,y,key,_))=(s,&action){
+                if v.get("uiaFocus").is_some()||v.get("uiaInvoke").is_some(){
+                    return crate::shell_accessibility::editor::checked(hwnd,*x,*y,key,|el|unsafe{
+                        if v.get("uiaFocus").is_some(){el.SetFocus().map_err(|e|plan_error("focus",e))}
+                        else{el.GetCurrentPattern(UIA_InvokePatternId).and_then(|p|p.cast::<IUIAutomationInvokePattern>()).and_then(|p|p.Invoke()).map_err(|e|plan_error("invoke",e))}
+                    });
+                }
+            }
             dispatch(hwnd,pid,&action)?;
         }
         Ok(())

@@ -1,6 +1,6 @@
 {
   "ceilings": {
-    "src/lib/native/cua-stage-driver.ts": 4744,
+    "src/lib/native/cua-stage-driver.ts": 4735,
     "src/lib/native/computer-use-mcp.ts": 2422,
     "src/lib/native/task-desktop-stage.ts": 2502,
     "src/lib/native/windows-desktop-stage.ts": 2510,
@@ -8,7 +8,7 @@
     "src/lib/native/chrome-plan.ts": 193,
     "native-input-host/src/windows_stage.rs": 2839,
     "native-input-host/src/shell_accessibility.rs": 1701,
-    "native-input-host/src/eyes.rs": 644,
+    "native-input-host/src/eyes.rs": 642,
     "native-input-host/src/eyes_plan.rs": 119
   },
   "legacy": [

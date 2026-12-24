@@ -71,10 +71,10 @@ mod tests {
     }
 
     #[test]
-    fn video_plan_needs_exact_results_navigation() {
+    fn playback_capability_is_checked_on_the_live_page_instead_of_a_url_template() {
         assert!(compile(&json!([{"navigate":"https://www.youtube.com/results?search_query=a+b"},{"playFirstVideo":true}])).is_ok());
-        assert!(compile(&json!([{"navigate":"https://example.com/"},{"playFirstVideo":true}])).is_err());
-        assert!(compile(&json!([{"playFirstVideo":true}])).is_err());
+        assert!(compile(&json!([{"navigate":"https://example.com/"},{"playFirstVideo":true}])).is_ok());
+        assert!(compile(&json!([{"playFirstVideo":true}])).is_ok());
     }
     #[test]
     fn chrome_plan_resolves_fresh_after_navigation() {
@@ -176,12 +176,13 @@ fn point(p: &Value) -> Result<(i32, i32), String> {
     Ok((coord(&p[0])?, coord(&p[1])?))
 }
 fn compile(v: &Value) -> Result<Vec<Step>, String> {
-    let items = v.as_array().filter(|a| (1..=32).contains(&a.len())).ok_or("expected 1-32 steps")?;
-    browser::validate(items)?;
+    let items = v.as_array().filter(|a| (1..=20).contains(&a.len())).ok_or("expected 1-20 steps")?;
+    let items=items.iter().map(browser::runner::normalize).collect::<Result<Vec<_>,_>>()?;
+    browser::validate(&items)?;
     items
         .iter()
         .map(|s| {
-            if s["playFirstVideo"]==true || s.get("reflex").is_some() {return Ok(Step::Resolve(s.clone()));}
+            if s["playFirstVideo"]==true || s.get("reflex").is_some() || browser::runner::extended(s)? {return Ok(Step::Resolve(s.clone()));}
             if ["navigate","waitFor","verify","type","scroll"].iter().any(|k| s.get(k).is_some()) || s["click"].is_object() {
                 plan::validate(s)?;
                 return Ok(Step::Resolve(s.clone()));
@@ -210,9 +211,11 @@ fn compile(v: &Value) -> Result<Vec<Step>, String> {
         })
         .collect()
 }
+#[cfg(test)]
 fn execute(steps: &[Step], f: impl FnMut(&Step) -> Result<(), String>) -> Result<(), String> {
     steps.iter().try_for_each(f)
 }
+#[cfg(test)]
 fn fire(
     armed: &mut Option<Vec<Step>>,
     hit: bool,
@@ -533,15 +536,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let result = if expired {
                     Err("watch expired".to_string())
                 } else {
-                    let video=v["steps"].as_array().and_then(|a|a.last()).is_some_and(|s|s["playFirstVideo"]==true);
-                    let deadline = *start + Duration::from_millis(v["timeoutMs"].as_u64().unwrap_or(2000).min(if video{50000}else{10000}));
+                    let deadline = *start + Duration::from_millis(v["timeoutMs"].as_u64().unwrap_or(15000).min(30000));
                     let epoch=crate::win32::physical_input_epoch()?;
                     let session=browser::Program{hwnd,pid,epoch,deadline};
-                    fire(batch, matched, |s| {
-                        session.step(s,video,&mut details,&mut attempted)?;
-                        sent += 1;
-                        Ok(())
-                    })
+                    browser::runner::run(session,&v["steps"],&batch.take().unwrap_or_default(),&mut details,&mut attempted,&mut sent)
                 };
                 waypoint::complete(json!({"id":v["id"],"ok":result.is_ok(),"error":result.err(),"sent":sent,"transport":"win32","watchUrl":details["watchUrl"],"timings":details,"attempted":attempted,"triggerAt":if matched&&!expired{Some(at)}else{None},"latencyUs":tick.elapsed().as_micros(),"waitMs":start.elapsed().as_millis()}));
                 pending = None;

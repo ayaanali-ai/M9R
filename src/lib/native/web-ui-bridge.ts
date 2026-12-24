@@ -1140,7 +1140,7 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
       targets = lastLive.length === 1 ? lastLive : running.length === 1 ? [running[0].handle]
         : exact && known.length > 1 ? [] : lastLive.length ? lastLive : known.slice(0, 1);
     }
-    const selection=!cancel ? floor.participants(message.text,selected,known) : undefined;
+    const selection=!cancel ? floor.participants(message.text,selected,known,intent!=="conversation") : undefined;
     const party=selection?.active;
     if(party)targets=party;
     const ownerLine=cancel?undefined:push({ kind: "say", agent: "you", provider: "you", to: targets.join(",") || undefined, text: message.text });
@@ -1207,14 +1207,14 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
       if(!port?.deliverOwnerTurn){system("Huddle delivery is unavailable.");return;}
       const initial=intent==="conversation"?replyText:composeAgentMessage(message.text,message.context,targets,targets[0]!,known);
       floor.start(group,initial,async(handle,text,accepted,followup,current)=>{
-        const conversation=followup||intent==="conversation";
+        const conversation=followup||(!selection?.split&&intent==="conversation");
         if(followup)text+="\nOwner request for this conversation: "+replyText;
         try{
           const prompt=()=>floor.prompt(text,handle,conversation);
           const delivery=port.deliverOwnerTurn!({handle,voice:!!selection,text:prompt(),
             prepareReply:conversation?()=>current()?prompt():undefined:undefined,
             onClause:conversation&&selection?(id,line)=>{if(current())floor.clause(handle,id,redact(line));}:undefined,
-            intent:conversation?"conversation":exactSteer?"steer":"work",requestId:followup?newId():requestId,
+            intent:conversation?"conversation":exactSteer?"steer":"work",requestId:followup?newId():selection?.split&&handle!==targets[0]?requestId+"-"+handle:requestId,
             ...(!followup && exactSteer ? {expectedTaskId:exactSteer[2]!.toUpperCase()}: {})});
           const result=delivery instanceof Promise?await delivery:delivery;
           if(result.ok)return accepted(result.taskId);
@@ -1223,7 +1223,7 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
         }catch{system("Conversation delivery failed.",handle);}
         if(!followup)deliveryFailed();
         throw Error("Conversation delivery failed");
-      },intent!=="conversation",{thread,owner:ownerLine,roster:()=>sessions?.handles()??[],
+      },!!selection?.split||intent!=="conversation",{thread,owner:ownerLine,roster:()=>sessions?.handles()??[],
         board:(id,party)=>port.conversationBoard?.(id,party).map(row=>({...row,summary:redact(row.summary)}))},requestId);
       return;
     }

@@ -93,7 +93,7 @@ export function workspaceAnnotations(now: () => number, changed: (immediate?: bo
   const rounds=new Map<string,{members:string[],until:number,entries:Map<string,Entry>,done:boolean}>();
   function apply(agent:string,v:Spatial,sessionId:string|undefined,cursorColor:Cue["cursorColor"],time:number,publish:boolean){
       v=place(v,screen());
-      const ink={strokeWidth:v.strokeWidth, color:cursorColor?"rgb("+cursorColor.join(",")+")":v.color,fontSize:19,fontFamily:"sans"};
+      const ink={strokeWidth:v.strokeWidth, color:v.color??(cursorColor && "rgb("+cursorColor.join(",")+")"),fontSize:19,fontFamily:"sans"};
       if(typeof v.size==="number"){
         const {size,...rest}=v;
         v={...rest,width:size,height:size,shape:"path"};

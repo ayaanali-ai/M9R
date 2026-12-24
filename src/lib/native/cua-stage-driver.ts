@@ -3071,7 +3071,22 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       point.windowCaptureSize.width, point.windowCaptureSize.height);
   }
 
-  async function click(name: string, x: number, y: number, cursorIdentity?: CuaAgentCursorIdentity, options: CuaDesktopClickOptions = {}): Promise<CuaStageActionProof> {
+  async function afterDispatch(name:string,pid:number,windowId:{toString():string},cursorIdentity:CuaAgentCursorIdentity|undefined,
+    capture:()=>Promise<CuaStageCapture>,outcome:CuaStageActionOutcome):Promise<CuaStageActionProof|CuaStageWindowClosedProof>{
+    try { return {capture:await capture(),outcome}; }
+    catch (captureFailure) {
+      let state: string | undefined;
+      try { state = await manager.windowStatus(pid, windowId.toString()); } catch { /* lack of lifecycle proof remains uncertain */ }
+      if (state !== "closed") throw captureFailure;
+      if (cursorIdentity) forgetDesktopInputTarget(name, cursorIdentity);
+      const observedAt = now().toISOString();
+      return { postcondition: { kind: "window-closed" as const, verified: true as const, observedAt,
+        evidenceRef: `window-closed-${createHash("sha256").update(`${pid}:${windowId}:${observedAt}`).digest("hex").slice(0, 24)}` },
+        outcome: { status: "confirmed" as const, summary: "The exact target window is confirmed closed after input." } };
+    }
+  }
+
+  async function click(name: string, x: number, y: number, cursorIdentity?: CuaAgentCursorIdentity, options: CuaDesktopClickOptions = {}): Promise<CuaStageActionProof | CuaStageWindowClosedProof> {
     return withRegisteredWindow(name, async ({ driver, sdk, session, pid, windowId, visualInputFrame, capture: captureWindow }) => {
       const before = await visualInputFrame(options.visualFrameId);
       if (!validPoint(x, y, before)) throw new DesktopInputNotDispatchedError("Click coordinates must fall inside the current stage window snapshot.");
@@ -3106,12 +3121,12 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
             const invoked = await timedInputDispatch("uia-point", () => manager.pointControl(targetScreenPoint!.x, targetScreenPoint!.y, control),
               (result) => result.invoked === true);
             if (invoked.invoked) {
-              return { capture: stageCapture(await captureWindow(), now), outcome: {
+              return afterDispatch(name,pid,windowId,cursorIdentity,async()=>stageCapture(await captureWindow(),now),{
                 status: invoked.stateVerification?.status === "verified" ? "confirmed"
                   : invoked.stateVerification?.status === "mismatch" ? "suspected-noop" as const : "unverified" as const,
                 summary: "Native UI Automation activated the exact control at the observed point; the refreshed window capture is the separate effect check.",
                 uiaMechanism: invoked.mechanism, ...(invoked.stateVerification ? { stateVerification: invoked.stateVerification } : {}),
-              } };
+              });
             }
           } catch (error) {
             // A semantic invocation can only fall through when native code
@@ -3140,20 +3155,9 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
             });
           }),
       });
-      // A coordinate click has no stable semantic field identity -- never infer
-      // one from an overlapping UIA rectangle, and ref-based field actions keep
-      // their exact identity through clickElement/replaceElement regardless.
-      // But the plain screen point this click just landed on IS worth keeping:
-      // "keyboard delivery follows the OS focus established by the click" does
-      // not hold for a window hosting a modern XAML/WinUI island (confirmed
-      // live, T324, Paint's Text tool) -- the posted click that places a new
-      // text field there doesn't reliably move focus through WinUI's own
-      // pointer/focus routing the way real hardware input does, so a later
-      // typeText() for the SAME click can silently land wherever focus already
-      // was. Remembering the point (not a semantic field/role) lets typeText()
-      // re-click it for real immediately before sending keystrokes.
+      // Retain only the point for later focus recovery, never an inferred field identity.
       if (cursorIdentity) rememberDesktopInputTarget(name, cursorIdentity, { pid, windowId, field: { x: targetScreenPoint.x, y: targetScreenPoint.y } });
-      return { capture: stageCapture(await captureWindow(), now), outcome };
+      return afterDispatch(name,pid,windowId,cursorIdentity,async()=>stageCapture(await captureWindow(),now),outcome);
     }, cursorIdentity);
   }
 
@@ -3257,17 +3261,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         preferForeground: options.confirmFocusForeground, deliveryMode: options.deliveryMode, signal: options.signal,
         nativeForeground: nativeStageInput(pid, windowId, () => manager.sendKeyCombo(pid, windowId.toString(), keys)),
       }));
-      try { return { capture: stageCapture(await captureWindow(false), now), outcome }; }
-      catch (captureFailure) {
-        let state: string | undefined;
-        try { state = await manager.windowStatus(pid, windowId.toString()); } catch { /* lack of lifecycle proof remains uncertain */ }
-        if (state !== "closed") throw captureFailure;
-        if (cursorIdentity) forgetDesktopInputTarget(name, cursorIdentity);
-        const observedAt = now().toISOString();
-        return { postcondition: { kind: "window-closed" as const, verified: true as const, observedAt,
-          evidenceRef: `window-closed-${createHash("sha256").update(`${pid}:${windowId}:${observedAt}`).digest("hex").slice(0, 24)}` },
-          outcome: { status: "confirmed" as const, summary: "The exact target window is confirmed closed after keyboard input." } };
-      }
+      return afterDispatch(name,pid,windowId,cursorIdentity,async()=>stageCapture(await captureWindow(false),now),outcome);
     }, cursorIdentity);
   }
 
@@ -4093,7 +4087,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
   }
 
   async function clickElement(name: string, ref: string, cursorIdentity?: CuaAgentCursorIdentity,
-    options: CuaStageInputOptions & { captureOnSuccess?: boolean; exactBackgroundButton?: boolean } = {}): Promise<CuaStageActionProof> {
+    options: CuaStageInputOptions & { captureOnSuccess?: boolean; exactBackgroundButton?: boolean } = {}): Promise<CuaStageActionProof | CuaStageWindowClosedProof> {
     return withRegisteredWindow(name, async ({ driver, sdk, session, pid, windowId, processGeneration, captureFrame, readStructure, elementByToken }) => {
       const selected = await elementByToken(ref, { role: options.expectedRole, label: options.expectedLabel, click: true });
       if (!selected?.element.elementToken)
@@ -4130,15 +4124,12 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
           if (cursorIdentity && screenPoint) await cueElementCursor(session, screenPoint, "click");
           // Keep partial UIA evidence structured unless pixels were explicitly requested.
           const structureFirst = options.captureOnSuccess !== true;
-          return {
-            capture: await captureWithStructure(() => readStructure(structureFirst, structureFirst), now),
-            outcome: { status: semantic.stateVerification?.status === "verified" ? "confirmed"
+          return afterDispatch(name,pid,windowId,cursorIdentity,()=>captureWithStructure(() => readStructure(structureFirst, structureFirst), now),{ status: semantic.stateVerification?.status === "verified" ? "confirmed"
               : semantic.stateVerification?.status === "mismatch" ? "suspected-noop" : "unverified",
               summary: semantic.stateVerification?.status === "mismatch"
                 ? `Native UI Automation dispatched ${semantic.mechanism ?? "the control action"}, but the ${semantic.stateVerification.pattern} state did not reach the expected value.`
                 : `Native UI Automation dispatched ${semantic.mechanism ?? "the control action"}; inspect the refreshed observation to verify the effect.`,
-              uiaMechanism: semantic.mechanism, ...(semantic.stateVerification ? { stateVerification: semantic.stateVerification } : {}) },
-          };
+              uiaMechanism: semantic.mechanism, ...(semantic.stateVerification ? { stateVerification: semantic.stateVerification } : {}) });
         }
       }
       if (!screenPoint) throw new DesktopInputNotDispatchedError("The accessibility element has no usable screen point and no semantic activation route; no click was sent.", "target-identity");
@@ -4158,7 +4149,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         rememberDesktopInputTarget(name, cursorIdentity, { pid, windowId,
           field: { x: screenPoint.x, y: screenPoint.y, label: selected.element.label, role: selected.element.role } });
       }
-      return { capture: await captureWithStructure(readStructure, now), outcome };
+      return afterDispatch(name,pid,windowId,cursorIdentity,()=>captureWithStructure(readStructure,now),outcome);
     }, cursorIdentity);
   }
 
