@@ -1717,7 +1717,7 @@ At 942a9f8f, youtube_navigation.rs:48–56 trusted activation without a URL chan
 
 2. Files changed + net lines added/deleted (`git diff --stat`)
 
-19 files including the previous 22-line recheck note. Total +236/−87, net +149. Product source +113/−83, tests +77/−2, two lowered ceilings. See [verification](.workcache/strip/result.md) for commands and rollout evidence.
+20 files including the previous 22-line recheck note. Total +239/−88, net +151. Product source +113/−83, tests +80/−3, two lowered ceilings. See [verification](.workcache/strip/result.md) for commands and rollout evidence.
 
 3. New regression test name + proof it failed before the fix
 
@@ -1729,4 +1729,4 @@ t1191_creator_link_navigates_directly_to_grid_without_tab_activation and t1191_a
 
 5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
 
-dev-tested. No huddle, ElevenLabs, actual Chrome attachment or playback claim. Use the linked install receipt for deployed revision. No automatic model switch or changes to paid accounts.
+dev-tested. computer-use-program.test.ts:14 still rejected valid handles (isolated 0/1/0). Updated the assertion to prove exact normalization and reject malformed handles. Installer tests 88/0/0. No huddle, ElevenLabs, actual Chrome attachment or playback claim. See the linked receipt for deployment. No automatic model switch.

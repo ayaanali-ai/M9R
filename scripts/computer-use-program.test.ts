@@ -10,8 +10,10 @@ test("native program requires an unambiguous bounded plan with optional checks",
   for(const steps of [[{key:"Enter"}],[{elementId:1},{click:q}],[{click:q}],[{click:[5,5]},verify],[verify,{navigate:"https://example.org/"},verify]])
     assert.ok(reflexSchema.safeParse({...plan,steps}).success,JSON.stringify(steps));
   assert.ok(reflexSchema.safeParse({...plan,control:"activate"}).success);
+  const appWindowHandle="f09253ab-34af-49c9-96e4-ca002fb9ef17";
+  assert.deepEqual(reflexSchema.parse({...plan,appWindowHandle}),{operationId:"one",appWindowHandle,steps:plan.steps,timeoutMs:2000});
   for(const invalid of [
-    {code:"return 1"}, {appWindowHandle:"f09253ab-34af-49c9-96e4-ca002fb9ef17"},
+    {code:"return 1"}, {appWindowHandle:"malformed"},
     {timeoutMs:10001},
     {steps:[{click:[5,50000]},verify]}, {steps:[{scroll:q,lines:0},verify]},
     {steps:[{navigate:"file:///host"},verify]}, {steps:[{navigate:"https://user@example.com/"},verify]},
