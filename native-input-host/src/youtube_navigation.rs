@@ -1,6 +1,21 @@
 //! Keep the renderer visible across a channel transition without repeating the input.
 use super::*;
 
+pub(in crate::eyes::browser) fn grid(url:&str)->Result<String,String>{
+    let url=url.trim_end_matches('/');
+    let page=if channel_page(url){url.to_string()}else{format!("{url}/videos")};
+    channel_page(&page).then_some(page).ok_or("expected an attached YouTube channel".into())
+}
+#[test]
+fn t1191_attached_channel_continuation(){
+    assert!(compile(&json!([{"playFirstVideo":true,"freshness":"latest"}])).is_ok());
+    let page="https://www.youtube.com/@studio/videos";
+    assert_eq!(grid("https://www.youtube.com/@studio").unwrap(),page);
+    assert_eq!(grid(page).unwrap(),page);
+    assert!(grid("https://example.org/@studio").is_err());
+    assert!(grid("https://www.youtube.com/watch?v=abcdefghijk").is_err());
+}
+
 // Only the link path may visit the exact creator before the Videos grid.
 pub(super) fn next_page<'a>(page:&'a str,previous:&str,via_link:bool)->&'a str {
     page.strip_suffix("/videos").filter(|c|via_link && *c!=previous).unwrap_or(page)
@@ -45,15 +60,9 @@ fn t1189_videos_uses_identity_checked_activation_before_grid_readback(){
     assert!(destination(grid,grid,creator).unwrap());
 }
 
-pub(super) fn open_videos(plan:&Program,client:&IUIAutomation,doc:&IUIAutomationElement,
-                         creator:&str,page:&str,elapsed:Duration)->Result<bool,String>{
-    let tab=find(client,doc,UIA_TabItemControlTypeId,UIA_NamePropertyId,"Videos");
-    if tab.is_none() && elapsed<Duration::from_secs(3){return Ok(false);}
-    plan.ready()?;
-    if value(doc).as_deref()!=Some(creator){return Err("channel changed".into());}
-    let Some(tab)=tab else {plan.navigate(page)?;return Ok(true);};
-    activate_tab(plan,doc,creator,&tab,|s|s=="Videos")?;
-    Ok(true)
+pub(super) fn open_videos(actual:Option<&str>,page:&str,navigate:impl FnOnce(&str)->Result<(),String>)->Result<(),String>{
+    if actual.is_none() || actual!=page.strip_suffix("/videos"){return Err("channel changed".into());}
+    navigate(page)
 }
 pub(super) fn destination(actual: &str, expected: &str, previous: &str) -> Result<bool, String> {
     if actual == expected {
@@ -95,7 +104,7 @@ mod tests {
     use super::super::first_upload;
     use super::*;
     #[test]
-    fn t1186_channel_link_lands_before_selecting_videos() {
+    fn t1191_creator_link_navigates_directly_to_grid_without_tab_activation() {
         let search="https://www.youtube.com/results?search_query=Strawberry+Park";
         let creator="https://www.youtube.com/@strawberryparkchannel";
         let grid="https://www.youtube.com/@strawberryparkchannel/videos";
@@ -106,8 +115,12 @@ mod tests {
         assert!(read(search,search).unwrap().is_none());
         assert!(read("https://www.youtube.com/@other",search).is_err());
         assert!(read(creator,search).expect("the existing channel link must be usable without a second omnibox").is_some());
+        assert!(open_videos(Some("https://www.youtube.com/@other"),grid,|_|panic!()).is_err());
+        let mut target=String::new();
+        open_videos(Some(creator),grid,|page|{target=page.to_owned();Ok(())}).unwrap();
+        assert_eq!(target,grid);
         assert!(read(creator,creator).unwrap().is_none());
-        assert!(read(grid,creator).unwrap().is_some());
+        assert!(read(&target,creator).unwrap().is_some());
         assert_eq!(next_page(grid,search,false),grid);
     }
     #[test]

@@ -78,9 +78,11 @@ export function createOpenCodeAcpRuntime(options: OpenCodeLiveRuntimeOptions): O
       const availableModels = session.availableModels;
       return { sessionId, ...(availableModels !== undefined ? { availableModels } : {}) };
     } catch (error) {
+      const health = adapter.getServerHealth?.(activeServer);
       await adapter.shutdown(activeServer).catch(() => undefined);
       if (server === activeServer) server = undefined;
       session = undefined;
+      if (health?.state === "dead" && health.detail) throw new Error(health.detail, {cause:error});
       throw error;
     }
   }

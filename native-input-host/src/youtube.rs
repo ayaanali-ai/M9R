@@ -138,7 +138,7 @@ fn upload_link(client:&IUIAutomation,doc:&IUIAutomationElement,title:&str)->Opti
         (1..links.Length().ok()?.min(8)).filter_map(|i|links.GetElement(i).ok()).find(matching)
     }
 }
-#[path="youtube_navigation.rs"] mod navigation;
+#[path="youtube_navigation.rs"] pub(super) mod navigation;
 use navigation::{destination,read_navigation};
 impl Program {
     pub(super) fn watch(&self,expected:&str,step:&Value,details:&mut Value)->Result<(),String>{
@@ -183,9 +183,8 @@ impl Program {
                     else if waiting.elapsed()>Duration::from_millis(800){destination(&url,expected,"")?;}
                 }
                 if let Some(page)=videos.as_deref().filter(|page|via_link && *page!=next && url==next){
-                    if navigation::open_videos(self,&client,&doc,next,page,waiting.elapsed())?{
-                        last_url=Some(url);waiting=Instant::now();stage="Videos tab";
-                    }
+                    navigation::open_videos(value(&doc).as_deref(),page,|dest|self.navigate(dest))?;
+                    last_url=Some(url);waiting=Instant::now();stage="Videos URL";
                     std::thread::sleep(Duration::from_millis(60));continue;
                 }
                 if !loaded && (if let Some((id,_,_))=&picked {video_id(&url)==Some(id.as_str())}
@@ -299,9 +298,9 @@ impl Program {
                             navigation::activate_tab(self,&doc,&url,chip.as_ref().unwrap(),latest_name)?;
                             selected_latest=true;
                         }
-                        let query=step["creator"].as_str().unwrap_or_default();
                         let channel_url=url.trim_end_matches("/videos");
                         let handle=channel_url.trim_start_matches(HOME);
+                        let query=step["creator"].as_str().unwrap_or(handle);
                         if !creator_matches(query,&name(&doc).unwrap_or_default()) && !creator_matches(query,handle){
                             stage="matching channel name";None
                         }else{

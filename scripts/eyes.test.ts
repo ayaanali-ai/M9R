@@ -432,6 +432,28 @@ test("Cut6 only reuse the exact verified channel during the same latest session"
  }finally{removeTestFixtureRoot(root);}
 });
 
+test("T1191 program prefers a validated attachment over stale app selectors",()=>{
+  const appWindowHandle="11111111-1111-4111-8111-111111111111";
+  const raw={appWindowHandle,appId:"chrome",windowTitle:"old tab",operationId:"resume",steps:[{key:"Enter"}]};
+  const selected=reflexSchema.parse(raw);
+  assert.equal(selected.appWindowHandle,appWindowHandle);
+  assert.equal(selected.appId,undefined);
+  assert.equal(selected.windowTitle,undefined);
+  assert.deepEqual(reflexSchema.parse(selected),selected);
+  assert.equal(reflexSchema.safeParse({...raw,appWindowHandle:"invalid"}).success,false);
+});
+test("T1191 attached video plan continues from a channel without search",()=>{
+  const raw={appWindowHandle:"11111111-1111-4111-8111-111111111111",operationId:"channel",timeoutMs:50000};
+  const play={playFirstVideo:true,freshness:"latest",theaterMode:true};
+  for(const steps of [[play],[{playFirstVideo:true}],[{playFirstVideo:true,theaterMode:true}],[{navigate:"https://www.youtube.com/@studio"},play],[{navigate:"https://www.youtube.com/@studio/videos"},play]]){
+    const plan=reflexSchema.parse({...raw,steps});
+    assert.equal(plan.timeoutMs,50000);
+    assert.deepEqual(reflexSchema.parse(plan),plan);
+  }
+  for(const navigate of ["https://example.org/@studio/videos","https://www.youtube.com/@studio/videos?wrong=1"])
+    assert.equal(reflexSchema.safeParse({...raw,steps:[{navigate},play]}).success,false);
+});
+
 test("Cut7 watch controls round trip without replaying search or inheriting its deadline",()=>{
  const batch={appId:"chrome",operationId:"watch",timeoutMs:18000};
  const steps=["play_pause","mute_toggle","skip_ad","theater_mode"].map(reflex=>({reflex}));

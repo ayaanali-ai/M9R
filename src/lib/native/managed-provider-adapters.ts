@@ -33,6 +33,7 @@ import {
 } from "./provider-model-core";
 import { redactSecrets } from "./inbox-core";
 import { classifyProviderFailure } from "./provider-health";
+import { AcpStdioProviderAdapter } from "../bridge/acp-stdio-adapter";
 
 interface AsyncEventQueue<T> extends AsyncIterable<T> {
   push(value: T): void;
@@ -1103,9 +1104,9 @@ class OpenCodeManagedProviderConnection extends ManagedProviderConnectionBase {
       this.availableModels = validateProviderModelCatalog(ready.availableModels ?? null);
       return this.ready("Ready (OpenCode ACP, cold process)");
     })().catch((error: unknown) => {
-      const classified = classifyProviderFailure("OpenCode", error instanceof Error ? error.message : String(error));
+      const classified = classifyProviderFailure("OpenCode", AcpStdioProviderAdapter.failure(error));
       this.fail(classified.message);
-      throw error instanceof Error ? error : new Error(String(error));
+      throw new Error(classified.message, {cause:error});
     });
     this.startup = promise;
     try {
@@ -1137,14 +1138,14 @@ class OpenCodeManagedProviderConnection extends ManagedProviderConnectionBase {
       let accepted = false;
       while (!next.done) {
         const event = next.value;
-        if (!accepted && ["provider.reply_text", "provider.activity", "provider.completed"].includes(event.type)) {
+        if (!accepted && ["provider.accepted", "provider.tool_call", "provider.reply_text", "provider.activity", "provider.completed"].includes(event.type)) {
           accepted = true;
           yield { kind: "accepted" };
         }
         if (event.type === "provider.reply_text" && typeof event.payload.text === "string") {
           answer += event.payload.text;
           yield { kind: "text", text: event.payload.text, delta: true };
-        } else if (event.type === "provider.activity") {
+        } else if (event.type === "provider.activity" || event.type === "provider.tool_call") {
           const name = typeof event.payload.summary === "string" ? event.payload.summary : typeof event.payload.activityKind === "string" ? event.payload.activityKind : "OpenCode activity";
           yield { kind: "tool", name };
         } else if (event.type === "provider.failed") {
@@ -1155,7 +1156,7 @@ class OpenCodeManagedProviderConnection extends ManagedProviderConnectionBase {
         next = await iterator.next();
       }
     } catch (error) {
-      failure = error instanceof Error ? error.message : String(error);
+      failure = AcpStdioProviderAdapter.failure(error);
     }
     if (this.interruptedTask === task.taskId) {
       this.interruptedTask = undefined;

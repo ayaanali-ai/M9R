@@ -3,6 +3,7 @@ import type { ManagedProviderOwnerConnectionContext as Context } from "./managed
 import { conversationPrompt, conversationReply } from "./conversation-reply";
 import {speechTiming} from "./latency-telemetry";
 import {createHash,randomUUID} from "node:crypto";
+import {redactSession} from "../session-redaction";
 
 // Never copy the desktop session, its MCP configuration or its launch credentials.
 export function asideContext(original:Context,id:string):Context {
@@ -41,6 +42,7 @@ export function voiceAsides(open:(profile:Profile,id:string)=>Promise<ManagedPro
     const current=()=>!control.signal.aborted&&prompt();
     const done=Promise.resolve().then(async()=>{
       let state:"completed"|"canceled"|"uncertain"="uncertain";
+      let failure="";
       let reply:ReturnType<typeof conversationReply>|undefined;
       try{
         speechTiming(requestId,"queue_exit",id);
@@ -76,6 +78,7 @@ export function voiceAsides(open:(profile:Profile,id:string)=>Promise<ManagedPro
           if(!current()||slots.get(handle)!==slot||connection.status().generation!==generation)return;
           if(first&&(event.kind==="text"||event.kind==="result")){first=false;speechTiming(requestId,"first_provider_event",id);}
           if(event.kind==="text")reply.append(event);
+          if(event.kind==="error")throw Error(event.error);
           if(event.kind==="tool")throw Error("Unexpected tool in a conversation");
           if(event.kind!=="result")continue;
           const result=reply.finish(event);
@@ -85,6 +88,8 @@ export function voiceAsides(open:(profile:Profile,id:string)=>Promise<ManagedPro
           emit(result.text,false);
           return;
         }
+      }catch(error){
+        failure=redactSession(error instanceof Error?error.message:String(error)).redactedText.slice(0,1200);
       }finally{
         reply?.close();
         clearTimeout(timeout);
@@ -94,7 +99,11 @@ export function voiceAsides(open:(profile:Profile,id:string)=>Promise<ManagedPro
         }
         if(state!=="completed"){
           if(!current())state="canceled";
-          else emit("I couldn't finish that answer. Your desktop work is still separate.",true);
+          else {
+            const reason=failure||"I couldn't finish that answer. Your desktop work is still separate.";
+            console.warn("[voice-aside]",handle,reason);
+            emit(reason,true);
+          }
         }
         await Promise.all([settle(state),stopping]);
       }

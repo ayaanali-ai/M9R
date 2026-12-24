@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { voiceAsides } from "../src/lib/native/voice-aside";
+import { AcpStdioProviderAdapter } from "../src/lib/bridge/acp-stdio-adapter";
+import type { InteractiveProviderEvent } from "../src/lib/bridge/interactive-provider-adapter";
 import test from "node:test";
 import {
   createClaudeManagedProviderConnection,
@@ -351,6 +353,44 @@ test("OpenCode retains one runtime through messages and interruption", async () 
   assert.equal(managed.readiness().healthy, true);
   await managed.stop();
   assert.equal(closes, 1);
+});
+
+const stripProfile = { connectionId:"opencode-demo", handle:"opencode", provider:"opencode", cwd:"C:/RunLeak/runleak" } as const;
+test("T1193 ACP discovery without a shell command confirms delivery before final text", async () => {
+  const adapter=new AcpStdioProviderAdapter({id:"opencode-acp",command:"unused",args:[]} as never);
+  const managed=createOpenCodeManagedProviderConnection({profile:stripProfile,exe:"unused",environment:{},missionId:"room",
+    runtimeFactory:()=>({async ready(){return {sessionId:"ses_1"};},async cancelTurn(){},close(){},
+      async *prompt(_text:string, opts?:{onRequestSubmitted?:()=>void}){
+        opts?.onRequestSubmitted?.();
+        const events:InteractiveProviderEvent[]=[];
+        const session={handle:{sessionId:"one"},rawSessionId:"one",queue:events};
+        await (adapter as unknown as {sessionUpdate(s:unknown,p:unknown):Promise<void>}).sessionUpdate(
+          {sessions:new Map([["one",session]])},{sessionId:"one",update:{sessionUpdate:"tool_call",kind:"execute",toolCallId:"t",rawInput:{code:"private"}}});
+        yield* events;
+        yield {type:"provider.failed",sessionId:"one",occurredAt:"",payload:{reason:"Free usage limit reached"}};
+      }})});
+  const {generation}=await managed.start(), events=[];
+  try{
+    for await(const event of managed.send({...stripProfile,taskId:"T1193",generation,prompt:"stage Notepad"}))events.push(event);
+    assert.ok(events.some(event=>event.kind==="accepted"));
+    assert.doesNotMatch(JSON.stringify(events),/private/);
+    assert.equal(events.at(-1)?.kind,"error");
+  }finally{await managed.stop();}
+});
+
+for(const startup of [true,false])test("T1193 aside preserves "+(startup?"ACP startup detail":"provider quota failure"),async()=>{
+  const bus=voiceAsides(async profile=>createOpenCodeManagedProviderConnection({profile,exe:"unused",environment:{},missionId:"room",
+    runtimeFactory:()=>({async ready(){
+      if(startup)throw Object.assign(new Error("Internal error"),{name:"RequestError",code:-32603,data:{message:"Unknown model"}});
+      return {sessionId:"ses_1"};
+    },async *prompt(){yield {type:"provider.failed",sessionId:"one",occurredAt:"",payload:{reason:"Free usage limit reached"}};},
+    async cancelTurn(){},close(){}})}));
+  const messages:string[]=[];
+  const state=await new Promise<string>(resolve=>bus.start(stripProfile,"T1193","ask",[],()=>"Status?",async value=>resolve(value),
+    (text,isError)=>messages.push(isError?text:""),()=>""));
+  await bus.close();
+  assert.equal(state,"uncertain");
+  assert.match(messages.join(" "),startup?/Unknown model/:/Free usage limit reached/);
 });
 
 test("OpenCode exposes quota and model failures without relabeling them as transport errors", async () => {

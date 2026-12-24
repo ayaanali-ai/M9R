@@ -1863,19 +1863,14 @@ export function createTaskDesktopStageService(input: {
         windows.filter((window) => stageWindowMatchesApp(window, approved));
       if (windowTitle || (requiresExisting && mode === "owner-preview")) {
         const visibleWindows = existingWindows ?? await listVisibleWindows({ includeMinimized: true });
-        const matches = (await matchesLaunchedWindows(visibleWindows)).filter(w => !windowTitle || w.title?.toLowerCase().includes(windowTitle));
+        const appWindows = await matchesLaunchedWindows(visibleWindows);
+        const matches = appWindows.filter(w => !windowTitle || w.title?.toLowerCase().includes(windowTitle));
+        // A browser tab can change its title without changing the sole application HWND.
+        if (!matches.length && appWindows.length===1 && mode==="owner-preview" && !options?.unique && stageBrowserKind(approved.executable))
+          return await attachAfterSelection(appWindows[0],approved.executable);
         const foreground = matches.length > 1 ? await manager.currentForegroundWindow().catch(() => undefined) : undefined;
         const selected = selectTargetAppWindow(matches, foreground,Boolean(windowTitle || options?.unique));
         if (!selected && matches.length>1) throw new DesktopInputNotDispatchedError("Multiple windows match. Select one in the foreground.", "target-identity");
-        if (!selected) {
-          console.error(`[window-match] no selection for appId=${appId} approved=${JSON.stringify({
-            executable: approved.executable, windowExecutable: approved.windowExecutable,
-            windowExecutablePath: approved.windowExecutablePath, appUserModelId: approved.appUserModelId,
-          })} candidates=${JSON.stringify(visibleWindows.map((window) => ({
-            title: window.title, appName: window.appName, pid: window.pid,
-            appUserModelId: window.appUserModelId, processPath: window.processPath,
-          })))} matchCount=${matches.length}`);
-        }
         if (!selected) throw new DesktopInputNotDispatchedError(`No existing ${appId} window could be verified. Re-observe the available windows and confirm the requested target.`, "target-identity");
         return await attachAfterSelection(selected, approved.executable);
       }

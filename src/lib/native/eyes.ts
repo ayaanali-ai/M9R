@@ -46,20 +46,33 @@ export const reflexFields = {
 export function playerSteps(steps:z.infer<typeof step>[]){
   return steps.length<=4 && steps.every(s=>"reflex" in s && ["play_pause","mute_toggle","theater_mode","skip_ad"].includes(s.reflex));
 }
-export const reflexSchema=z.object(reflexFields).strict().refine(v=>!(v.pixel && v.control),"One trigger per batch").refine(
-  v=>!(v.appId && v.appWindowHandle) && (!v.windowTitle || !!v.appId),"Select a single application or attached window.")
+const programFields=z.object(reflexFields).strict();
+function continuation({steps,appWindowHandle}:z.infer<typeof programFields>){
+  const first=steps[0],last=steps.at(-1);
+  if(appWindowHandle && last && "playFirstVideo" in last &&
+    (steps.length===1 || steps.length===2 && first && "navigate" in first && channel.test(first.navigate)))return last;
+}
+const videoPlan=(v:z.infer<typeof programFields>)=>!!(continuation(v)||videoQuery(v.steps));
+const channel=/^https:\/\/www\.youtube\.com\/@[\w.-]+(?:\/videos)?\/?$/;
+export const reflexSchema=programFields.refine(v=>!(v.pixel && v.control),"One trigger per batch")
+  .refine(v=>!v.windowTitle || !!(v.appId || v.appWindowHandle),"A window title requires an app")
   .transform(v=>{
+    if(v.appWindowHandle){delete v.appId;delete v.windowTitle;}
     const [s]=v.steps;
-    if(v.steps.length===1 && s && "playFirstVideo" in s && s.theaterMode && !s.freshness)
+    const last=continuation(v);
+    if(last){
+      last.freshness="latest";
+      if(s && "navigate" in s)s.navigate=s.navigate.replace(/(?:\/videos)?\/?$/,"/videos");
+    }else if(v.steps.length===1 && s && "playFirstVideo" in s && s.theaterMode && !s.freshness)
       v.steps=[{reflex:"theater_mode"}];
     if(playerSteps(v.steps))v.timeoutMs=Math.min(v.timeoutMs,3000);
     return v;
   })
-  .refine(v=>v.timeoutMs<=10000 || !!videoQuery(v.steps),"Only verified video plans may exceed 10 seconds")
+  .refine(v=>v.timeoutMs<=10000 || videoPlan(v),"Only verified video plans may exceed 10 seconds")
   .refine(v=>!v.steps.some(s=>"reflex" in s) || ((v.steps.length===1 || playerSteps(v.steps)) && !!(v.appId||v.appWindowHandle) && !v.pixel && !v.control),
     "Send a local reflex alone to one foreground window")
-  .refine(v=>!v.steps.some(s=>"playFirstVideo" in s) || (!!videoQuery(v.steps) && !!(v.appId||v.appWindowHandle) && !v.pixel && !v.control),
-    "Use an optional YouTube home navigation, then a YouTube search URL and playFirstVideo");
+  .refine(v=>!v.steps.some(s=>"playFirstVideo" in s) || (videoPlan(v) && !!(v.appId||v.appWindowHandle) && !v.pixel && !v.control),
+    "Use a verified YouTube search or continue on an attached channel");
 export const worldFields={
   action:z.enum(["start","read","wait","stop","foreground"]),
   appWindowHandle:z.string().min(1).max(128).optional(),

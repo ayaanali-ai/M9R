@@ -1319,7 +1319,7 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
       && typeof window.windowId === "string" && WINDOW_ID_RE.test(window.windowId)
       && /[^0]/.test(window.windowId.replace(/^0[xX]/, ""))
       && typeof window.title === "string" && Number.isFinite(window.width) && Number.isFinite(window.height)
-      && window.width >= 80 && window.height >= 60
+      && window.width > 0 && window.height > 0
       && (window.zOrder === undefined || (Number.isSafeInteger(window.zOrder) && window.zOrder >= 0))
       && (window.processPath == null || (typeof window.processPath === "string" && window.processPath.length > 0 && window.processPath.length <= 32_768))
       && (window.appUserModelId == null || (typeof window.appUserModelId === "string" && /^[A-Za-z0-9_.-]+![A-Za-z0-9_.-]+$/.test(window.appUserModelId))));

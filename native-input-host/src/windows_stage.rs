@@ -1555,7 +1555,7 @@ pub(crate) mod platform {
             }
             let width = rect.right.saturating_sub(rect.left);
             let height = rect.bottom.saturating_sub(rect.top);
-            if width < 80 || height < 60 {
+            if width <= 0 || height <= 0 {
                 return 1;
             }
             let mut class_name = [0u16; 256];
@@ -1687,7 +1687,7 @@ pub(crate) mod platform {
             }
             let width = rect.right.saturating_sub(rect.left);
             let height = rect.bottom.saturating_sub(rect.top);
-            if width < 80 || height < 60 {
+            if width <= 0 || height <= 0 {
                 return 1;
             }
             let mut pid = 0;

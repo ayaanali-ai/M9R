@@ -797,6 +797,8 @@ export class AcpStdioProviderAdapter implements InteractiveProviderAdapter {
     });
     child.once("exit", (code, signal) => {
       state.closed = true;
+      const reason = AcpStdioProviderAdapter.failure(`Provider process exited (code ${code ?? "null"}, signal ${signal ?? "null"}) mid-turn.`, state.stderrTail);
+      state.stderrTail = reason;
       // Closing the queue with no terminal event was previously
       // indistinguishable from a turn that simply produced no channel
       // result -- bridge-runtime.ts's `for await` loop just ends, no
@@ -809,7 +811,7 @@ export class AcpStdioProviderAdapter implements InteractiveProviderAdapter {
           type: "provider.failed",
           sessionId: session.handle.sessionId,
           occurredAt: this.now(),
-          payload: { reason: `Provider process exited (code ${code ?? "null"}, signal ${signal ?? "null"}) mid-turn.` },
+          payload: { reason },
         });
         session.queue?.close();
       }
@@ -1035,32 +1037,7 @@ export class AcpStdioProviderAdapter implements InteractiveProviderAdapter {
       if (settled) return;
       settled = true;
       clearTimeout(timeoutHandle);
-      // The ACP protocol error itself is often a generic wrapper ("Internal
-      // error") with no detail -- confirmed live: Codex reported a real,
-      // actionable reason (a usage-limit message naming the exact reset
-      // date) as the RequestError's own `.data` field, and this used to
-      // read only `.message`, so the human saw nothing but "Internal
-      // error" for something Codex had already explained precisely.
-      // RequestError.data is arbitrary per-provider content (jsonrpc.js),
-      // so read it defensively: a string is used as-is, an object with its
-      // own `.message` (the shape Codex sends) is preferred over generic
-      // sub-fields, and a real API error frequently has neither and instead
-      // has its detail in the process's own stderr -- append that too when
-      // present rather than choosing one source over the other.
-      const rpcMessage = boundedText(error instanceof Error ? error.message : error, 1_024);
-      let dataDetail: string | null = null;
-      const errorData = error instanceof Object && "data" in error ? (error as { data?: unknown }).data : undefined;
-      if (typeof errorData === "string" && errorData.trim()) {
-        dataDetail = errorData.trim();
-      } else if (errorData && typeof errorData === "object") {
-        const dataRecord = errorData as Record<string, unknown>;
-        if (typeof dataRecord.message === "string" && dataRecord.message.trim()) dataDetail = dataRecord.message.trim();
-      }
-      const stderrSnippet = state.stderrTail.trim();
-      const parts = [dataDetail && dataDetail !== rpcMessage ? dataDetail : rpcMessage];
-      if (dataDetail && dataDetail !== rpcMessage) parts.push(`(${rpcMessage})`);
-      if (stderrSnippet) parts.push(`-- provider stderr: ${boundedText(stderrSnippet, 1_024)}`);
-      const reason = boundedText(parts.join(" ").trim(), 2_048);
+      const reason = AcpStdioProviderAdapter.failure(error, state.stderrTail);
       queue.push({ type: "provider.failed", sessionId: session.handle.sessionId, occurredAt: this.now(), payload: { reason } });
       queue.close();
     });
@@ -1070,6 +1047,18 @@ export class AcpStdioProviderAdapter implements InteractiveProviderAdapter {
       clearTimeout(timeoutHandle);
       session.queue = null;
     }
+  }
+
+  static failure(error: unknown, stderr = ""): string {
+    const data = error instanceof Object && "data" in error ? error.data : undefined;
+    const dataRecord = record(data);
+    const detail = typeof data === "string" ? data : dataRecord && (dataRecord.message ?? record(dataRecord.error)?.message);
+    const code = record(error)?.code;
+    const rpc = error instanceof Error ? error.message : String(error);
+    const parts = [typeof detail === "string" && detail !== rpc ? detail : "", rpc];
+    if (typeof code === "number") parts.push(`(RPC ${code})`);
+    if (stderr.trim()) parts.push(`-- provider stderr: ${stderr.trim().slice(-1024)}`);
+    return boundedText(parts.join(" ").trim(), 2048);
   }
 
   async cancelTurn(input: { session: AgentSessionHandle }): Promise<void> {
@@ -1259,15 +1248,13 @@ export class AcpStdioProviderAdapter implements InteractiveProviderAdapter {
       return;
     }
     const event = mapAcpSessionUpdate({ sessionId: session.handle.sessionId, update: params.update, occurredAt, repositoryRoot: state.workingDirectory });
-    if (event) {
-      session.messages?.interrupted();
-      if (event.payload && typeof event.payload === "object" && "activityKind" in event.payload) {
-        if (event.payload.activityKind === "file.read" || event.payload.activityKind === "file.changed") {
-          // Capability is runtime-observed, not assumed during initialization.
-        }
-      }
-      session.queue.push(event);
-    }
+    // OpenCode discovery uses execute(code), without a shell command. Confirm
+    // the prompt without exposing private reasoning or inventing a file edit.
+    const tool = update?.sessionUpdate === "tool_call" || update?.sessionUpdate === "tool_call_update";
+    if (event || tool) session.messages?.interrupted();
+    if (event) session.queue.push(event);
+    else if (this.id === "opencode-acp" && (tool || update?.sessionUpdate === "agent_thought_chunk"))
+      session.queue.push({ type: tool ? "provider.tool_call" : "provider.accepted", sessionId: session.handle.sessionId, occurredAt, payload: {} });
   }
 
   private async requestPermission(state: ServerState, params: acp.RequestPermissionRequest): Promise<acp.RequestPermissionResponse> {

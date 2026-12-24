@@ -187,11 +187,14 @@ pub(super) fn validate(items:&[Value])->Result<(),String>{
         }else{Err("expected bounded player controls".into())};
     }
     if !items.iter().any(|s|s.get("playFirstVideo").is_some()){return Ok(());}
+    if let [last]=items {
+        if last["playFirstVideo"]==true && last["freshness"]=="latest" && last.as_object().unwrap().keys().all(|k|matches!(k.as_str(),"playFirstVideo"|"freshness"|"theaterMode")){return Ok(());}
+    }
     let items=if items.len()==3 && items[0]["navigate"]==HOME {&items[1..]}else{items};
     if let [search,last]=items {
         if last["playFirstVideo"]==true && last.as_object().is_some_and(|o|o.keys().all(|k|matches!(k.as_str(),"playFirstVideo"|"creator"|"freshness"|"theaterMode"))) && (search["navigate"].as_str()
             .and_then(|s|s.strip_prefix("https://www.youtube.com/results?search_query="))
-            .is_some_and(|q|!q.is_empty() && !q.contains(['&','#'])) || last["freshness"]=="latest" && last["creator"].is_string() && search["navigate"].as_str().is_some_and(channel_page)) {return Ok(());}
+            .is_some_and(|q|!q.is_empty() && !q.contains(['&','#'])) || last["freshness"]=="latest" && search["navigate"].as_str().is_some_and(channel_page)) {return Ok(());}
     }
     Err("expected exact YouTube search before playback".into())
 }
@@ -326,7 +329,15 @@ impl Program {
             if let Some(cmd)=v["reflex"].as_str(){return self.control(cmd,details,attempted);}
             if v["playFirstVideo"]==true {
                 let url=details["search"].take();
-                return self.watch(url.as_str().ok_or("missing search")?,v,details);
+                if let Some(dest)=url.as_str(){return self.watch(dest,v,details);}
+                let page=self.current_page().ok_or("missing channel")?;
+                let grid=youtube::navigation::grid(&page)?;
+                *attempted=true;
+                if page!=grid {
+                    self.navigate(&grid)?;
+                    details["previous"]=json!(page);
+                }
+                return self.watch(&grid,v,details);
             }
             if let Some(url)=v["navigate"].as_str().filter(|_|browser){
                 let prior=if video {self.current_page()}else{None};

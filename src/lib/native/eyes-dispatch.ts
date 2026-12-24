@@ -154,7 +154,7 @@ export function eyesDispatch(deps:{
           target:window,get front(){return host.foreground.snapshot().window;}});
         try {
           const first=v.steps[0]!;
-          if(playerSteps(v.steps))reply=await native(v.steps);
+          if(playerSteps(v.steps) || (!skill && v.steps.some(s=>"playFirstVideo" in s)))reply=await native(v.steps);
           else if("reflex" in first){
             reply=await dispatchLocalReflex(host,window,first.reflex,point);
             notchPulse(first.reflex,!!reply.hit,deps.feedback);

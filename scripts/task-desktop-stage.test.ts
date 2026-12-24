@@ -458,6 +458,19 @@ test("T1119 one plan selects only a unique Chrome HWND, observes, fences and exe
   }finally{f.eyes.close();await f.service.close();f.cleanup();}
 });
 
+test("T1194 restores and attaches the sole small minimized Chrome when its tab title changed",async()=>{
+  const f=await fixture(true,()=>({executable:"chrome.exe",args:[]}));
+  try{
+    f.setVisibleWindows([{pid:321,windowId:"789",title:"M9R Engineering Audit - Google Gemini - Google Chrome",
+      processName:"chrome.exe",width:72,height:50,minimized:true}]);
+    const selected=await f.service.launch(f.identity.token,f.task.id,"chrome","owner-preview","restore-small",
+      {selectExisting:true,windowTitle:"New Tab - Google Chrome"});
+    assert.ok(selected.appWindowHandle && selected.reused && selected.foregroundConfirmed);
+    assert.deepEqual(f.presentedWindows,[{pid:321,windowId:"789"}]);
+    assert.equal(f.creations(),0);
+  }finally{await f.service.close();f.cleanup();}
+});
+
 test("Cut 3 duplicate titles bind only the exact foreground window",async()=>{
   const f=await fixture(true,()=>({executable:"chrome.exe",args:[]}));
   const win={pid:123,windowId:"456",title:"New Tab",processName:"chrome.exe",width:800,height:600,zOrder:0};

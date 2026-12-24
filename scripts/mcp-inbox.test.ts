@@ -176,8 +176,8 @@ test("existing-window intent is explicit and scoped to the selected app", async 
     assert.deepEqual(calls.at(-1), { mode: "owner-preview", selectExisting: true }, "explicit intent binds the same appId passed in this request");
     await handler({ token: t.codex, taskId: work.id, operation: "select", appId: "chrome" }, { requestId: 152 });
     await handler({ token: t.codex, taskId: work.id, operation: "select", mode: "background", appId: "chrome" }, { requestId: 153 });
-    assert.deepEqual(calls.slice(-2), [{ mode: "owner-preview", selectExisting: true }, { mode: "background", selectExisting: true }],
-      "both modes preserve the attach-only request across the MCP boundary");
+    assert.deepEqual(calls.slice(-2), [{ mode: "owner-preview", selectExisting: undefined }, { mode: "background", selectExisting: true }],
+      "T1194 owner preview may open a missing app, background remains attach-only");
     const calculator = await handler({ token: t.codex, taskId: work.id, operation: "launch", appId: "calculator" }, { requestId: 155 });
     assert.equal(calculator.isError, false);
     assert.deepEqual(calls.at(-1), { mode: "owner-preview", selectExisting: undefined }, "Chrome intent does not leak to the later Calculator target");

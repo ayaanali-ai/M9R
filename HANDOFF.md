@@ -1686,3 +1686,47 @@ T1182 had 11.1 s left for playback. native-input-host/src/youtube.rs:218 used Sk
 native-input-host/src/youtube.rs:270 assumed Enter delivered the second URL. The focused address held /@strawberryparkchannel/videos while the document stayed on results. Do not replay Enter. Follow the existing verified creator link, then the Videos tab, using the original direct navigation only before dispatch if the relevant control is unavailable. `cargo test --manifest-path native-input-host/Cargo.toml --lib t1186` failed 0/1/0 on the intermediate creator URL. After the change `t1186_channel_link_lands_before_selecting_videos` passes, including a wrong-channel rejection. Same browser suite 16/0/0, 65 filtered, desktop suite 117/0/0, tsc passed. Two Rust files +61/−5 and this note. Separate authorized Codex-only check in the report. Do not combine results from different runs into 3/3.
 
 T1189 on c0f7dbbe (CI 188, install 88/0/0, health matched) reached the exact creator, then expired waiting for Videos. Chrome exposed SelectionItem with no Invoke. The tab was visible and unselected after the attempt. youtube_navigation.rs:29 and youtube.rs:302 assumed Select activated the page. Videos and Latest now share a guarded Step::Target under the foreground lease and still require independent destination and order evidence. `pwsh.exe -NoProfile -NonInteractive -File .workcache/cut8ifinal/replay-tab.ps1` reproduced zero activations on c0f7dbbe (0/1/0), then one checked dispatch (1/0/0). `t1189_videos_uses_identity_checked_activation_before_grid_readback` covers control bounds, identity and readback. Same browser suite 17/0/0, 65 filtered, desktop suite 117/0/0, tsc passed. Three Rust files +30/−11 plus this note. Initial guardrail failure at 420 lines fixed by moving activation and test into youtube_navigation.rs. Guardrails passed unchanged. Status dev-tested. One group run and the separate Codex-only allowance consumed. No proof of live playback on the new activation path. [Final verification, commits and counts](.workcache/cut8ifinal/result.md).
+
+### 8I-FINAL installed recheck · 942a9f8f · 2026-12-24 UTC
+
+1. Root cause (`file:line` and wrong assumption)
+
+T1191 reached Strawberry Park but stayed on channel home. youtube_navigation.rs:48–56 and youtube.rs:184–192 did not produce the Videos grid. No player or ad clock. T1193 had no authenticated tool activity and hit managed-provider-owner.ts:1049. The two OpenCode asides both ended at voice-floor.ts:102 without audio. The first failed before readiness and the second after a cold provider send. The opening Scribe token fallback missed its recognition budget at live-call.ts:453. Provider causes remain unresolved.
+
+2. Files changed + net lines added/deleted (`git diff --stat`)
+
+HANDOFF.md only, +22/−0. Test-only records in .workcache/cut8irecheck. No product changes.
+
+3. New regression test name + proof it failed before the fix
+
+No new unit test or fix. One 300,203 ms BYOS and ElevenLabs huddle with synthetic input. T1192 verified Juniper-613 accurately. T1191 and T1193 uncertain. No spoken OpenCode answer in either mid-task question window.
+
+4. Exact commands run + exact pass/fail/skip counts
+
+`pwsh.exe -NoProfile -NonInteractive -File .workcache/cut8irecheck/run-proof.ps1 live` 1/2/0 tasks, 0/2/0 OpenCode asides. [Commands, timings, receipts and audio](.workcache/cut8irecheck/result.md).
+
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
+
+dev-tested. Installed build and health matched before and after. Normal overlay restored. Single additional huddle allowance consumed. No 3/3 acceptance.
+
+### Cut 8I-STRIP · 2026-12-24 UTC
+
+1. Root cause (`file:line` and wrong assumption)
+
+At 942a9f8f, youtube_navigation.rs:48–56 trusted activation without a URL change. task-desktop-stage.ts:1866 excluded the only Chrome window on a stale title in T1194. windows_stage.rs:1558,1690 separately filtered small windows. eyes.ts:50–62 rejected redundant selectors and attached-channel recovery. acp-stdio-adapter.ts:357 dropped non-shell discovery. T1193 performed three discovery calls before managed-provider-owner.ts:1049 interrupted it. voice-aside.ts:80–98 lost provider detail. One historical aside only preserved RequestError. The other was HTTP 429 FreeUsageLimitError.
+
+2. Files changed + net lines added/deleted (`git diff --stat`)
+
+19 files including the previous 22-line recheck note. Total +236/−87, net +149. Product source +113/−83, tests +77/−2, two lowered ceilings. See [verification](.workcache/strip/result.md) for commands and rollout evidence.
+
+3. New regression test name + proof it failed before the fix
+
+t1191_creator_link_navigates_directly_to_grid_without_tab_activation and t1191_attached_channel_continuation failed on the old click and plan compiler. T1194 sole minimized Chrome and owner-preview select failed 0/2. T1191 attachment and continuation failed 0/2. T1193 discovery and both aside errors failed 0/3.
+
+4. Exact commands run + exact pass/fail/skip counts
+
+`npx tsc --noEmit -p .`, `npm run check:guardrails` and `npm run verify:push` passed. Focused serial TS 337/0/0. `cargo test --manifest-path native-input-host/Cargo.toml -- --test-threads=1` 107/0/3. Installed OpenCode with local Qwen returned both standalone texts, and the managed aside completed in 26,322 ms. The saved Big Pickle model remains unchanged. Hosted free asides returned 429.
+
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
+
+dev-tested. No huddle, ElevenLabs, actual Chrome attachment or playback claim. Use the linked install receipt for deployed revision. No automatic model switch or changes to paid accounts.
