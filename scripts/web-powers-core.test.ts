@@ -40,7 +40,7 @@ test("wait, find, select, press, and extract validate required inputs and bounds
 });
 
 test("risky powers reuse click classification for activation and selection targets", () => {
-  assert.deepEqual(classifyPowerRisk(power("press", { selector: "button.submit-order", args: { key: "Enter" } })), { risky: true, category: "outside" });
+  assert.deepEqual(classifyPowerRisk(power("press", { selector: "button.submit-order", args: { key: "Enter" } })), { risky: true, category: "money" });
   assert.deepEqual(classifyPowerRisk(power("select", { selector: "#plan", targetLabel: "Buy subscription" })), { risky: true, category: "money" });
   assert.deepEqual(classifyPowerRisk(power("press", { selector: "input.search", args: { key: "Enter" } })), { risky: false });
   assert.deepEqual(classifyPowerRisk(power("hover", { selector: "#menu" })), { risky: false });

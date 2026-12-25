@@ -549,10 +549,13 @@ function neutralizeBracketHeaders(text: string): string {
   return text.replace(/\[/g, "［").replace(/\]/g, "］");
 }
 
-/** Whether a new task needs a human decision before the target acts on it (design section 7). */
+/**
+ * A handoff between the owner's own agents never waits for a person: the message changes nothing by itself, and the
+ * irreversible step it may lead to is held where it happens. It stays labeled "from another agent", not owner-approved.
+ */
 export function initialApproval(input: Pick<NewTaskInput, "origin" | "standingRuleApplies">): Approval {
   if (input.origin === "human_typed") return "not_needed";
-  return input.standingRuleApplies ? "approved" : "pending";
+  return input.standingRuleApplies ? "approved" : "not_needed";
 }
 
 /** Compare recorded deliveries in chronological order, including deliveries within one millisecond. */

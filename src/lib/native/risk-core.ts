@@ -7,6 +7,8 @@
  * an action in one of seven categories against something that matters. Owner decisions (2026-09-21): outside = only
  * SENDING asks; money = anything that moves or commits money; shipping = any push or merge, anywhere.
  */
+import { irreversibleControl, selectorLabels } from "./irreversible-control";
+
 export type RiskCategory = "destroy" | "secrets" | "ship" | "outside" | "money" | "unknown-code" | "guardrails";
 export interface Risk { risky: boolean; category?: RiskCategory }
 
@@ -122,9 +124,10 @@ export function classifyRisk(goal: string): Risk {
 }
 
 /**
- * Risk gate for browser controls. `targetLabel` is an untrusted visible-label hint; typed form values are deliberately
- * ignored so a secret or ordinary message body is neither retained nor treated as an authorization signal. An opaque
- * snapshot ref has no trusted live-target semantics at this pre-dispatch gate, so it always requires owner approval.
+ * Risk gate for browser controls. `targetLabel` is an untrusted visible-label hint, so the selector's own names are
+ * judged too; typed form values are deliberately ignored so a secret or ordinary message body is neither retained nor
+ * treated as an authorization signal. An opaque snapshot ref has no trusted live-target semantics at this pre-dispatch
+ * gate, so it always requires owner approval.
  */
 export function classifyWebActionRisk(input: {
   action: "open" | "read" | "click" | "type";
@@ -133,15 +136,9 @@ export function classifyWebActionRisk(input: {
   text?: string;
 }): Risk {
   if (input.action !== "click") return { risky: false };
-  const surface = `${input.selector ?? ""} ${input.targetLabel ?? ""}`.replace(/\s+/g, " ").trim();
-  const categories: Array<[RiskCategory, RegExp]> = [
-    ["money", /\b(?:buy|purchase|pay|payment|checkout|place\s+order|subscribe|transfer|refund|charge)\b/i],
-    ["outside", /\b(?:submit|send|publish|post|reply|email|message|share|invite)\b/i],
-    ["destroy", /\b(?:delete|remove|destroy|cancel|erase|revoke)\b/i],
-  ];
-  for (const [category, pattern] of categories) if (pattern.test(surface)) return { risky: true, category };
-  const classified = classifyRisk(`click ${surface}`);
-  if (classified.risky) return classified;
-  if (input.selector?.trim().startsWith("@m9r-ref:")) return { risky: true, category: "guardrails" };
-  return classified;
+  for (const label of [input.targetLabel ?? "", ...selectorLabels(input.selector ?? "")]) {
+    const category = irreversibleControl({ label });
+    if (category) return { risky: true, category };
+  }
+  return input.selector?.trim().startsWith("@m9r-ref:") ? { risky: true, category: "guardrails" } : { risky: false };
 }

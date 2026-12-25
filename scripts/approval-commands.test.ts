@@ -23,6 +23,7 @@ async function seededRoot(): Promise<string> {
   const store = createLocalStore(root);
   try {
     await store.addTask({ from: "claude", to: "codex", goal: "A task that needs the owner", origin: "agent_initiated", idempotencyKey: "seed-1" });
+    await store.setApproval("T1", "pending");
     await store.registerEndpoint({ provider: "codex", sessionId: "session-1", cwd: root });
     await store.setLink({ handle: "codex", sessionId: "session-1" }, { handle: "claude", sessionId: "session-2" }, "picked");
     await store.addRule({ from: "claude", to: "codex", ttlMs: 60_000 });
@@ -65,7 +66,7 @@ test("runTasks lists a pending approval that is older than the 20 most recent ta
   const store = createLocalStore(root);
   try {
     const first = await store.addTask({ from: "claude", to: "codex", goal: "The OLD request still waiting", origin: "agent_initiated", idempotencyKey: "old" });
-    assert.equal(first.task.approval, "pending", "precondition: an agent-initiated task waits for the owner");
+    await store.setApproval(first.task.id, "pending");
     for (let index = 0; index < 25; index++) {
       await store.addTask({ from: "you", to: "codex", goal: `Newer task ${index}`, origin: "human_typed", idempotencyKey: `new-${index}` });
     }
@@ -98,7 +99,8 @@ test("runDecision prints a delivery outcome for a Codex task it cannot push, ins
   const root = mkdtempSync(join(tmpdir(), "m9r-approval-delivery-"));
   const store = createLocalStore(root);
   try {
-    await store.addTask({ from: "claude", to: "codex", goal: "Deliver me", origin: "agent_initiated", idempotencyKey: "deliver-1" });
+    const { task } = await store.addTask({ from: "claude", to: "codex", goal: "Deliver me", origin: "agent_initiated", idempotencyKey: "deliver-1" });
+    await store.setApproval(task.id, "pending");
   } finally { store.close(); }
   const { io, out } = humanIo();
   // No Codex session exists, so delivery cannot queue; whatever the outcome, the owner is told what happened.

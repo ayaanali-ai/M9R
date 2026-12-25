@@ -97,10 +97,8 @@ test("Herd-grade connection banner distinguishes reconnecting registrations from
   assert.match(banner, /No new approval is required/);
   assert.match(banner, /No agent runtime is currently reaching this workspace/);
 });
-const DRAFT_TOOLS = "src/components/product/RuleDraftTools.tsx";
 const WORKSPACE_UI = "src/components/product/WorkspaceUI.tsx";
 const CONFIRM_DIALOG = "src/components/product/ProductConfirmDialog.tsx";
-const RULES_MANAGER = "src/components/product/RuleDraftTools.tsx";
 const DATA = "src/lib/agent-workspace-data.ts";
 const APPROVAL_CENTER = "src/lib/agent-approval-center.ts";
 const SHELL = "src/components/product/ProductShell.tsx";
@@ -380,50 +378,10 @@ test("rule lifecycle lives entirely on the Rules page, not on the Watchfloor", (
   assert.ok(!/Needs your review/.test(memoryView));
 });
 
-test("Rules maintenance includes manual creation and import as review draft paths", () => {
-  const tools = read(DRAFT_TOOLS);
-  assert.match(tools, /Create rule/);
-  assert.match(tools, /Human-written rules are saved as review drafts\./);
-  assert.match(tools, /Promote a draft to make it available through <Cmd>npx m9r-cli rules<\/Cmd>\./);
-  assert.match(tools, /Import rules/);
-  assert.match(tools, /Paste AGENTS\.md, CLAUDE\.md, Cursor rules, or repo instructions\./);
-  assert.match(tools, /Imports create review drafts only\./);
-  // Authoring is reachable from the Memory page, not the Watchfloor.
-  assert.ok(!/RuleDraftTools/.test(read(MEMORY_VIEW)), "rule authoring is not part of Memory any more");
-  assert.ok(!/RuleDraftTools/.test(read(WORKSPACE)), "rule authoring must not live on the Watchfloor");
-});
-
-test("starter workspace rule presets create review drafts, not live rules, and state their honest limits", () => {
-  const presets = read("src/lib/workspace-rules-presets.ts");
-  assert.match(presets, /no-hallucinated-claims/);
-  assert.match(presets, /no-silent-assumptions/);
-  assert.match(presets, /no-blind-retries/);
-  assert.match(presets, /no-overclaiming/);
-
-  const tools = read(DRAFT_TOOLS);
-  assert.match(tools, /import \{ WORKSPACE_RULE_PRESETS \} from "@\/lib\/workspace-rules-presets"/);
-  assert.match(tools, /Enable starter rules/);
-  // Uses the exact same manual-draft route as hand-written rules -- no
-  // separate "presets go live immediately" path.
-  assert.match(tools, /async function enableStarterRules\(\)/);
-  assert.match(tools, /fetch\("\/api\/agent\/rules\/manual"/);
-  // States plainly that this is advisory text, not a code-level guarantee --
-  // no rule's content can trigger a hard approval gate today.
-  assert.match(tools, /no code-level guarantee an agent obeys them/);
-});
-
-test("manual and imported rule UI posts to the new draft routes", () => {
-  const tools = read(DRAFT_TOOLS);
-  const manualRoute = read("src/app/api/agent/rules/manual/route.ts");
-  const importRoute = read("src/app/api/agent/rules/import/route.ts");
-  assert.match(tools, /fetch\("\/api\/agent\/rules\/manual"/);
-  assert.match(tools, /fetch\("\/api\/agent\/rules\/import"/);
-  assert.match(tools, /path_patterns: manualScope/);
-  assert.match(tools, /path_patterns: importScope/);
-  assert.match(tools, /risk_level: manualRisk \|\| null/);
-  assert.match(tools, /risk_level: importRisk \|\| null/);
-  assert.ok(!/activate/.test(tools + manualRoute + importRoute), "manual/import UI and routes must not support activate input");
-  assert.ok(!/create active|created active|auto-activate|automatically active/i.test(tools + manualRoute + importRoute));
+test("manual and imported rule routes create review drafts and cannot activate a rule", () => {
+  const routes = read("src/app/api/agent/rules/manual/route.ts") + read("src/app/api/agent/rules/import/route.ts");
+  assert.ok(!/activate/.test(routes), "manual/import routes must not support activate input");
+  assert.ok(!/create active|created active|automatically active/i.test(routes));
 });
 
 test("rule approvals in the drawer surface source context without leaking elsewhere", () => {
@@ -458,13 +416,6 @@ test("Watchfloor destructive actions use the product confirmation dialog with th
   assert.match(workspace, /The draft will be removed\./);
   // The second confirm copy belonged to the Disconnect / revoke button, which
   // was removed from the control strip along with Share resume and Run Detail.
-});
-
-test("Active rules copy says these are returned by npx m9r-cli rules", () => {
-  const tools = read(DRAFT_TOOLS);
-  assert.match(tools, /npx m9r-cli rules/);
-  // Active rules shown are only status === active (built on the server).
-  assert.match(read(PAGE), /const active = rules\.filter\(\(r\) => r\.status === "active"\)/);
 });
 
 // ---------------------------------------------------------------------------
@@ -1482,7 +1433,7 @@ test("disconnect / revoke stays available and leaks no private fields", () => {
 });
 
 test("key dashboard rule actions do not use native browser confirmations", () => {
-  const sources = [read(WORKSPACE), read(MEMORY_VIEW), read(RULES_MANAGER)].join("\n");
+  const sources = [read(WORKSPACE), read(MEMORY_VIEW)].join("\n");
   assert.ok(!/window\.confirm\(|\bconfirm\(/.test(sources), "key dashboard product actions must use ProductConfirmDialog");
   assert.match(sources, /ProductConfirmDialog/);
 });

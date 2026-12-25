@@ -63,9 +63,10 @@ export function eyesDispatch(deps:{
   if(revision===undefined || epoch===undefined)throw Error("Observe this app window before capture or input");
   const {controls,window:front}=host.foreground.snapshot();
   const visible=front?.pid===window.pid && BigInt(front.windowId)===BigInt(window.windowId) ? controls : [];
-  const risk=start ? "desktop" : v.steps.map(s=>{
+  const risk=start ? undefined : v.steps.map(s=>{
     if("uiaInvoke" in s)return desktopEffect({...s.uiaInvoke,label:s.uiaInvoke.label??s.uiaInvoke.name});
-    if("hotkey" in s && s.hotkey.some(k=>k.toLowerCase()==="delete"))return "destroy";
+    if("hotkey" in s && ["shift","delete"].every(key=>s.hotkey.some(k=>k.toLowerCase()===key))
+      && !visible.some(c=>c.focus&&/^(edit|document)$/i.test(c.role)))return "destroy";
     if("click" in s && !Array.isArray(s.click))return desktopEffect(s.click);
     return visible.filter(c=>{
       if("reflex" in s)return s.reflex==="submit_enter" && c.focus;
@@ -82,8 +83,8 @@ export function eyesDispatch(deps:{
     deps.authorize(token,id);
     if(deps.attachment(app,identity)!==window)throw Error("Window binding changed");
   };
-  if(risk){
-    const first=!start && v.steps[0];
+  if(risk && !start){
+    const first=v.steps[0];
     // Read-only lookup before consent for an immediate consequential click.
     // The fenced write resolves again. Never transfer consent across retries.
     if(once && first && "click" in first && !Array.isArray(first.click) && !v.pixel && !v.control){
@@ -96,9 +97,9 @@ export function eyesDispatch(deps:{
       }finally{probe.stop();}
       recheck();
     }
-    const step=start?"Share live window changes and UI controls with this task’s agents":v.steps.map(describeInput).join(" → ");
+    const step=v.steps.map(describeInput).join(" → ");
     if(!await deps.approve({taskId:id,agent:identity.handle,provider:identity.provider,sessionId:identity.sessionId,
-      action:start?"capture":"input",risk,targetLabel:"Window "+window.windowId+" PID "+window.pid,step,timeoutMs:40000}))
+      action:"input",risk,targetLabel:"Window "+window.windowId+" PID "+window.pid,step,timeoutMs:40000}))
       throw Error("Owner did not approve");
   }
   recheck();

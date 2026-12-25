@@ -4,6 +4,39 @@ Read this at the start of every session; update it before ending every session.
 
 ## Current state
 
+### Pass 2: fast store writes, fewer approvals, dead code, 2026-12-25 (on top of 05559bd0)
+
+1. Root cause (`file:line` and wrong assumption)
+
+- `local-store.ts` updateSqlite cloned, re-encoded and rewrote the whole 4.5 MB base record for any change. Tasks are now rows (`task_rows`, `local-store-task-rows.ts`) and an update edits a copy-on-write draft (`state-draft.ts`), so unchanged objects keep their identity and only changed rows are written. Use `committedView`/`retainIn` for read-only scans inside an update.
+- `risk-core.ts` classifyWebActionRisk and `computer-use-policy.ts` desktopEffect matched single words anywhere in a label. `irreversible-control.ts` now reads the label of one resolved control with a strict phrase list: money, sending to others, permanent deletion.
+- `inbox-core.ts` initialApproval held every agent-to-agent task. It is now "not_needed" and the delivered text says it is a teammate's request, not the owner's approval.
+- Fallback rule, gates removed or narrowed: agent-task hold (88ec8893), watch-mode holds on screenshot, follow, like, download, click_at, drag and drop (c30ef586, 04ff9bf8), live-view start and any-Delete-key prompt (8a8192f4), word-list gate (4b316e7e, cc98bf42). Payments, sends, uploads, posts and permanent deletes are still held by the broker gate; the pinned labels are in `irreversible-control.test.ts`. A web click with only an opaque `@m9r-ref:` and no label still asks.
+- Known limits: a control named only "Subscribe" or "Checkout" without a price is not held. A held row from an older version still needs its answer.
+- **Rollback:** M9R builds before this commit cannot read a migrated `state.db`. Restore the pre-install copy in `~/.m9r/backups` together with the old build.
+
+Dead code: 110 of the 117 audited files, 16 dead-only tests, 19 modules only those tests used, the old session engine (`createWebLiveSessions`) and buildOpenCodeIdentityPluginSource. Kept because the audit was wrong: `mission-relay-csp.ts` (next.config), `eslint.floating-promises.shared.mjs`, `foreground-input-lease-cross-process-worker.ts` (spawned by a test), `handleHookEvent` (hook-run.ts), `@types/web-push`. Kept because out of scope: four `pill/` files, `release-assets/recovery`, and 18 tests whose modules are still used elsewhere or belong to the unfinished planning worker.
+
+2. Files changed + net lines added/deleted (`git diff --stat`)
+
+Before this entry: 191 files changed, 691 insertions(+), 20430 deletions(-) (146 files deleted). No UI, cursor, overlay, voice playback, drawing or Rust files.
+
+3. New regression test name + proof it failed before the fix
+
+- local-store-write-latency.test.ts (6 tests). Before: median 136 to 319 ms per write on an 862-task fixture. After: 3 to 9 ms. On a private copy of the real database: setDelivery 11 ms, addTask 32 ms median, all 862 tasks kept, integrity ok.
+- irreversible-control.test.ts (5 tests). All 5 failed before the change.
+
+4. Exact commands run + exact pass/fail/skip counts
+
+- `node scripts/run-test-suite.mjs all`: 4,017 tests, 4,013 passed, 4 failed, 0 skipped.
+- Remaining failures, all in files or code unchanged since 05559bd0: native-dispatch-contract "stage app guidance ...", provider-start-retry "a provider whose service was too slow ...", mcp-inbox "world and reflex tools bind ...", uia-cache-contract "bulk UIA tree extraction ..." (reads Rust source; Pass 1 did not run it).
+- `npx tsc --noEmit -p .`, `npm run check:guardrails`, `npm run lint:floating-promises`: passed.
+- Now in the main suite: jit-skills, native-reflexes, speculative-runner, world-state, opencode-identity-plugin. The first four were in no gate, which failed test-manifest-completeness.
+
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
+
+dev-tested at commit time. Compare `/health` buildId with HEAD for the installed state.
+
 ### Audit follow-up: .m9r lockdown, tools by default, interruptions, 2026-12-25 (Pass 1, on top of d9430006)
 
 Audit reports, rollback note and permission undo steps: `C:\RunLeak\m9r-audit-2026-12-25`.

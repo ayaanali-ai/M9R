@@ -1448,7 +1448,7 @@ test("an informational teammate update reaches the managed provider once with it
   } finally { await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
 });
 
-test("managed peers can deliver pending messages while protected work still requires owner approval", async () => {
+test("managed peers receive each other's work without an owner prompt, and never as the owner's word", async () => {
   // bridgeOnce's candidate filter used to require approval "approved" or "not_needed",
   // excluding "pending" outright -- so the one line right below it that promotes a
   // pending candidate to "approved" could never run; the filter had already thrown the
@@ -1509,12 +1509,9 @@ test("managed peers can deliver pending messages while protected work still requ
       fromSession: sessions.get("codex"), targetSession: sessions.get("claude"),
       idempotencyKey: "managed-a2a-protected",
     })).task;
-    assert.equal(protectedTask.approval, "pending");
+    assert.equal(protectedTask.approval, "not_needed");
     await store.setDelivery(protectedTask.id, { state: "deferred" });
-    // No standingRuleApplies and no matching rule in the table: this lands as
-    // approval "pending", exactly the shape produced when a sender session is
-    // carrying more than one open task and delegationParentFor finds no single
-    // unambiguous parent to inherit approval from.
+    // A row held by an older version is still released.
     const pending = (await store.addTask({
       from: "codex", to: "claude", goal: "Wrote the first half; your turn to finish it.", origin: "agent_initiated",
       fromSession: sessions.get("codex"), targetSession: sessions.get("claude"),
@@ -1525,7 +1522,7 @@ test("managed peers can deliver pending messages while protected work still requ
       fromSession: sessions.get("codex"), targetSession: sessions.get("claude"),
       standingRuleApplies: true, coordinationIntent: "message", idempotencyKey: "managed-a2a-note",
     })).task;
-    assert.equal(pending.approval, "pending", "this fixture must reproduce the exact pending shape seen live");
+    await store.setApproval(pending.id, "pending");
     await store.setDelivery(pending.id, { state: "deferred" });
     await store.setDelivery(note.id, { state: "deferred" });
 
@@ -1534,9 +1531,8 @@ test("managed peers can deliver pending messages while protected work still requ
     assert.match(prompts.get("claude")?.join("\n") ?? "", new RegExp(pending.id));
     await waitFor(() => !!store.getTask(note.id)?.deliveredAt, "the teammate's note to reach Claude");
     assert.match(prompts.get("claude")!.find((prompt) => prompt.includes(note.id))!, /not the owner's approval/);
-    assert.equal(store.getTask(protectedTask.id)?.approval, "pending");
-    assert.equal(store.getTask(protectedTask.id)?.deliveredAt, undefined);
-    assert.ok(!prompts.get("claude")?.some((prompt) => prompt.includes(protectedTask.goal)));
+    await waitFor(() => !!store.getTask(protectedTask.id)?.deliveredAt, "the other request to reach Claude");
+    assert.match(prompts.get("claude")!.find((prompt) => prompt.includes(protectedTask.goal))!, /not the owner's approval/);
   } finally { await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
 });
 

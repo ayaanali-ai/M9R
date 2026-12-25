@@ -11,6 +11,7 @@ export type StoreStateEdit =
   | { field: string; kind: "set"; value: unknown }
   | { field: string; kind: "delete" }
   | { field: string; kind: "resize"; length: number }
+  | { field: string; kind: "remove"; index: number }
   | { field: string; kind: "item"; index: number; value: unknown };
 
 export type StoreWorkerReply =

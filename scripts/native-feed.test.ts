@@ -154,6 +154,7 @@ test("the writer writes an atomic feed and preserves corrupt state without inven
   try {
     await store.registerEndpoint({ provider: "codex", sessionId: S1, cwd: "C:/p" });
     await store.addTask({ from: "claude", to: "codex", goal: "Review lease.ts", origin: "agent_initiated", idempotencyKey: "a" });
+    await store.setApproval("T1", "pending");
   } finally { store.close(); }
   const deps = { now: () => NOW, claudeSessions: () => [], liveness: async () => ({ [S1]: "live" as const }), readRolloutTail: () => JSON.stringify({ payload: { type: "task_started" } }) };
   const written: Feed[] = [];
@@ -209,6 +210,7 @@ test("watch mode picks up a task created by a hook within about a second, then s
   await new Promise((r) => setTimeout(r, 300));
   const before = Date.now();
   await store.addTask({ from: "claude", to: "codex", goal: "Review lease.ts", origin: "agent_initiated", idempotencyKey: "w" });
+  await store.setApproval("T1", "pending");
   while (!seen.some((f) => f.needsYou.length > 0) && Date.now() - before < 3000) await new Promise((r) => setTimeout(r, 25));
   const took = Date.now() - before;
   controller.abort();

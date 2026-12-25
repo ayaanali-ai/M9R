@@ -379,14 +379,14 @@ export function classifyPowerRisk(request: PowerRequestShape): Risk {
     case "check":
     case "uncheck":
     case "toggle":
-      return classifyWebActionRisk({ action: "click", selector: [request.selector, request.formSelector].filter(Boolean).join(" ") || request.action, targetLabel: request.targetLabel });
+      return classifyWebActionRisk({ action: "click", selector: [request.selector, request.formSelector].filter(Boolean).join(", ") || request.action, targetLabel: request.targetLabel });
     case "right_click":
       return { risky: false };
     case "screenshot":
       return { risky: true, category: "secrets" };
     case "press":
       if (!activates(request)) return { risky: false };
-      return classifyWebActionRisk({ action: "click", selector: [request.selector, request.formSelector].filter(Boolean).join(" "), targetLabel: request.targetLabel });
+      return classifyWebActionRisk({ action: "click", selector: [request.selector, request.formSelector].filter(Boolean).join(", "), targetLabel: request.targetLabel });
     default:
       return { risky: false };
   }

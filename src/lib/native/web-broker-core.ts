@@ -156,17 +156,18 @@ export interface StageApprovalRequest {
 }
 
 /**
- * watch: agents act freely on the shared page; only things that leave it (post, message, buy, upload, download, and send/delete-like
- * controls) ask. ask: every risky action asks. hands-off: nothing asks except money and secrets.
+ * watch: agents act freely on the shared page; only spending, sending out (post, message, upload) and send/delete-like
+ * controls ask. ask: every risky action asks. hands-off: nothing asks except money and secrets.
  */
 export function autoAllowedInMode(mode: RoomMode, request: { action: string; selector?: string; targetLabel?: string }, risk: { risky: boolean; category?: string }): boolean {
   if (!risk.risky) return true;
   if (mode === "ask") return false;
+  if (mode === "watch" && request.action === "screenshot") return true;
   if (risk.category === "money" || risk.category === "secrets") return false;
   if (request.action === "adopt") return false; // which tab an agent may work in stays the owner's call, in every mode
   if (mode === "hands-off") return true;
-  if (["post", "dm", "follow", "like", "download", "upload", "buy"].includes(request.action)) return false;
-  if (["click_at", "drag", "drop"].includes(request.action)) return true;
+  if (["post", "dm", "upload", "buy"].includes(request.action)) return false;
+  if (["click_at", "drag", "drop", "follow", "like", "download"].includes(request.action)) return true;
   // Everything else was flagged by what the control says (Send, Delete, Pay...), and a page-level submit such as a search box
   // is fine unless its own label reads like one of those.
   if (request.action === "submit") return !classifyWebActionRisk({ action: "click", selector: request.selector, targetLabel: request.targetLabel }).risky;

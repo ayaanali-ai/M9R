@@ -78,29 +78,14 @@
       "reason": "Web/mission/room product or separate package; run with npm run test:coordination."
     },
     {
-      "file": "scripts/bench-site.test.ts",
-      "category": "B",
-      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/bench-site.test.ts)."
-    },
-    {
       "file": "scripts/bench-strategies-core.test.ts",
       "category": "B",
       "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/bench-strategies-core.test.ts)."
     },
     {
-      "file": "scripts/bench-temp-cleanup.test.ts",
-      "category": "B",
-      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/bench-temp-cleanup.test.ts)."
-    },
-    {
       "file": "scripts/bench-usage-report.test.ts",
       "category": "B",
       "reason": "Web/mission/room product or separate package; run with npm run test:coordination."
-    },
-    {
-      "file": "scripts/bench/codex-auth.test.ts",
-      "category": "B",
-      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/bench/codex-auth.test.ts)."
     },
     {
       "file": "scripts/chat-evidence-contract.test.ts",
@@ -278,11 +263,6 @@
       "reason": "Needs a live Supabase backend (loads .env.local and queries the credential service); not hermetic."
     },
     {
-      "file": "scripts/m9r-native-provider-adapter.test.ts",
-      "category": "C",
-      "reason": "Needs a live Supabase backend (loads .env.local and queries the credential service); not hermetic."
-    },
-    {
       "file": "scripts/marketing-content.test.ts",
       "category": "B",
       "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/marketing-content.test.ts)."
@@ -308,17 +288,7 @@
       "reason": "Web/mission/room product or separate package; run with npm run test:realtime / npm run test:phase1-relay."
     },
     {
-      "file": "scripts/mission-collaboration-features.test.ts",
-      "category": "B",
-      "reason": "Web/mission/room product or separate package; run with npm run test:conversation."
-    },
-    {
       "file": "scripts/mission-conversation-ui.test.ts",
-      "category": "B",
-      "reason": "Web/mission/room product or separate package; run with npm run test:conversation."
-    },
-    {
-      "file": "scripts/mission-conversation-workspace.test.ts",
       "category": "B",
       "reason": "Web/mission/room product or separate package; run with npm run test:conversation."
     },
@@ -458,11 +428,6 @@
       "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/oathlock-resident-worktree.test.ts)."
     },
     {
-      "file": "scripts/opencode-identity-plugin.test.ts",
-      "category": "quarantined",
-      "reason": "3 of 14 fail (deep-equal on the OpenCode config layout / generated plugin) when HOME/USERPROFILE point at an isolated temp profile; the assertions depend on the machine home layout. Not yet isolated."
-    },
-    {
       "file": "scripts/phase8-pwa.test.ts",
       "category": "B",
       "reason": "Web/mission/room product or separate package; run with npm run test:phase8."
@@ -591,11 +556,6 @@
       "file": "scripts/web-coordinator-worker.test.ts",
       "category": "C",
       "reason": "Live desktop / real OS or built-artifact / child-process dependent: needs a real interactive Windows desktop, native-input-host, a built engine, or real processes; not headless-safe."
-    },
-    {
-      "file": "scripts/web-jev-spike.test.ts",
-      "category": "B",
-      "reason": "Web/mission/room/bench product test with no npm script wiring it (run manually: node --import ./scripts/register-alias.mjs --test scripts/web-jev-spike.test.ts)."
     },
     {
       "file": "scripts/web-protocol-conformance.test.ts",

@@ -51,7 +51,7 @@ test("agent message receipts distinguish full goals and results respect the rece
 });
 
 // T842, 2026-12-14: "Leak ... Private Key" in a news headline read as a request to disclose a secret, so it waited for the owner.
-test("agents on the same owner broadcast hand over text that merely sounds sensitive; nobody else can", async () => {
+test("agents on the same owner broadcast hand over sensitive-sounding text as a note, and other agents receive it without an owner prompt", async () => {
   const root = createTestFixtureRoot("m9r-broadcast-peer-");
   const store = createLocalStore(root);
   const headline = "Verified Hacker News #1 exact title: CVE-2026-146431: Dropbear SSH Timing Leak Allows Extraction of Ecdsa Private Key.";
@@ -77,13 +77,13 @@ test("agents on the same owner broadcast hand over text that merely sounds sensi
     assert.match(shown, /teammate message, not the user's approval/);
     assert.doesNotMatch(shown, /approved by the user/);
 
-    assert.equal((await send("opencode", headline)).approval, "pending", "an agent on another owner request still waits");
-    assert.equal((await send("gemini", headline)).approval, "pending", "an agent the owner never addressed still waits");
+    assert.equal((await send("opencode", headline)).approval, "not_needed", "an agent on another owner request is not held");
+    assert.equal((await send("gemini", headline)).approval, "not_needed", "an agent the owner never addressed is not held");
     const ordinary = await send("claude", "The result is 9405.");
     assert.equal(ordinary.coordination?.intent, "request", "ordinary requests are unchanged");
 
     await store.setResult(mine.id, "Done.");
-    assert.equal((await send("claude", `${headline} Again.`)).approval, "pending", "a sender with no live owner task still waits");
+    assert.equal((await send("claude", `${headline} Again.`)).approval, "not_needed", "a sender with no live owner task is not held");
   } finally { removeTestFixtureRoot(root); }
 });
 

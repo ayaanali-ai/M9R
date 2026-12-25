@@ -117,6 +117,7 @@ export function createTaskLifecycleBus(getTasks: () => readonly Task[] = () => [
     },
     snapshotBaseline,
     publishCommitted(before, after) {
+      if (before === after) return;
       const events = diffCommittedLifecycleEvents(before, after);
       if (events.length === 0) return;
       revision += 1;

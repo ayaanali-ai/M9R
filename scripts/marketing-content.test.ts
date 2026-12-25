@@ -23,9 +23,9 @@ test("public setup commands are all supported CLI steps", () => {
   assert.equal(new Set(COMMANDS.map((command) => command.id)).size, COMMANDS.length);
 });
 
-test("homepage and docs share the same guide rather than independent command copies", () => {
-  for (const path of ["src/components/world/WorldHome.tsx", "src/app/docs/get-started/page.tsx", "src/app/how-it-works/page.tsx"]) {
-    assert.match(readFileSync(path, "utf8"), /<Guide\s*\/>/);
+test("docs and how-it-works share the same guide rather than independent command copies", () => {
+  for (const path of ["src/app/docs/get-started/page.tsx", "src/app/how-it-works/page.tsx"]) {
+    assert.match(readFileSync(path, "utf8"), /<ReferenceGuide\s*\/>/);
   }
 });
 

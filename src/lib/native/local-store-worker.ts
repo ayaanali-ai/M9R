@@ -36,6 +36,8 @@ function applyEdit(draft: Draft, edit: StoreStateEdit): void {
   }
   if (edit.kind === "resize") {
     array.length = edit.length;
+  } else if (edit.kind === "remove") {
+    array.splice(edit.index, 1);
   } else {
     freezeSnapshot(edit.value);
     array[edit.index] = edit.value;

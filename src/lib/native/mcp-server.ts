@@ -947,7 +947,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
     return {isError:!response.ok,content:[{type:"text" as const,text:JSON.stringify({...response,...await workspaceFields(deps.web,auth.token)})}]};
   }
   server.registerTool("m9r_world",{
-    description:"Use foreground for current numbered UIA controls and screen rectangles. For live app monitoring, start on a previously observed appWindowHandle with owner approval. Read shared window, UI controls, dirty region, tasks and cursor points. Use wait with after=version for event-driven deltas. Stop when done. Window-relative dirty pixels, screen-space controls. No screenshots.",
+    description:"Use foreground for current numbered UIA controls and screen rectangles. For live app monitoring, start on a previously observed appWindowHandle. Read shared window, UI controls, dirty region, tasks and cursor points. Use wait with after=version for event-driven deltas. Stop when done. Window-relative dirty pixels, screen-space controls. No screenshots.",
     inputSchema:{...AUTH_FIELD,taskId:z.string().optional(),...worldFields}
   },({token,taskId,...v})=>eyesCall(token,taskId,worldSchema.parse(v)));
   server.registerTool("m9r_computer_program",{

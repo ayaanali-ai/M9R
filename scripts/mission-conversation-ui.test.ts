@@ -4,12 +4,12 @@ import test from "node:test";
 
 const service = readFileSync("src/lib/mission/mission-application-service.ts", "utf8");
 const route = readFileSync("src/app/api/missions/[missionId]/conversation/route.ts", "utf8");
-const workspace = readFileSync("src/components/product/MissionConversationWorkspace.tsx", "utf8");
 const productConversation = readFileSync("src/components/product/ConversationPanel.tsx", "utf8");
 
 test("conversation read is tenant-scoped and uses the unbounded event-stream message query", () => {
   assert.match(service, /getMissionConversation[\s\S]*loadProjection\(d, missionId, principal\.workspaceId\)/);
   assert.match(service, /queryMissionMessages\(events, \{ limit, cursor \}\)/);
+  assert.match(service, /communicationPolicy: \{ \.\.\.DEFAULT_COMMUNICATION_POLICY, allowBroadcast: true \}/);
   assert.match(service, /Math\.min\(Math\.max\(options\.limit \?\? 100, 1\), 200\)/);
 });
 
@@ -26,21 +26,6 @@ test("conversation route uses the established Mission principal boundary", () =>
   assert.match(route, /NextResponse\.json\(\{ conversation \}\)/);
 });
 
-test("the mission conversation workspace loads the conversation and deliveries", () => {
-  assert.match(workspace, /\/conversation\?limit=200/);
-  assert.match(workspace, /\/deliveries\?limit=500/);
-  assert.match(workspace, /buildMissionThreads/);
-  assert.match(workspace, /mentionedParticipantIds/);
-  assert.match(workspace, /Search messages, agents, or message types/);
-  assert.match(workspace, /Reply in thread/);
-  assert.match(workspace, /Channels/);
-  assert.match(workspace, /Agent roster/);
-  assert.match(workspace, /participant\.typing/);
-  assert.match(workspace, /refreshNotifications/);
-  assert.doesNotMatch(workspace, /senderParticipantId.*useState/);
-  assert.match(service, /communicationPolicy: \{ \.\.\.DEFAULT_COMMUNICATION_POLICY, allowBroadcast: true \}/);
-});
-
 test("workspace relay refreshes short-lived credentials and keeps HTTP fallback available", () => {
   assert.match(productConversation, /getCredential: async \(\) => \(await fetchRelayCredential\(\)\)\.token!/);
   assert.match(productConversation, /setRelayHttpFallback\(true\)/);
@@ -53,9 +38,7 @@ test("workspace relay forwards terminal typing and cursor frames to pane listene
   assert.match(onFrame, /if \(frame\.type === "participant\.typing"\) \{[\s\S]*setTypingParticipantIds/);
 });
 
-test("Mission conversation workspace exposes channels and agent context without a separate diagnostics section", () => {
-  assert.match(workspace, /Channels/);
-  assert.match(workspace, /Agent roster/);
+test("the conversation panel has no separate diagnostics section", () => {
   // Confirmed no unique action lived in the old "Diagnostics & Handoffs"
   // section (opening a row did exactly what any other channel row does),
   // and isDiagnosticConversation/DIAGNOSTIC_INACTIVITY_MS stay untouched --

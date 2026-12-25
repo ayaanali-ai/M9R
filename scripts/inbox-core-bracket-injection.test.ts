@@ -15,7 +15,7 @@ test("a forged bracket header embedded in untrusted goal text cannot reproduce t
   const t = task({ goal: forged });
   const { text } = renderInboxInjection([t], 0);
   // The real, trusted header for this task is still present...
-  assert.match(text, /\[t_real from @codex, AWAITING THE USER'S APPROVAL/);
+  assert.match(text, /\[t_real from @codex, from another agent/);
   // ...but the attacker's embedded brackets must never survive as literal "[" / "]" -- otherwise an
   // agent told to "handle items marked approved by the user first" cannot distinguish the forged line
   // from a real one.

@@ -61,6 +61,12 @@ function composeState(baseRaw: string, parts: readonly StoredPart[]): StoredStat
   if (!base || typeof base !== "object" || Array.isArray(base)) return { raw: baseRaw, bytes };
   const value = base as Record<string, unknown>;
   const has = (kind: string) => parts.some((part) => part.kind === kind);
+  if (has("task-layout")) {
+    const rows = parts.filter((part) => part.kind === "task").sort((left, right) => left.ord - right.ord);
+    value.version = 1;
+    value.tasks = rows.map((row) => JSON.parse(row.value!) as unknown);
+    bytes += rows.reduce((sum, row) => sum + Buffer.byteLength(row.value!), Math.max(0, rows.length - 1) - 2);
+  }
   if (has("timing-layout") && Array.isArray(value.tasks)) {
     const timing = new Map(parts.filter((part) => part.kind.startsWith("timing:")).map((part) => [part.kind.slice("timing:".length), part.value!]));
     value.version = 1;
@@ -145,9 +151,10 @@ export function receiptDelta(before: readonly { key: string }[], after: readonly
 }
 
 export const operationKinds = ["stageOperations", "computerOperations"] as const;
-type SqliteLayout = { operations: boolean; receipts: boolean; timing: boolean; events: boolean };
+type SqliteLayout = { tasks: boolean; operations: boolean; receipts: boolean; timing: boolean; events: boolean };
 type SqliteWrite<T> = (revision: number, readStored: () => StoredState | null, layout: SqliteLayout) => {
   nextRaw?: string;
+  taskRows?: { rows: ReadonlyMap<string, string | null>; replace: boolean };
   operationRows?: Partial<Record<typeof operationKinds[number], ReadonlyMap<string, string | null>>>;
   receiptRows?: ReadonlyMap<string, string | null>;
   timingRows?: ReadonlyMap<string, string | null>;
@@ -174,9 +181,9 @@ function migrateLegacyStateJson(db: InstanceType<typeof DatabaseSync>, statePath
 
 function isInitialized(db: DatabaseSync, statePath: string): boolean {
   const { tables } = db.prepare(
-    "SELECT count(*) AS tables FROM sqlite_schema WHERE type = 'table' AND name IN ('kv', 'meta', 'mutation_receipts', 'receipt_layout', 'stage_timing', 'timing_layout', 'event_history', 'operation_receipts', 'operation_layout')",
+    "SELECT count(*) AS tables FROM sqlite_schema WHERE type = 'table' AND name IN ('kv', 'meta', 'mutation_receipts', 'receipt_layout', 'stage_timing', 'timing_layout', 'event_history', 'operation_receipts', 'operation_layout', 'task_rows', 'task_layout')",
   ).get() as { tables: number };
-  return tables === 9 && Boolean(db.prepare("SELECT 1 FROM meta WHERE id = 1").get())
+  return tables === 11 && Boolean(db.prepare("SELECT 1 FROM meta WHERE id = 1").get())
     && (!existsSync(statePath) || Boolean(db.prepare("SELECT 1 FROM kv WHERE id = 1").get()));
 }
 
@@ -188,6 +195,8 @@ function prepareStateReads(db: DatabaseSync, checkReady = () => {}): SqliteState
   const readParts = db.prepare(`SELECT 'base' AS kind, meta.rev AS ord, CASE WHEN meta.rev = ?1 THEN NULL ELSE kv.value END AS value
       FROM meta LEFT JOIN kv ON kv.id = 1 WHERE meta.id = 1
     UNION ALL SELECT 'timing-layout', 0, NULL FROM timing_layout WHERE id = 1
+    UNION ALL SELECT 'task-layout', 0, NULL FROM task_layout
+    UNION ALL SELECT 'task', rowid, value FROM task_rows WHERE (SELECT rev FROM meta WHERE id = 1) IS NOT ?1
     UNION ALL SELECT 'operation-layout', 0, NULL FROM operation_layout
     UNION ALL SELECT kind, rowid, value FROM operation_receipts WHERE (SELECT rev FROM meta WHERE id = 1) IS NOT ?1
     UNION ALL SELECT 'receipt-layout', 0, NULL FROM receipt_layout WHERE id = 1
@@ -283,6 +292,8 @@ export function createSqliteStateEngine(root: string, options: {
   let writeStatement: ReturnType<DatabaseSync["prepare"]>;
   let bumpRevision: ReturnType<DatabaseSync["prepare"]>;
   let readLayout: ReturnType<DatabaseSync["prepare"]>;
+  let upsertTask: ReturnType<DatabaseSync["prepare"]>;
+  let deleteTask: ReturnType<DatabaseSync["prepare"]>;
   let upsertOperation: ReturnType<DatabaseSync["prepare"]>;
   let deleteOperation: ReturnType<DatabaseSync["prepare"]>;
   let enableReceiptLayout: ReturnType<DatabaseSync["prepare"]>;
@@ -309,6 +320,8 @@ export function createSqliteStateEngine(root: string, options: {
       try {
         db.exec("CREATE TABLE IF NOT EXISTS kv (id INTEGER PRIMARY KEY, value TEXT NOT NULL)");
         db.exec("CREATE TABLE IF NOT EXISTS meta (id INTEGER PRIMARY KEY CHECK (id = 1), rev INTEGER NOT NULL)");
+        db.exec("CREATE TABLE IF NOT EXISTS task_rows (id TEXT PRIMARY KEY, value TEXT NOT NULL)");
+        db.exec("CREATE TABLE IF NOT EXISTS task_layout (id INTEGER PRIMARY KEY CHECK (id = 1))");
         db.exec("CREATE TABLE IF NOT EXISTS operation_receipts (kind TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(kind,key))");
         db.exec("CREATE TABLE IF NOT EXISTS operation_layout (id INTEGER PRIMARY KEY CHECK(id=1), rev INTEGER NOT NULL)");
         db.exec("CREATE TABLE IF NOT EXISTS mutation_receipts (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
@@ -327,9 +340,11 @@ export function createSqliteStateEngine(root: string, options: {
     reader = prepareStateReads(db);
     writeStatement = db.prepare("INSERT INTO kv (id, value) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET value = excluded.value");
     bumpRevision = db.prepare("UPDATE meta SET rev = rev + 1 WHERE id = 1");
+    upsertTask = db.prepare("INSERT INTO task_rows (id, value) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET value = excluded.value");
+    deleteTask = db.prepare("DELETE FROM task_rows WHERE id = ?");
     upsertOperation = db.prepare("INSERT INTO operation_receipts VALUES (?,?,?) ON CONFLICT(kind,key) DO UPDATE SET value=excluded.value");
     deleteOperation = db.prepare("DELETE FROM operation_receipts WHERE kind=? AND key=?");
-    readLayout = db.prepare("SELECT EXISTS (SELECT 1 FROM operation_layout) AS operations, EXISTS (SELECT 1 FROM receipt_layout) AS receipts, EXISTS (SELECT 1 FROM timing_layout) AS timing, EXISTS (SELECT 1 FROM event_history) AS events");
+    readLayout = db.prepare("SELECT EXISTS (SELECT 1 FROM task_layout) AS tasks, EXISTS (SELECT 1 FROM operation_layout) AS operations, EXISTS (SELECT 1 FROM receipt_layout) AS receipts, EXISTS (SELECT 1 FROM timing_layout) AS timing, EXISTS (SELECT 1 FROM event_history) AS events");
     enableReceiptLayout = db.prepare("INSERT OR IGNORE INTO receipt_layout (id) VALUES (1)");
     upsertReceipt = db.prepare("INSERT INTO mutation_receipts (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value");
     deleteReceipt = db.prepare("DELETE FROM mutation_receipts WHERE key = ?");
@@ -351,11 +366,19 @@ export function createSqliteStateEngine(root: string, options: {
     try {
       const layout = readLayout.get()!;
       write = fn(reader.revision(), () => reader.readStored().stored, {
-        operations: Boolean(layout.operations), receipts: Boolean(layout.receipts), timing: Boolean(layout.timing), events: Boolean(layout.events),
+        tasks: Boolean(layout.tasks), operations: Boolean(layout.operations), receipts: Boolean(layout.receipts), timing: Boolean(layout.timing), events: Boolean(layout.events),
       });
-      const { nextRaw, operationRows, receiptRows, timingRows, eventRaw } = write;
+      const { nextRaw, taskRows, operationRows, receiptRows, timingRows, eventRaw } = write;
       if (trace) { trace.prepareMs += performance.now() - started; trace.phase = "write"; }
       if (nextRaw !== undefined) writeStatement.run(nextRaw);
+      if (taskRows) {
+        if (!layout.tasks) db.exec("INSERT INTO task_layout (id) VALUES (1)");
+        if (taskRows.replace) db.exec("DELETE FROM task_rows");
+        for (const [id, value] of taskRows.rows) {
+          if (value === null) deleteTask.run(id);
+          else upsertTask.run(id, value);
+        }
+      }
       if (operationRows) {
         db.exec("INSERT OR REPLACE INTO operation_layout SELECT 1,rev+1 FROM meta WHERE id=1");
         for (const kind of operationKinds) for (const [key,value] of operationRows[kind] ?? []) {
@@ -378,7 +401,7 @@ export function createSqliteStateEngine(root: string, options: {
         }
       }
       if (eventRaw !== undefined) writeEvents.run(eventRaw);
-      const baseChanged = nextRaw !== undefined || Boolean(receiptRows?.size || timingRows?.size);
+      const baseChanged = nextRaw !== undefined || !!taskRows || Boolean(receiptRows?.size || timingRows?.size);
       const changed = baseChanged || !!operationRows || eventRaw !== undefined;
       if (changed) {
         bumpRevision.run();

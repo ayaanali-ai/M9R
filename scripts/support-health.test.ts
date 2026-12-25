@@ -11,7 +11,6 @@ test("support page uses the configured contact address and links the privacy not
   assert.match(page, /href="\/privacy"|href=\{[^}]*\/privacy/);
 });
 
-test("support page is included in the public sitemap and footer navigation", () => {
+test("support page is included in the public sitemap", () => {
   assert.match(read("src/app/sitemap.ts"), /"\/support"/);
-  assert.match(read("src/components/world/WorldShell.tsx"), /href="\/support"/);
 });

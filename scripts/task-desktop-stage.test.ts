@@ -1337,6 +1337,7 @@ test("pending and finished tasks cannot provision stages", async () => {
   const f = await fixture();
   try {
     const { task: pending } = await f.store.addTask({ from: "claude", to: "codex", goal: "Pending", origin: "agent_initiated", idempotencyKey: "pending" });
+    await f.store.setApproval(pending.id, "pending");
     await assert.rejects(f.service.prepare(f.identity.token, pending.id), /unfinished owner-authorized or approved/);
     await f.store.markDelivered([f.task.id], f.identity.sessionId);
     assert.equal((await f.store.recordTaskResult(f.identity.token, f.task.id, "Done", { status: "completed", remainingWork: [] })).ok, true);
@@ -1460,7 +1461,7 @@ test("an unlabeled visual control carries no money signal, but background coordi
 });
 
 test("an approved money-like stage click still requires explicit foreground confirmation", async () => {
-  const f = await moneyFixture("Subscribe", true);
+  const f = await moneyFixture("Pay now", true);
   try {
     const attached = await f.service.prepare(f.identity.token, f.task.id, "background", { bindForeground: true });
     const result = await f.service.act(f.identity.token, f.task.id, { kind: "click", view: "app", x: 10, y: 10, confirmFocusForeground: true }, "background", undefined, undefined, undefined, attached.appWindowHandle) as { outcome: { status: string } };

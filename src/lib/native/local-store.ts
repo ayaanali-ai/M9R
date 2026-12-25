@@ -1,4 +1,3 @@
-import { cloneStoreJson } from "./clone-store-json";
 /**
  * The M9R Node's local state for the native front door: endpoints seen on this machine, tasks and inbox cursors.
  * SQLite is the default backend. The legacy JSON backend uses atomic replacement and a lock directory.
@@ -21,6 +20,8 @@ import { CONNECTION_CLAIM_TTL_MS, MAX_CONNECTION_RECORDS, PROVIDER_SESSION_RECOV
 import { createInitialProviderUpdateState, normalizeProviderUpdateState, type ProviderUpdateState } from "./provider-update-lifecycle-core";
 import { taskContextSchema, type TaskContext } from "./multiplayer-task-context";
 import { createReadOnlySqliteStateReader, createSqliteStateEngine, operationKinds, receiptDelta, sqliteCommand, type SqliteStateEngine, type StoredState } from "./local-store-sqlite";
+import { partitionedChanges, splitTaskTiming, taskRowDelta } from "./local-store-task-rows";
+import { committedView, draftOf, finishDraft, retainIn } from "./state-draft";
 import { createTaskLifecycleBus, type TaskLifecycleBus } from "./task-lifecycle-events";
 import { isExplicitWorkflowHandoff, isOwnerWorkflowBranch, ownerWorkflowSteps, syncOwnerWorkflowBranches, ownerWorkflowVisibleText, workflowEvidence, type OwnerWorkflow, type OwnerWorkflowStep } from "./owner-workflow";
 
@@ -194,7 +195,7 @@ function pruneTerminalMutationReceipts(receipts: MutationReceiptRecord[], nowMs:
  * once it is a settled "applied" receipt older than a day whose task has ended (or that never named a task).
  * Running and uncertain receipts of a retained task are never dropped: they still guard an unknown outcome.
  */
-function pruneOperationReceipts<T extends { taskId?: string; state: string; updatedAt: string }>(receipts: T[], tasks: readonly Task[], nowMs: number): T[] {
+function pruneOperationReceipts<T extends { taskId?: string; state: string; updatedAt: string }>(receipts: readonly T[], tasks: readonly Task[], nowMs: number): T[] {
   const ended = new Map(tasks.map((task) => [task.id, isEndedTask(task) && task.receipt?.state !== "paused"]));
   return receipts.filter((receipt) => {
     if (receipt.taskId !== undefined && !ended.has(receipt.taskId)) return false;
@@ -456,7 +457,7 @@ const projectSessionRef = (storeRoot: string, session: SessionRef): SessionRef =
 
 /** Repair records written by older builds so a stale install path cannot remain visible after the next read/write. */
 const dropInstallCwd = <T extends { cwd?: string }>(storeRoot: string, record: T): T => {
-  if (!isWithinStoreRoot(storeRoot, record.cwd)) return record;
+  if (!record.cwd || !isWithinStoreRoot(storeRoot, record.cwd)) return record;
   const { cwd: _ignoredInstallCwd, ...withoutCwd } = record;
   return withoutCwd as T;
 };
@@ -472,7 +473,7 @@ const normalizeConnectionOwner = <T extends { ownerProcessId?: number | null }>(
 const normalizeStoredScopes = (storeRoot: string, state: StoreState): StoreState => {
   state.endpoints = Object.fromEntries(Object.entries(state.endpoints).map(([key, value]) => [key, dropInstallCwd(storeRoot, value)]));
   state.sessions = state.sessions.map((session) => dropInstallCwd(storeRoot, session));
-  state.tasks = state.tasks.map((task) => dropInstallCwd(storeRoot, task));
+  state.tasks = state.tasks.map((task) => Object.isFrozen(task) ? task : dropInstallCwd(storeRoot, task));
   state.connectionClaims = state.connectionClaims.map((claim) => normalizeConnectionOwner(dropInstallCwd(storeRoot, claim)));
   state.connectionBindings = state.connectionBindings.map((binding) => normalizeConnectionOwner(dropInstallCwd(storeRoot, binding)));
   state.activeProviderTurns = state.activeProviderTurns.map((turn) => dropInstallCwd(storeRoot, turn));
@@ -882,14 +883,12 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
     // A provider turn can be paused or canceled while a native request is still
     // in flight. Such a request must remain non-replayable, but it must not stay
     // "running" forever and block later completion or claim reconciliation.
+    if (!state.stageOperations.some((operation) => operation.state === "running")) return;
     const terminalTasks = new Set(state.tasks.filter(isEndedTask).map((task) => task.id));
     const reconciledAt = now().toISOString();
-    for (const operation of state.stageOperations) {
-      if (operation.state === "running" && terminalTasks.has(operation.taskId)) {
-        operation.state = "uncertain";
-        operation.updatedAt = reconciledAt;
-      }
-    }
+    const orphaned = (operation: StageOperationRecord) => operation.state === "running" && terminalTasks.has(operation.taskId);
+    if (state.stageOperations.some(orphaned)) state.stageOperations = state.stageOperations.map((operation) =>
+      orphaned(operation) ? { ...operation, state: "uncertain", updatedAt: reconciledAt } : operation);
   }
 
   const pushEvent = (s: StoreState, event: Omit<EventRecord, "at">) => {
@@ -1042,11 +1041,6 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
     }
   }
 
-  function splitTaskTiming(task: Task) {
-    const { stageTiming, stageTimingSummary, stageTimingSummaryStartedAt, stageTimingSummaryMayBeIncomplete, ...base } = task;
-    return { base, timing: { stageTiming, stageTimingSummary, stageTimingSummaryStartedAt, stageTimingSummaryMayBeIncomplete } };
-  }
-
   function encodeTaskTiming(task: Task): string | null {
     const { timing } = splitTaskTiming(task);
     const events = timing.stageTiming;
@@ -1067,26 +1061,12 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
     raw: string | null;
   }>();
 
-  function cloneForWorkerUpdate(current: StoreState): StoreState {
-    const { tasks, stageOperations, computerOperations, ...state } = current;
-    return {
-      ...cloneStoreJson(state), stageOperations, computerOperations,
-      // Task mutators replace timing fields. Keep committed timing arrays
-      // frozen and shared so a task write doesn't copy megabytes of history.
-      tasks: tasks.map((task) => {
-        const { base, timing } = splitTaskTiming(task);
-        const retained = Object.fromEntries(Object.entries(timing).filter(([field]) => Object.hasOwn(task, field)));
-        return Object.assign(cloneStoreJson(base), retained);
-      }),
-    };
-  }
-
-  function serializeSqliteBase(state: StoreState, receipts: boolean, timing: boolean, events: boolean): string {
+  function serializeSqliteBase(state: StoreState, receipts: boolean, timing: boolean, events: boolean, tasks = false): string {
     return JSON.stringify({
       ...state,
       version: 2, stageOperations: null, computerOperations: null,
       mutationReceipts: receipts ? undefined : state.mutationReceipts,
-      tasks: timing ? state.tasks.map((task) => splitTaskTiming(task).base) : state.tasks,
+      tasks: tasks ? null : timing ? state.tasks.map((task) => splitTaskTiming(task).base) : state.tasks,
       events: events ? undefined : state.events,
     });
   }
@@ -1099,9 +1079,8 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
   function prepareWorkerLayout(): void {
     if (!sqliteEngine || !commitObserver) throw new Error("Preparing the worker layout requires its owned SQLite store.");
     sqliteEngine.transact((revision, readStored, layout) => {
-      if (layout.operations && layout.events && layout.receipts && layout.timing) return { result: undefined };
+      if (layout.tasks && layout.operations && layout.events && layout.receipts && layout.timing) return { result: undefined };
       const stored = readStored();
-      if (stored === null) return { result: undefined };
       const state = readStateSqlite(revision, () => stored);
       const receiptRows = layout.receipts ? undefined : receiptDelta(state.mutationReceipts, state.mutationReceipts, false).receiptRows;
       const timingRows = layout.timing ? undefined : new Map<string, string>();
@@ -1119,7 +1098,8 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
       const bytes = Buffer.byteLength(JSON.stringify(state));
       if (bytes > maxStateBytes) throw new LocalStateCapacityError(bytes, maxStateBytes);
       return {
-        nextRaw: serializeSqliteBase(state, true, true, true),
+        nextRaw: serializeSqliteBase(state, true, true, true, true),
+        taskRows: layout.tasks ? undefined : taskRowDelta(state.tasks, state.tasks, false),
         operationRows: layout.operations ? undefined : operationChanges(state, state, false),
         receiptRows, timingRows,
         eventRaw: layout.events ? undefined : JSON.stringify(state.events),
@@ -1145,12 +1125,14 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
       const receiptsPartitioned = layout.receipts;
       const current = readStateSqlite(revision, readStored);
       const timingOnly = scope === "timing";
-      const state = timingOnly ? current
-        : scope ? { ...current, [scope]: scope === "events" ? cloneStoreJson(current.events) : current[scope].slice() }
-          : commitObserver && layout.timing ? cloneForWorkerUpdate(current)
-          : structuredClone(current);
-      const out = fn(state);
+      const working = timingOnly ? current
+        : scope ? { ...current, [scope]: current[scope].slice() }
+          : draftOf(current);
+      const drafted = fn(working);
+      // A caller may keep or edit its result, so it never shares objects with the committed snapshot.
+      const out = scope || drafted === null || typeof drafted !== "object" ? drafted : structuredClone(finishDraft(drafted));
       if (shouldPersist && !shouldPersist(out)) return { result: out };
+      const state = scope ? working : finishDraft(working);
       // Recheck replay under BEGIN IMMEDIATE. Timing has its own flush and cannot force a base rewrite.
       if (scope === "stageOperations" || scope === "computerOperations" || scope === "mutationReceipts") {
         const mutation = scope === "mutationReceipts";
@@ -1191,7 +1173,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
       const stageTimingRows = (next: StoreState) => {
         const rows = new Map<string, string | null>();
         let byteDelta = 0;
-        if (!partitionTiming) return { rows, byteDelta };
+        if (!partitionTiming || (layout.timing && next.tasks === current.tasks)) return { rows, byteDelta };
         const prior = new Map(current.tasks.map((task) => [task.id, task]));
         if (!layout.timing && (prior.size !== current.tasks.length || current.tasks.some((task) => !task.id || typeof task.id !== "string"))) {
           throw new Error("M9R local state has invalid or duplicate task IDs. The original timing state was preserved.");
@@ -1223,6 +1205,43 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
         Object.freeze(timedState.tasks);
         changedCache = { state: Object.freeze(timedState), bytes, previousRevision: revision };
         return { timingRows: rows, result: out, afterCommit: () => takePendingStageTiming(pendingCount) };
+      }
+      const installCommitted = (persistedState: StoreState, bytes: number) => {
+        takePendingStageTiming(pendingCount);
+        // Same choke point as the JSON path: after COMMIT, before the outer transactAsync promise
+        // resolves. A worker-backed mirror (commitObserver set) installs its own committed snapshot
+        // from this same persistedState just below -- this instance's own bus only covers writers
+        // going directly through this LocalStore, so a worker-backed mirror must re-derive and
+        // publish on its own copy of state once it installs that snapshot (see local-store-worker.ts).
+        lifecycleEvents.publishCommitted(current.tasks, persistedState.tasks);
+        try {
+          // Match the normalization performed on a SQLite cache miss. Results are cloned above, so
+          // this snapshot can serve the next read instead of parsing the state just written.
+          const normalized = reconcileState({ ...persistedState }, join(root, "state.db"));
+          freezeSnapshot(normalized);
+          cachedState = normalized;
+          cachedSqliteRevision = revision + 1;
+          cachedSqliteBytes = bytes;
+        } catch (error) {
+          cachedState = undefined;
+          cachedSqliteRevision = undefined;
+          commitObserver?.onPublicationError(error);
+        }
+      };
+      if (layout.tasks) {
+        const plan = (next: StoreState) => {
+          const { baseChanged, byteDelta, ...rows } = partitionedChanges(current, next);
+          const timing = stageTimingRows(next);
+          return { next, rows, baseChanged, timingRows: timing.rows.size ? timing.rows : undefined,
+            bytes: cachedSqliteBytes + byteDelta + timing.byteDelta };
+        };
+        let write = plan(timedState);
+        if (write.bytes > maxStateBytes && timedState !== state) write = plan(state);
+        if (write.bytes > maxStateBytes) throw new LocalStateCapacityError(write.bytes, maxStateBytes);
+        const { next, rows, baseChanged, timingRows, bytes } = write;
+        if (!baseChanged && !timingRows && Object.values(rows).every((value) => value === undefined)) return { result: out };
+        return { ...rows, timingRows, nextRaw: baseChanged ? serializeSqliteBase(next, true, true, true, true) : undefined,
+          result: out, afterCommit: () => installCommitted(next, bytes) };
       }
       let includesTiming = timedState !== state;
       const partitionEvents = layout.events || scope === "events";
@@ -1256,38 +1275,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
         ...(eventRaw === undefined || (layout.events && state.events === current.events) ? {} : { eventRaw }),
         ...(partitionTiming ? { timingRows: stageTimingRows(persistedState).rows } : {}),
         result: out,
-        afterCommit: () => {
-          takePendingStageTiming(pendingCount);
-          // Same choke point as the JSON path: after COMMIT, before the outer transactAsync promise
-          // resolves. A worker-backed mirror (commitObserver set) installs its own committed snapshot
-          // from this same persistedState just below -- this instance's own bus only covers writers
-          // going directly through this LocalStore, so a worker-backed mirror must re-derive and
-          // publish on its own copy of state once it installs that snapshot (see local-store-worker.ts).
-          lifecycleEvents.publishCommitted(current.tasks, persistedState.tasks);
-          // A desktop receipt write returns only plain claim data, so its snapshot can serve the next read
-          // here. Dropping it made this process re-read and re-parse the state it had just written.
-          if (commitObserver || scope === "stageOperations" || scope === "computerOperations") {
-            try {
-              // Match the normalization performed on a SQLite cache miss.
-              // Publish after COMMIT and avoid rehydrating the large base row
-              // and its detached timing records just to refresh this writer.
-              const normalized = reconcileState({ ...persistedState,
-                stageOperations: persistedState.stageOperations.map((operation) => ({ ...operation })),
-              }, join(root, "state.db"));
-              freezeSnapshot(normalized);
-              cachedState = normalized;
-              cachedSqliteRevision = revision + 1;
-              cachedSqliteBytes = serializedBytes;
-            } catch (error) {
-              cachedState = undefined;
-              cachedSqliteRevision = undefined;
-              commitObserver?.onPublicationError(error);
-            }
-          } else {
-            cachedState = undefined;
-            cachedSqliteRevision = undefined;
-          }
-        },
+        afterCommit: () => installCommitted(persistedState, serializedBytes),
       };
     }).then((result) => {
       if (changedCache && cachedSqliteRevision === changedCache.previousRevision) {
@@ -1935,7 +1923,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
         to: normalizeHandle(input.to),
       };
       return update((s) => {
-        const existing = findByIdempotencyKey(s.tasks, normalizedInput.to, normalizedInput.idempotencyKey);
+        const existing = findByIdempotencyKey(committedView(s.tasks), normalizedInput.to, normalizedInput.idempotencyKey);
         // Idempotency dedup exists to collapse an accidental double-submit (a retried network
         // call sending the identical request twice within moments), not to permanently block a
         // deliberate resend of the same wording later -- live bug, 2026-10-18: pasting text
@@ -1951,32 +1939,35 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
         }
         // Retire aged or over-budget resolved work before admitting a task. Anything still in flight, awaiting
         // approval, undelivered, or unread is retained, so a full backlog becomes an explicit send failure.
-        const retainedTasks = pruneTasks(s.tasks, {
-          preserveIds: new Set([...workingContextRetentionIds(s.tasks), ...s.ownerWorkflows
+        const retainedTasks = retainIn(s.tasks, (tasks) => pruneTasks(tasks, {
+          preserveIds: new Set([...workingContextRetentionIds(tasks), ...committedView(s.ownerWorkflows)
             .filter((workflow) => workflow.state === "collecting" || workflow.state === "synthesizing")
             .flatMap((workflow) => ownerWorkflowSteps(workflow).map((step) => step.taskId))]),
           maxCount: MAX_STORED_TASKS - 1,
           maxAgeMs: RESOLVED_TASK_RETENTION_MS,
           now: now().getTime(),
-        });
+        }));
         if (retainedTasks.length >= MAX_STORED_TASKS) throw new LocalTaskCapacityError(retainedTasks.length);
-        s.tasks = retainedTasks;
-        s.stageOperations = pruneOperationReceipts(s.stageOperations, retainedTasks, now().getTime());
-        s.computerOperations = pruneOperationReceipts(s.computerOperations, retainedTasks, now().getTime());
+        const history = committedView(retainedTasks);
+        const stageOperations = retainIn(s.stageOperations, (items) => pruneOperationReceipts(items, history, now().getTime()));
+        const computerOperations = retainIn(s.computerOperations, (items) => pruneOperationReceipts(items, history, now().getTime()));
+        if (retainedTasks !== s.tasks) s.tasks = retainedTasks;
+        if (stageOperations !== s.stageOperations) s.stageOperations = stageOperations;
+        if (computerOperations !== s.computerOperations) s.computerOperations = computerOperations;
         const seq = (s.nextSeq[normalizedInput.to] ?? 0) + 1;
         s.nextSeq[normalizedInput.to] = seq;
         const id = `T${s.nextTaskNo}`;
         s.nextTaskNo += 1;
         const sameRoom = normalizedInput.origin === "agent_initiated" && normalizedInput.standingRuleApplies === undefined && String(normalizedInput.from).startsWith("web-") && String(normalizedInput.to).startsWith("web-");
         const rule = sameRoom ? undefined : normalizedInput.origin === "agent_initiated" && normalizedInput.standingRuleApplies === undefined ? ruleCovers(s.rules, { from: normalizedInput.from, to: normalizedInput.to, goal: normalizedInput.goal }, now()) : undefined;
-        const parent = normalizedInput.parentTaskId ? s.tasks.find((task) => task.id === normalizedInput.parentTaskId) : undefined;
+        const parent = normalizedInput.parentTaskId ? history.find((task) => task.id === normalizedInput.parentTaskId) : undefined;
         const parentWorkflow = parent?.ownerWorkflowId ? s.ownerWorkflows.find((workflow) => workflow.id === parent.ownerWorkflowId) : undefined;
         const inheritsOwnerLineage = parent && normalizedInput.fromSession
           && normalizeHandle(parent.to) === normalizeHandle(normalizedInput.from)
           && (parent.targetSession ?? parent.deliveredSession) === normalizedInput.fromSession
           && (!parent.ownerWorkflowId || parentWorkflow?.state === "collecting" || parentWorkflow?.state === "synthesizing");
         const requestId=inheritsOwnerLineage?parent.ownerRequestId:normalizedInput.ownerRequestId;
-        if(requestId && s.tasks.some(t=>t.ownerRequestId===requestId && t.receipt?.state==="canceled" && t.receipt.error==="Owner stopped request"))
+        if(requestId && history.some(t=>t.ownerRequestId===requestId && t.receipt?.state==="canceled" && t.receipt.error==="Owner stopped request"))
           throw new Error("The owner stopped this request.");
         const task = newTask({ ...normalizedInput,
           ...(inheritsOwnerLineage ? { ownerRequestId: parent.ownerRequestId, ownerWorkflowId: parent.ownerWorkflowId } : {}),

@@ -36,6 +36,8 @@ function acquireWorkerOwnership(root: string): () => void {
   };
 }
 
+const rowKey = (row: unknown): unknown => (row as { id?: unknown; key?: unknown } | null)?.id ?? (row as { key?: unknown } | null)?.key ?? row;
+
 function* stateEdits(previous: StoreState | undefined, next: StoreState): Iterable<StoreStateEdit> {
   // Compare records on the storage thread. The reader keeps its previous
   // objects for unchanged rows and doesn't parse or clone the whole state.
@@ -44,7 +46,14 @@ function* stateEdits(previous: StoreState | undefined, next: StoreState): Iterab
     const old = before && Object.hasOwn(before, field) ? before[field] : undefined;
     if (old === value) continue;
     if (Array.isArray(value)) {
-      const prior = Array.isArray(old) ? old : undefined;
+      let prior = Array.isArray(old) ? old as unknown[] : undefined;
+      if (prior) {
+        // Dropping old rows shifts every later index. Name the dropped rows so the rest is not sent again.
+        const kept = new Set(value.map(rowKey));
+        const dropped = prior.flatMap((row, index) => kept.has(rowKey(row)) ? [] : [index]).reverse();
+        for (const index of dropped) yield { field, kind: "remove", index };
+        if (dropped.length) prior = prior.filter((row) => kept.has(rowKey(row)));
+      }
       if (prior?.length !== value.length) yield { field, kind: "resize", length: value.length };
       for (let index = 0; index < value.length; index++) {
         if (sameValue(prior?.[index], value[index])) continue;

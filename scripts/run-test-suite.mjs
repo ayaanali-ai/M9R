@@ -43,7 +43,7 @@ if (suite === "all") requireNativeReleaseCoverage(files);
 
 // All named suites use bounded process-isolated batching, like the release gate.
 // Run latency benchmarks alone so unrelated test workers do not distort their samples.
-const isolatedPerformanceFiles = new Set(["owner-pipe.test.ts", "local-store-perf.test.ts", "local-store-performance-gate.test.ts", "oathlock-watchdog.test.ts"]);
+const isolatedPerformanceFiles = new Set(["owner-pipe.test.ts", "local-store-perf.test.ts", "local-store-performance-gate.test.ts", "local-store-write-latency.test.ts", "oathlock-watchdog.test.ts"]);
 const batches = splitTestFilesIntoBatches(files, { isolateFiles: [...isolatedPerformanceFiles] });
 const started = performance.now();
 let failedBatches = 0;

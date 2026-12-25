@@ -7,7 +7,7 @@ test("web risk detection catches submit, buy, send, and delete controls", () => 
   for (const label of ["Submit order", "Buy now", "Send message", "Delete account"]) {
     assert.equal(classifyWebActionRisk({ action: "click", selector: "button", targetLabel: label }).risky, true, label);
   }
-  assert.equal(classifyWebActionRisk({ action: "click", selector: "button[type=submit]" }).risky, true);
+  assert.equal(classifyWebActionRisk({ action: "click", selector: "button[type=submit]" }).risky, false, "an unnamed submit button is as likely a search box");
 });
 
 test("risk detection does not inspect the typed value and leaves ordinary reads/clicks alone", () => {

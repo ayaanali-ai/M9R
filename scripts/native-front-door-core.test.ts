@@ -78,9 +78,9 @@ test("exact reply matching follows only the requested conversation ancestry and 
   assert.equal(isReplyToTask({ ...answer, a2a: undefined, replyToTaskId: request.id }, request, []), true, "formal result replies retain their exact task route");
 });
 
-test("a human-typed task needs no approval; an agent-initiated one waits unless a standing rule covers it", () => {
+test("a human-typed task needs no approval; neither does a handoff between the owner's agents", () => {
   assert.equal(mk().approval, "not_needed");
-  assert.equal(mk({ origin: "agent_initiated" }).approval, "pending");
+  assert.equal(mk({ origin: "agent_initiated" }).approval, "not_needed");
   assert.equal(mk({ origin: "agent_initiated", standingRuleApplies: true }).approval, "approved");
 });
 
@@ -148,7 +148,7 @@ test("each item stays within its token cap and points at the real task evidence 
 });
 
 test("a pending task is flagged so the agent does not act; denied and expired are hidden", () => {
-  const pending = mk({ origin: "agent_initiated" }, 1);
+  const pending: Task = { ...mk({ origin: "agent_initiated" }, 1), approval: "pending" };
   const denied: Task = { ...mk({ origin: "agent_initiated" }, 2), approval: "denied" };
   const expired: Task = { ...mk({ origin: "agent_initiated" }, 3), approval: "expired" };
   const approved = mk({ origin: "agent_initiated", standingRuleApplies: true }, 4);

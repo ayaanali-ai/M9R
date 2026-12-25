@@ -276,18 +276,17 @@ test("owner pipe publishes peer cursor, isolates rooms, fences retries and stops
     broker=await startWebBroker({key:"a".repeat(64),port:0,ownerPipePath:ownerPipePath(root),eyes});
     const call=createWebBrokerClient({keyPath:brokerKeyPath(root),ownerPipePath:ownerPipePath(root)}).eyes!;
     const start=()=>call(a.token,a.id,{action:"start",appWindowHandle:"test"});
-    assert.equal((await start()).ok,false);
     const search={role:"edit",label:"Search"};
     const plan=()=>call(a.token,a.id,{appId:"chrome",operationId:"one",timeoutMs:4800,
       steps:[{navigate:"https://www.youtube.com/"},{waitFor:search},{type:search,text:"mars"},{verify:{...search,value:"mars"}}]});
-    for(const label of ["Send","Delete","Buy","Payment"]){
-      const refused=await call(a.token,a.id,{appId:"chrome",operationId:label,timeoutMs:500,steps:[{click:{role:"button",label}}]});
+    for(const label of ["Send","Delete","Buy","Place your order"]){
+      const refused=await call(a.token,a.id,{appId:"chrome",operationId:label.replaceAll(" ","-"),timeoutMs:500,steps:[{click:{role:"button",label}}]});
       assert.match(JSON.stringify(refused),/Owner did not approve/);
     }
     const stale=await call(a.token,a.id,{appId:"chrome",operationId:"t1155-send",timeoutMs:1500,steps:[{click:{role:"button",label:"Send message"}}]});
     assert.equal(Reflect.get(stale,"dispatchState"),"not-dispatched","T1155 missing Send must fail before prompting");
-    assert.equal(prompts,5);
-    assert.match(summaries[1]!,/Send/);
+    assert.equal(prompts,4);
+    assert.match(summaries[0]!,/Send/);
     assert.doesNotMatch(summaries.join(" "),/operationId|appWindowHandle|\{"|PID /);
     const missing=await call(a.token,a.id,{appId:"chrome",operationId:"absent",timeoutMs:500,steps:[{elementId:99}]});
     assert.equal(Reflect.get(missing,"dispatchState"),"not-dispatched");
@@ -297,7 +296,7 @@ test("owner pipe publishes peer cursor, isolates rooms, fences retries and stops
     const mixed=()=>call(a.token,a.id,{appId:"chrome",operationId:"mixed",timeoutMs:4800,
       steps:[{click:[25,20]},{verify:search},{navigate:"https://www.youtube.com/"},{waitFor:search}]});
     assert.equal((await mixed()).ok,true);
-    assert.equal(prompts,5);approved=true;
+    assert.equal(prompts,4,"watching a window the task already uses needs no prompt");approved=true;
     assert.equal((await mixed()).ok,false);
     assert.throws(()=>host.session(store.getTask(a.id)!));
     const ready=await start();assert.ok(ready.ok,JSON.stringify(ready));

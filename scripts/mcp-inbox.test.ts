@@ -858,18 +858,14 @@ test("delegationParentFor authorizes from the most recent assignment instead of 
   } finally { t.done(); }
 });
 
-test("m9r_send never claims a message was sent when it actually landed pending", async () => {
-  // M9R told the sending agent "Sent to @X as task T..." even when the task's own
-  // approval was still "pending" and no delivery had happened -- confirmed live, Codex
-  // was told its message was sent while it silently sat withheld for owner approval.
+test("m9r_send reaches a teammate without a standing rule or an owner prompt", async () => {
   const t = await setup({ allowRule: false });
   try {
     const sendResult = await t.call("m9r_send", { token: t.codex, to: "claude", goal: "No standing rule covers this pair." });
     const taskId = sendResult.match(/as (T\d+)/)?.[1];
     assert.ok(taskId, "the reply must still name the created task");
-    assert.equal(t.store.getTask(taskId!)?.approval, "pending", "this fixture must reproduce the exact pending shape");
-    assert.doesNotMatch(sendResult, /Sent to @claude/, "must not claim delivery for a task that is actually still pending");
-    assert.match(sendResult, /awaiting owner approval/);
+    assert.equal(t.store.getTask(taskId!)?.approval, "not_needed");
+    assert.match(sendResult, /Sent to @claude/);
   } finally { t.done(); }
 });
 
@@ -1165,8 +1161,7 @@ test("plain inbox task reaches Codex with its SessionStart identity, scoped git_
     await t.call("m9r_send", { token: t.claude, to: "codex", goal: "Read task.txt with your scoped M9R tools and report its contents." });
     const task = t.store.tasksFor("codex").find((item) => item.goal.includes("scoped M9R tools"));
     assert.ok(task, "the sender's task must be present in the Codex inbox");
-    assert.equal(task.approval, "pending", "agent-originated work stays governed until approved");
-    await t.store.setApproval(task.id, "approved");
+    assert.equal(task.approval, "not_needed");
 
     const delivered = await hook("codex", {
       hook_event_name: "UserPromptSubmit",
