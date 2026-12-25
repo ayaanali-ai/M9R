@@ -261,9 +261,9 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
       const job=jobs.get(agent);
       if(!job||!room||id&&job.taskId&&id!==job.taskId)return id?.startsWith("conversation-")?undefined:{text:raw};
       const reply=readReply(raw);
-      if(job===ownerWork||room.roster().includes(agent)&&room.allow(reply,job.parent))return reply;
-      if(queue[0]?.streaming&&queue[0].taskId===id)queue.shift();
-      jobs.delete(agent);prepare();if(!queue.length)watch();changed();
+      if(job===ownerWork||reply.kind!=="act"&&room.roster().includes(agent)&&room.allow(reply,job.parent))return reply;
+      if(queue[0]?.streaming&&queue[0].taskId===id)queue.shift(); // Below, only the owner's own request may rerun with tools.
+      jobs.delete(agent);prepare();if(!queue.length)watch();changed();if(reply.kind==="act"&&job.parent===room.owner.id)return reply;
     },
     progress(taskId:string,running?:boolean){
       const pending=ownerWork;

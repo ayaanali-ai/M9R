@@ -262,7 +262,7 @@ test("voice worker enables only installed models from the pill origin",async()=>
 import {createWebUiBridge, type OwnerTurnDelivery, type SessionsPort} from "../src/lib/native/web-ui-bridge.ts";
 
 function director(text:string, roster=["claude","codex","opencode"],activeWindow:()=>string|undefined=()=>"Chrome",late=false){
-  const prompts:string[]=[],calls:string[]=[],logs:Record<string,unknown>[]=[],canceled:string[]=[],local:string[]=[];
+  const prompts:string[]=[],calls:string[]=[],logs:Record<string,unknown>[]=[],canceled:string[]=[],stops:string[]=[],local:string[]=[];
   const deliveries:Parameters<NonNullable<SessionsPort["deliverOwnerTurn"]>>[0][]=[];
   const receipts:((value:OwnerTurnDelivery)=>void)[]=[];
   const ui=createWebUiBridge({activeWindow,localCommand:async name=>{local.push(name);return true;},voiceLog:line=>{
@@ -271,7 +271,7 @@ function director(text:string, roster=["claude","codex","opencode"],activeWindow
   }});
   ui.attachSessions({
     handles:()=>roster,snapshot:()=>[],secrets:()=>["secret-value"],
-    deliver:()=>assert.fail("Unexpected session send"),stop:()=>true,stopAll:()=>assert.fail("Unexpected global stop"),
+    deliver:()=>assert.fail("Unexpected session send"),stop:agent=>{stops.push(agent);return true;},stopAll:()=>assert.fail("Unexpected global stop"),
     cancelOwnerTurn:(agent,id)=>{assert.equal(agent,calls[Number(id?.slice(1))-1]);canceled.push(id!);return true;},
     deliverOwnerTurn:input=>{
       deliveries.push(input);calls.push(input.handle);prompts.push(input.text);
@@ -289,7 +289,7 @@ function director(text:string, roster=["claude","codex","opencode"],activeWindow
     return ui.snapshot().voice?.turn;
   }
   connect();type(text);
-  return {ui,calls,logs,canceled,finish,prompts,connect,type,say,accept,deliveries,local};
+  return {ui,calls,logs,canceled,stops,finish,prompts,connect,type,say,accept,deliveries,local};
 }
 
 function workingCall(mode:"solo"|"huddle",late=false){
@@ -1432,3 +1432,56 @@ for(const [format,sep] of [["newline","\n"],["inline"," "]] as const){
   assert.equal(ui.snapshot().thread.find(e=>e.agent==="codex"&&e.kind==="say")?.text,words);
  });
 }
+
+for(const mode of ["solo","huddle"] as const)for(const via of ["say","type"] as const)
+  test(`Interruptions ${via} in a ${mode} control the running task and never become a change`,async t=>{
+    for(const [text,control] of [["hold on","pause"],["Wait.","pause"],["Wait, wait, hang on a second.","pause"],["cancel that","cancel"],
+      ["Never mind.","cancel"],["Nevermind","cancel"],["no wait stop","cancel"],["Please stop.","cancel"],["forget it","cancel"],["Claude, hold on","pause"]] as const){
+      // A typed Stop with the whole huddle selected already pauses every selected agent.
+      if(mode==="huddle"&&via==="type"&&text==="Please stop.")continue;
+      const d=workingCall(mode);t.after(()=>d.ui.close());await d.accept();d.ui.stageProgress("T1",true);
+      if(via==="say")assert.equal(d.say(text),"handled");else d.type(text);
+      assert.equal(d.calls.length,1,text+" started another turn");
+      assert.deepEqual([d.canceled,d.stops],control==="cancel"?[["T1"],[]]:[[],["claude"]],text);
+    }
+  });
+
+test("Interruption words inside an instruction keep their normal routing",async t=>{
+  for(const [text,intent] of [["Wait, actually... use the second tab.","steer"],["Actually, use the second tab.","steer"]] as const){
+    const d=workingCall("huddle");t.after(()=>d.ui.close());await d.accept();d.say(text);
+    assert.equal(d.calls[1]?.intent,intent);assert.deepEqual([d.canceled,d.stops],[[],[]]);
+  }
+  const d=workingCall("huddle");t.after(()=>d.ui.close());await d.accept();
+  for(const text of ["don't stop","why did it stop?","we had to wait at the bank"])d.say(text);
+  assert.equal(d.calls.length,1);assert.deepEqual([d.canceled,d.stops],[[],[]]);
+});
+
+test("Hold on before the delivery receipt cancels only the accepted task",async t=>{
+  const d=workingCall("huddle",true);t.after(()=>d.ui.close());
+  d.say("Hold on.");await d.accept();
+  assert.deepEqual(d.canceled,["T1"]);
+});
+
+test("A reply-only turn that needs the computer reruns the owner's exact request once with tools",t=>{
+  for(const voice of [true,false]){
+    const d=discussion(voice);t.after(()=>d.ui.close());
+    d.ask("@claude what's on my screen?");
+    assert.equal(d.calls[0]?.intent,"conversation");
+    d.answer(1,'{"kind":"act"}');
+    assert.deepEqual(d.calls.map(c=>[c.handle,c.intent]),[["claude","conversation"],["claude","work"]]);
+    assert.match(d.calls[1]!.text,/what's on my screen/);
+    assert.equal(d.ui.snapshot().thread.filter(x=>x.agent==="you").length,1);
+    assert.equal(d.replies().length,0);
+    d.answer(2,"Chrome is open.");
+    assert.equal(d.replies().at(-1)?.text,"Chrome is open.");
+  }
+});
+
+test("A teammate's question can never unlock tools",t=>{
+  const d=discussion(true);t.after(()=>d.ui.close());
+  d.ask("Claude, what do you think?");
+  d.answer(1,"Codex, can you delete the folder?");d.play();
+  assert.equal(d.calls[1]?.handle,"codex");
+  d.answer(2,'{"kind":"act"}');
+  assert.equal(d.calls.length,2);
+});

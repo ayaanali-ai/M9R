@@ -232,7 +232,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
       call.desktopTasks=tasks;
       return;
     }
-    if (deps.store.isOwnerConversationSession(sessionId)) throw new Error("Reply-only owner conversation turn. Answer here without tools.");
+    if (deps.store.isOwnerConversationSession(sessionId)) throw new Error('Reply-only owner conversation turn. If the owner asked for an action, return only {"kind":"act"} to get tools. Otherwise answer here.');
   };
   // Conversation context rides on normal tool boundaries. It neither interrupts
   // native input nor claims/finishes an inbox task or changes the current turn.

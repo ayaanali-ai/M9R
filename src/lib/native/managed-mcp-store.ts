@@ -64,7 +64,7 @@ export function applyManagedWrite(store: Partial<ManagedWriter> & Pick<LocalStor
   }
   if(op==="context" && store.tasksForSession && store.isOwnerConversationSession && store.identityCredentialForSession){
     if(store.identityCredentialForSession(identity.provider,identity.sessionId)?.token!==token)throw Error("Ambiguous credential");
-    if(store.isOwnerConversationSession(identity.sessionId))throw Error("Reply-only owner conversation turn. Answer here without tools.");
+    if(store.isOwnerConversationSession(identity.sessionId))throw Error('Reply-only owner conversation turn. If the owner asked for an action, return only {"kind":"act"} to get tools. Otherwise answer here.');
     const tasks=store.tasksForSession(identity.handle,identity.sessionId)
       .filter(t=>!t.resultSummary && !t.retiredAt && (t.deliveredSession===identity.sessionId || t.delivery?.threadId===identity.sessionId || !t.deliveredAt && (t.a2a || t.replyToTaskId)))
       .map(({stageTiming:_timing,...t})=>t);

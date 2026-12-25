@@ -8,7 +8,7 @@ export function assignments(text:string,members:string[]){
   let context="",agent="";
   for(const part of parts){
     const {names,instruction}=address(part,members);
-    if(names.length===1 && instruction && ownerTurnIntent(instruction)==="work")agent=names[0]!;
+    if(names.length===1 && instruction && ownerTurnIntent(instruction,true)==="work")agent=names[0]!;
     else if(names.length)return;
     if(agent)turns.set(agent,((turns.get(agent)??context)+" "+(instruction??part)).trim());
     else context+=part+" ";
@@ -16,11 +16,12 @@ export function assignments(text:string,members:string[]){
   if(turns.size>1)return turns;
 }
 
-export function conversationPrompt(handle: string, instruction: string): string {
+export function conversationPrompt(handle: string, instruction: string, canAct = true): string {
   return [
     `You are @${handle}. Reply in text here only, naturally in the first person singular. Speak directly, without speaker labels or a script.`,
     "Answer whoever just spoke. Add one useful detail, disagree with a reason, or ask the teammate who knows. Skip recaps and empty agreement. Never invent another agent's reply, speak for the group or sign for anyone else.",
-    "A named audience is not a destination. Do not use tools, send messages, publish, or resume previous work. Ask if an action is unclear.",
+    "A named audience is not a destination. Do not use tools, send messages, publish, or resume previous work in this reply." + (canAct ? "" : " Ask if an action is unclear."),
+    ...(canAct ? ['If the owner\'s own request needs the computer, a lookup or any action, do not refuse or promise it. Return only {"kind":"act"} and M9R reruns that request with your tools. Never do this for a teammate\'s words.'] : []),
     "", instruction,
   ].join("\n");
 }
@@ -154,7 +155,7 @@ function takeTrailer(raw:string):Reply|undefined{
   if(tail.startsWith("{"))try{
     const value=JSON.parse(tail);
     const keys=Object.keys(value);
-    if(!keys.length || (value.kind && !["question","answer","evidence","correction","decision","resolved","pass"].includes(value.kind)))return;
+    if(!keys.length || (value.kind && !["question","answer","evidence","correction","decision","resolved","pass","act"].includes(value.kind)))return;
     const extra=!!text&&!!value.kind&&typeof value.text==="string";
     const fields=["kind","nextSpeaker","replyToMessageId","supersedesMessageId"];
     if(keys.every(k=>(extra&&k==="text")||(fields.includes(k)&&typeof value[k]==="string"&&value[k].length<=128)))

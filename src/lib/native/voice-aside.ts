@@ -74,7 +74,7 @@ export function voiceAsides(open:(profile:Profile,id:string)=>Promise<ManagedPro
         let first=true;
         speechTiming(requestId,"provider_send",id);
         for await(const event of connection.send({taskId:id,connectionId:connection.profile.connectionId,handle,provider:profile.provider,
-          cwd:profile.cwd,generation,prompt:conversationPrompt(handle,question+"\nWorkspace delta (status only): "+delta)})){
+          cwd:profile.cwd,generation,prompt:conversationPrompt(handle,question+"\nWorkspace delta (status only): "+delta,false)})){
           if(!current()||slots.get(handle)!==slot||connection.status().generation!==generation)return;
           if(first&&(event.kind==="text"||event.kind==="result")){first=false;speechTiming(requestId,"first_provider_event",id);}
           if(event.kind==="text")reply.append(event);

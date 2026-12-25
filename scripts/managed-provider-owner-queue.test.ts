@@ -2207,3 +2207,39 @@ test("request stop interrupts sibling turns and fences deferred peer work",async
     assert.equal(gates.flatMap(g=>g.sent).length,2);
   }finally{gates.forEach(g=>g.release());await owner.shutdown();store.close();rmSync(root,{recursive:true,force:true});}
 });
+
+test("a question that needs tools reruns as real work, then hold on pauses it and continue resumes it",async()=>{
+  const root=mkdtempSync(join(tmpdir(),"m9r-act-")),store=createLocalStore(root),ui=createWebUiBridge({voiceLog:()=>{}});
+  const prompts:string[]=[],replyOnly:boolean[]=[];let release=()=>{};
+  const owner=createManagedProviderOwner({storeRoot:root,repoRoot:root,brokerPort:0,store,env:{},onEvent:ui.onSessionEvent,
+    agents:[{handle:"codex",provider:"codex",folder:root}],
+    createConnection(profile){
+      const {connection}=gatedConnection(profile);
+      connection.send=async function*(task){
+        prompts.push(task.prompt);replyOnly.push(store.isOwnerConversationSession(owner.sessionIdOf("codex")!));
+        yield {kind:"accepted"};
+        if(prompts.length===1){yield {kind:"result",text:'{"kind":"act"}',isError:false};return;}
+        await new Promise<void>(resolve=>{release=resolve;});
+        yield {kind:"result",text:"done",isError:false};
+      };
+      connection.interrupt=connection.pause=connection.cancel=async()=>release();
+      return connection;
+    }});
+  ui.attachSessions(owner);
+  const say=(text:string)=>ui.handleExtensionMessage({type:"ui-command",text,context:{}});
+  try{
+    say("@codex what's on my screen?");
+    await waitForOwnerTurn(()=>prompts.length===2&&!!owner.snapshot()[0]?.activeTaskId);
+    assert.deepEqual(replyOnly,[true,false]);
+    assert.match(prompts[0]!,/"kind":"act"/);
+    assert.match(prompts[1]!,/what's on my screen/);
+    const id=owner.snapshot()[0]!.activeTaskId!;
+    assert.match(id,/^T\d+$/);
+    say("hold on");
+    await waitForOwnerTurn(()=>store.getTask(id)?.receipt?.state==="paused"&&!owner.snapshot()[0]?.activeTaskId);
+    assert.equal(prompts.length,2);
+    say("@codex continue");
+    await waitForOwnerTurn(()=>prompts.length===3);
+    assert.match(prompts[2]!,/what's on my screen/);
+  }finally{release();ui.close();await owner.shutdown();rmSync(root,{recursive:true,force:true});}
+});

@@ -4,6 +4,36 @@ Read this at the start of every session; update it before ending every session.
 
 ## Current state
 
+### Audit follow-up: .m9r lockdown, tools by default, interruptions, 2026-12-25 (Pass 1, on top of d9430006)
+
+Audit reports, rollback note and permission undo steps: `C:\RunLeak\m9r-audit-2026-12-25`.
+
+1. Root cause (`file:line` and wrong assumption)
+
+- `logical-task-context.ts:81` returned "conversation" for any wording it did not know, and `mcp-server.ts:235` then refused every tool with no way back.
+- `web-ui-bridge.ts:1016` only knew exact "stop/cancel (task)". `:1130` dropped other unaddressed speech, including "hold on" and "never mind". A bare "pause" runs `pauseAll(true)`, which cancels, so holds now pause each agent by name.
+- `~/.m9r` let CodexSandboxUsers read the update signing key, state and tokens. Codex rewrites that group's entry on every sandbox start, which erases a deny on the group. The deny is therefore on the CodexSandboxOffline and CodexSandboxOnline accounts. If Codex recreates those accounts, reapply it.
+- Fallback rule: the drop from 0c10089d stays for background talk (tests 8B ambient and T1100). The reply-only turn from 5c0c595d stays for chat, and an agent can now return `{"kind":"act"}` to rerun the owner's own request once with tools. A teammate's words cannot trigger it.
+
+2. Files changed + net lines added/deleted (`git diff --stat`)
+
+Before this entry: 10 files, +180/-25, seven source and three test files. No UI, cursor, overlay, voice playback or drawing files.
+
+3. New regression test name + proof it failed before the fix
+
+- voice.test.ts: "Interruptions ..." (4 variants), "Hold on before the delivery receipt ...", "A reply-only turn that needs the computer ...". logical-task-context.test.ts: "normal and indirect requests keep tools by default", "speech near a running task ...". All 8 failed before the fix.
+- managed-provider-owner-queue.test.ts: "a question that needs tools reruns as real work, then hold on pauses it and continue resumes it". Written after the first fix. It exposed the hold that canceled work.
+
+4. Exact commands run + exact pass/fail/skip counts
+
+- `node --import ./scripts/register-alias.mjs --test scripts/<name>.test.ts` over 30 files that touch these modules: 652 passed, 3 failed, 0 skipped. native-identity (retired) not run.
+- The 3 failures are identical on an untouched copy of d9430006: native-dispatch-contract "stage app guidance ...", provider-start-retry "a provider whose service was too slow ...", mcp-inbox "world and reflex tools bind ..." (expects 2000 ms, code sends 15000).
+- `npx tsc --noEmit -p .`, `npm run check:guardrails`, `npm run lint:floating-promises` passed. ESLint on the 10 files: 0 errors, 8 warnings. Full suite, cargo and pill checks not run.
+
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
+
+Routing and interruptions: dev-tested, not installed. The .m9r lockdown is live and was verified from inside the Codex sandbox.
+
 ### Cut 9 phases 1–5 on main, 2026-12-24
 
 1. Root cause (`file:line` and wrong assumption)

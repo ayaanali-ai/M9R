@@ -227,3 +227,17 @@ test("legacy Codex thread selectors cannot resume a provider and MCP keeps inter
     assert.equal(env.M9R_PROVIDER_SESSION_ID, undefined);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test("normal and indirect requests keep tools by default", () => {
+  for (const text of ["put on some music", "book a table", "do it", "yes", "log in to github", "maximize this", "Notepad, please",
+    "order an Uber", "email Sam that I'm late", "reply to Sam saying yes", "fill in the form", "rename this file", "undo that",
+    "next song", "pull up my calendar", "somebody open Paint", "how about you open Chrome", "I need the Q3 report in Excel",
+    "tell Sam I'm running late"]) assert.equal(ownerTurnIntent(text), "work", text);
+  for (const text of ["hello", "Thanks!", "good morning", "okay", "Sounds good.", "I think Friday is risky", "is it ready?",
+    "tell me a joke", "hold on", "never mind"]) assert.equal(ownerTurnIntent(text), "conversation", text);
+});
+
+test("speech near a running task only counts as work when it is an explicit request", () => {
+  for (const text of ["background noise", "that looks great", "dinner at seven", "do it"]) assert.equal(ownerTurnIntent(text, true), "conversation", text);
+  for (const text of ["put on some music", "book a table", "open Notepad"]) assert.equal(ownerTurnIntent(text, true), "work", text);
+});

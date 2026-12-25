@@ -51,8 +51,34 @@ export function ownerInstruction(text: string): string {
   return directiveText(text).replace(/^(?:(?:and|&)\s+@[\w.-]+[\s,:]*)+/i, "");
 }
 
-/** Local routing handles explicit work and control phrases before questions. */
-export function ownerTurnIntent(text: string): OwnerTurnIntent {
+const filler = "no|nope|oh|uh|um|hey|ok|okay|please|actually|just|sorry|now";
+const hold = "(?:wait|hold on|hold up|hang on)(?: (?:a|one) (?:sec|second|moment|minute))?";
+const drop = "(?:stop|cancel|abort|never ?mind|forget)(?: (?:that|it|this|(?:the |this |current )*task))?";
+const controlOnly = new RegExp(`^(?:(?:${filler}|${hold}|${drop})(?: |$))+$`);
+
+/** Matches only when the whole message is an interruption. Any other word leaves it an ordinary instruction. */
+export function ownerInterruption(text: string): "pause" | "cancel" | undefined {
+  const words = text.toLowerCase().replace(/[^a-z'\s]+/g, " ").replace(/\s+/g, " ").trim();
+  if (text.includes("?") || !controlOnly.test(words)) return;
+  return new RegExp(`\\b${drop}`).test(words) ? "cancel" : new RegExp(`\\b${hold}`).test(words) ? "pause" : undefined;
+}
+
+// Positive evidence of chat. Anything else keeps its tools. A misread chat turn can still
+// ask for them with {"kind":"act"}, so this picks a reply format and never a permission.
+function isChat(body: string): boolean {
+  if (/^(?:how|what) about you\b|^why (?:don't|not) you\b/i.test(body)) return false;
+  return !/[a-z0-9]/i.test(body) || !!ownerInterruption(body)
+    || /\?\s*$/.test(body) && !/\b(?:can|could|would|will) (?:you|we|someone|somebody)\b/i.test(body)
+    || /^(?:(?:actually|no|nope|and|but|so|well|instead)[,\s]+)*(?:who|what|when|where|why|how|which|whose|is|are|am|was|were|do (?:you|we|i|they)|does|did|has|have (?:you|we|i|they)|should)\b/i.test(body)
+    || /^(?:(?:can|could|would|will) you )?(?:please )?(?:explain|describe|tell (?:me|us)|say|talk|discuss|debate|chat|hear me)\b/i.test(body)
+    || /^let's (?:talk|discuss|debate|chat|play)\b/i.test(body)
+    || /^(?:hi|hey|hello|hiya|yo|good (?:morning|afternoon|evening|night|job|work)|thanks|thank you|cheers|bye|goodbye|cool|nice|great|awesome|perfect|sounds good|got it|okay|ok|yeah|right|sure thing|welcome|congrats|haha|lol|wow)\b/i.test(body)
+    || /^(?:i(?:'m| am| was| think| thought| agree| disagree| love| like| guess| feel| heard| mean)|that(?:'s| is| was| looks| sounds)?|this (?:is|looks)|it(?:'s| is| looks)|you(?:'re| are)|we(?:'re| are)|they(?:'re| are)?|correction)\b/i.test(body);
+}
+
+/** Local routing handles explicit work and control phrases before questions. `ambient` is speech or text that lands on a
+ * running task: background talk must not replace that task, so it needs an explicit request to count as work. */
+export function ownerTurnIntent(text: string, ambient = false): OwnerTurnIntent {
   // An affirmative lead-in can introduce a command or a question.
   // Remove it before applying the existing intent rules to the instruction.
   const body = ownerInstruction(text)
@@ -76,9 +102,9 @@ export function ownerTurnIntent(text: string): OwnerTurnIntent {
     : /[.!?;]\s+|\s+(?:and|then|also|next)\s+/i);
   for (const clause of clauses) {
     const request = clause.replace(/^(?:(?:on (?:my |the )?(?:wallpaper|desktop|screen),?|now|also|then|next|please|go ahead and|go and|(?:can|could|would|will) you(?: help me)?|i(?:'d| would)? (?:like|want|need)(?: you)? to|we (?:need|have) to)\s+)*/i, "");
-    if (/^(?:work together|work on|implement|improve|refactor|debug|troubleshoot|finish|research|investigate|audit|look (?:at|up|into)|find|open|launch|search|check|review|compare|verify|inspect|read|go|click|type|copy|paste|save|create|edit|update|change|fix|run|build|install|make|write|prepare|sort|move|add|remove|download|play|take|stop|pause|send|switch|set|turn|start|show me|use|calculate|compute|close|delete|scroll|press|draw|circle|highlight|render|sketch|annotate|clear|erase|drag|navigate|publish|post|upload)\b/i.test(request)) return "work";
+    if (/^(?:work together|work on|implement|improve|refactor|debug|troubleshoot|finish|research|investigate|audit|look (?:at|up|into)|find|open|launch|search|check|review|compare|verify|inspect|read|go|click|type|copy|paste|save|create|edit|update|change|fix|run|build|install|make|write|prepare|sort|move|add|remove|download|play|take|stop|pause|send|switch|set|turn|start|show me|use|calculate|compute|close|delete|scroll|press|draw|circle|highlight|render|sketch|annotate|clear|erase|drag|navigate|publish|post|upload|put|book|order|log|sign in|maximize|minimize|email|message|reply|rename|fill|zoom|mute|unmute|undo|redo|pull up|bring up)\b/i.test(request)) return "work";
   }
-  return "conversation";
+  return ambient || isChat(body) ? "conversation" : "work";
 }
 
 export function nextLogicalTaskContext(task: Task, previous?: Task, continuation = false): LogicalTaskContext {

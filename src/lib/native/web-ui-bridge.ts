@@ -1,4 +1,5 @@
 import { createVoiceFloor, type VoiceSnapshot } from "./voice-floor";
+import { address } from "./conversation-reply";
 import { workspaceAnnotations, type Cue } from "./workspace-annotations";
 import { notchPulse, type CursorEmergence } from "./cursor-notch-spawn";
 import { ownerWorkflowExecution } from "./owner-workflow";
@@ -25,7 +26,7 @@ import type { ManagedProviderModelApply } from "./managed-provider-contract";
 import type { ProviderModelSelection } from "./provider-model-core";
 import type { ProviderModelUiState } from "./provider-model-picker";
 import { isOwnerWorkMode, type OwnerWorkMode } from "./owner-work-mode";
-import { ownerInstruction, ownerTurnIntent, type OwnerTurnIntent } from "./logical-task-context";
+import { ownerInstruction, ownerInterruption, ownerTurnIntent, type OwnerTurnIntent } from "./logical-task-context";
 
 // ---------------------------------------------------------------------------------------------------------------
 // Plain-words narration
@@ -935,6 +936,12 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
           const raw = event.text.trim();
           const reply=floor.reply(event.handle,event.sourceTaskId??event.completedTaskId,raw);
           if(!reply){clearTimeout(liveSay.get(runKey)?.flushTimer);liveSay.delete(runKey);return;}
+          if(reply.kind==="act"){
+            liveSay.delete(runKey);
+            if(!asked||floor.active()?.agent===event.handle)system("That needs a tool. Ask again when the current task finishes.",event.handle);
+            else command({type:"ui-command",text:`@${event.handle} ${asked.text}`,context:asked.context},false,asked.line);
+            return;
+          }
           const {text}=reply;
           const completedTaskId = event.completedTaskId && /^T[0-9]{1,12}$/.test(event.completedTaskId) ? event.completedTaskId : undefined;
           const streamed = liveSay.get(runKey);
@@ -982,7 +989,10 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
     const agent=taskId && sessions?.snapshot().find(s=>s.activeTaskId===taskId)?.handle;
     return agent?{agent,taskId}:undefined;
   }
-  function command(message: Extract<UiInbound, { type: "ui-command" }>, unaddressedSpeech=false): void {
+  // The latest reply-only owner request, kept so an agent that needs tools can rerun it unchanged.
+  let asked:{text:string;context:UiCommand["context"];line:UiThreadEntry}|undefined;
+  type UiCommand=Extract<UiInbound, { type: "ui-command" }>;
+  function command(message: UiCommand, unaddressedSpeech=false, rerun?:UiThreadEntry): void {
     if (message.requestId) {
       if (sessions?.hasOwnerTurnRequest?.(message.requestId)) return;
       const at = now();
@@ -1008,19 +1018,33 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
     const follow=active && (!mentioned.length || (mentioned.length===1 && mentioned[0]===active.agent))?active:undefined;
     const text=message.text.trim(), phrase=text.toLowerCase().replace(/[.!]+$/,"").replace(/,\s*/g," ");
     const addressed = floor.instruction(text) || (!typedMentions.length && plainAddress(text,known)?.instruction) || text;
-    const intent = ownerTurnIntent(addressed);
+    const roll = address(text,known); // A bare "Claude and Codex" only opens the floor.
+    const intent = rerun ? "work" : roll.names.length && !roll.rest ? "conversation" : ownerTurnIntent(addressed, !!follow);
     const correction=["wrong video","not that one","no the latest","no the latest one","no the newest one"].includes(phrase);
     const recipient=follow?.agent??oneSelected??(lastAddressed.length===1?lastAddressed[0]:known.length===1?known[0]:undefined);
     if(correction && recipient)void options.correctVideo?.(recipient).catch(()=>system("Could not invalidate the corrected routine.",recipient));
     if((follow || options.activeDesktopTask?.()) && !typedMentions.length && floor.runLocal(text))return;
-    if(follow && /^(?:please )?(?:stop|cancel)(?: (?:the |this |current )?task)?$/.test(phrase)){
-      if(floor.active())floor.stopWork();
+    const interruption = rerun ? undefined : ownerInterruption(ownerInstruction(addressed));
+    if(follow && interruption){
+      // A task without its receipt has nothing to resume yet, so holding it withdraws it.
+      if(interruption==="pause" && follow.taskId)command({...message,text:`@${follow.agent} pause`,requestId:undefined});
+      else if(floor.active())floor.stopWork();
       else sessions?.cancelOwnerTurn?.(follow.agent,follow.taskId);
       return;
     }
+    if(interruption && !isStopCommand(text)){
+      const busy=known.filter(h=>(!mentioned.length||everyone||mentioned.includes(h))
+        && (h===active?.agent||sessions?.snapshot().some(s=>s.handle===h&&s.activeTaskId)));
+      // Hold each agent by name. A bare "pause" cancels every request and could not continue.
+      const held=mentioned.length||interruption==="pause"?busy.map(h=>`@${h} ${interruption}`):[interruption];
+      if(busy.length && !held.includes(text)){
+        for(const line of held)command({...message,text:line,requestId:undefined});
+        return;
+      }
+    }
     const addition=/^(?:also|and|plus)\s+(.+)$/.exec(phrase)?.[1];
     if(follow?.taskId && sessions?.deliverOwnerTurn && !typedMentions.length &&
-      (correction || addition && (ownerTurnIntent(addition)!=="conversation" || addition.startsWith("put it in ")) || intent==="steer" && !/\btask T\d+/i.test(text))){
+      (correction || addition && (ownerTurnIntent(addition,true)!=="conversation" || addition.startsWith("put it in ")) || intent==="steer" && !/\btask T\d+/i.test(text))){
       const {agent,taskId}=follow;
       push({kind:"say",agent:"you",provider:"you",to:agent,text});
       void Promise.resolve(sessions.deliverOwnerTurn({handle:agent,text:floor.prompt(text,agent),expectedTaskId:taskId,
@@ -1143,7 +1167,7 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
     const selection=!cancel ? floor.participants(message.text,selected,known,intent!=="conversation") : undefined;
     const party=selection?.active;
     if(party)targets=party;
-    const ownerLine=cancel?undefined:push({ kind: "say", agent: "you", provider: "you", to: targets.join(",") || undefined, text: message.text });
+    const ownerLine=cancel?undefined:rerun??push({ kind: "say", agent: "you", provider: "you", to: targets.join(",") || undefined, text: message.text });
     for (const handle of unknown) {
       system(`There is no agent called @${handle} here. ${known.length ? `You can talk to ${known.map((h) => `@${h}`).join(", ")}.` : "No agents are set up."} Add more in agents.json in your M9R folder.`);
     }
@@ -1204,6 +1228,7 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
     const port=sessions;
     const group=selection??(intent==="conversation"&&port?.deliverOwnerTurn?{active:targets,addressed:true,discussion:false}:undefined);
     if(group && ownerLine){
+      asked=intent==="conversation"?{text:replyText,context:message.context,line:ownerLine}:undefined;
       if(!port?.deliverOwnerTurn){system("Huddle delivery is unavailable.");return;}
       const initial=intent==="conversation"?replyText:composeAgentMessage(message.text,message.context,targets,targets[0]!,known);
       floor.start(group,initial,async(handle,text,accepted,followup,current)=>{
@@ -1354,7 +1379,7 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
       const agent=activeDesktop()?.agent;
       if(body.user===false && agent && typeof body.transcript==="string" && body.transcript.trim()){
         const text=body.transcript.trim();
-        const recipients=floor.duringWork(text,ownerTurnIntent(text)==="conversation"?agent:undefined);
+        const recipients=floor.duringWork(text,ownerTurnIntent(text,true)==="conversation"?agent:undefined);
         command({type:"ui-command",text,context:{},requestId:speechId(body.utteranceId),recipients:recipients??[agent]},!recipients);
         return "handled" as const;
       }
