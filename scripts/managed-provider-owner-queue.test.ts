@@ -2204,6 +2204,43 @@ test("request stop interrupts sibling turns and fences deferred peer work",async
   }finally{gates.forEach(g=>g.release());await owner.shutdown();store.close();rmSync(root,{recursive:true,force:true});}
 });
 
+test("11A a busy voice question can request work without tools, repetition or canceling the edit",async()=>{
+  const root=mkdtempSync(join(tmpdir(),"m9r-busy-act-")),store=createLocalStore(root),ui=createWebUiBridge({voiceLog:()=>{}});
+  let desktop:ReturnType<typeof gatedConnection>|undefined,asidePrompt="";
+  const owner=createManagedProviderOwner({storeRoot:root,repoRoot:root,brokerPort:0,store,env:{},onEvent:ui.onSessionEvent,
+    agents:[{handle:"codex",provider:"codex",folder:root}],
+    createConnection(profile,context){
+      const peer=gatedConnection(profile);
+      if(context.token){desktop=peer;return peer.connection;}
+      peer.connection.send=async function*(turn){
+        asidePrompt=turn.prompt;
+        yield {kind:"result",text:'{"kind":"act"}',isError:false};
+      };
+      return peer.connection;
+    }});
+  ui.attachSessions(owner);
+  try{
+    ui.voice({mode:"solo",members:["codex"]});
+    ui.handleExtensionMessage({type:"ui-command",text:"Codex, edit the draft.",context:{}});
+    await waitForOwnerTurn(()=>!!desktop?.sent.length);
+    const first=desktop!.sent[0]!.taskId;
+    const request={type:"ui-command" as const,text:"Codex, what's on my screen?",requestId:"voice-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",context:{}};
+    ui.handleExtensionMessage(request);
+    await waitForOwnerTurn(()=>!!asidePrompt);
+    assert.match(asidePrompt,/"kind":"act"/);
+    await waitForOwnerTurn(()=>store.snapshot().tasks.length===2);
+    ui.handleExtensionMessage(request);
+    assert.equal(desktop!.sent.length,1);
+    assert.equal(owner.snapshot()[0]?.activeTaskId,first);
+    desktop!.release();
+    await waitForOwnerTurn(()=>desktop!.sent.length===2);
+    assert.match(desktop!.sent[1]!.prompt,/what's on my screen/);
+    assert.equal(store.getTask(desktop!.sent[1]!.taskId)?.ownerRequestId,request.requestId);
+    assert.notEqual(store.getTask(first)?.receipt?.state,"canceled");
+    assert.equal(store.snapshot().tasks.length,2);
+    assert.equal(ui.snapshot().thread.filter(m=>m.agent==="you").length,2);
+  }finally{desktop?.release();ui.close();await owner.shutdown();store.close();rmSync(root,{recursive:true,force:true});}
+});
 test("a question that needs tools reruns as real work, then hold on pauses it and continue resumes it",async()=>{
   const root=mkdtempSync(join(tmpdir(),"m9r-act-")),store=createLocalStore(root),ui=createWebUiBridge({voiceLog:()=>{}});
   const prompts:string[]=[],replyOnly:boolean[]=[];let release=()=>{};

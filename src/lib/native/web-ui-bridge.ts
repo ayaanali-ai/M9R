@@ -1,5 +1,5 @@
 import { createVoiceFloor, type VoiceSnapshot } from "./voice-floor";
-import { address } from "./conversation-reply";
+import { address, turnRoute } from "./conversation-reply";
 import { workspaceAnnotations, type Cue } from "./workspace-annotations";
 import { notchPulse, type CursorEmergence } from "./cursor-notch-spawn";
 import { ownerWorkflowExecution } from "./owner-workflow";
@@ -936,12 +936,6 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
           const raw = event.text.trim();
           const reply=floor.reply(event.handle,event.sourceTaskId??event.completedTaskId,raw);
           if(!reply){clearTimeout(liveSay.get(runKey)?.flushTimer);liveSay.delete(runKey);return;}
-          if(reply.kind==="act"){
-            liveSay.delete(runKey);
-            if(!asked||floor.active(event.handle))system("That needs a tool. Ask again when the current task finishes.",event.handle);
-            else command({type:"ui-command",text:`@${event.handle} ${asked.text}`,context:asked.context},false,asked.line);
-            return;
-          }
           const {text}=reply;
           const completedTaskId = event.completedTaskId && /^T[0-9]{1,12}$/.test(event.completedTaskId) ? event.completedTaskId : undefined;
           const streamed = liveSay.get(runKey);
@@ -989,10 +983,8 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
     const agent=taskId && sessions?.snapshot().find(s=>s.activeTaskId===taskId)?.handle;
     return agent?{agent,taskId}:undefined;
   }
-  // The latest reply-only owner request, kept so an agent that needs tools can rerun it unchanged.
-  let asked:{text:string;context:UiCommand["context"];line:UiThreadEntry}|undefined;
   type UiCommand=Extract<UiInbound, { type: "ui-command" }>;
-  function command(message: UiCommand, unaddressedSpeech=false, rerun?:UiThreadEntry): void {
+  function command(message: UiCommand, unaddressedSpeech=false): void {
     if (message.requestId) {
       if (sessions?.hasOwnerTurnRequest?.(message.requestId)) return;
       const at = now();
@@ -1020,12 +1012,16 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
     const active=activeDesktop();
     const follow=assignee?floor.active(assignee)??(active?.agent===assignee?active:undefined):!mentioned.length?active:undefined;
     const addressed = floor.instruction(text) || (!typedMentions.length && plainAddress(text,known)?.instruction) || text;
-    const intent = rerun ? "work" : roll.names.length && !roll.rest ? "conversation" : ownerTurnIntent(addressed, !!follow);
+    const members=floor.snapshot()?.members;
+    const {intent:route,peer}=turnRoute(roll.names.length&&!roll.rest?"":addressed,assignee,members,!!follow);
     const correction=["wrong video","not that one","no the latest","no the latest one","no the newest one"].includes(phrase);
     const recipient=follow?.agent??oneSelected??(lastAddressed.length===1?lastAddressed[0]:known.length===1?known[0]:undefined);
+    // Only an unassigned group correction can open discussion. Keep redirects with the prior owner.
+    const intent=route==="steer"&&members&&!recipient&&!assignee&&selected.length>1
+      && !phrase.split(" ").some(h=>known.includes(h))?"conversation":route;
     if(correction && recipient)void options.correctVideo?.(recipient).catch(()=>system("Could not invalidate the corrected routine.",recipient));
     if((follow || options.activeDesktopTask?.()) && !typedMentions.length && floor.runLocal(text))return;
-    const interruption = rerun ? undefined : ownerInterruption(ownerInstruction(addressed));
+    const interruption = ownerInterruption(ownerInstruction(addressed));
     if(follow && interruption){
       // A task without its receipt has nothing to resume yet, so holding it withdraws it.
       if(interruption==="pause" && follow.taskId)command({...message,text:`@${follow.agent} pause`,requestId:undefined});
@@ -1168,7 +1164,7 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
     const selection=!cancel ? floor.participants(message.text,selected,known,intent!=="conversation") : undefined;
     const party=selection?.active;
     if(party)targets=party;
-    const ownerLine=cancel?undefined:rerun??push({ kind: "say", agent: "you", provider: "you", to: targets.join(",") || undefined, text: message.text });
+    const ownerLine=cancel?undefined:push({ kind: "say", agent: "you", provider: "you", to: targets.join(",") || undefined, text: message.text });
     for (const handle of unknown) {
       system(`There is no agent called @${handle} here. ${known.length ? `You can talk to ${known.map((h) => `@${h}`).join(", ")}.` : "No agents are set up."} Add more in agents.json in your M9R folder.`);
     }
@@ -1229,11 +1225,11 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
     const port=sessions;
     const group=selection??(intent==="conversation"&&port?.deliverOwnerTurn?{active:targets,addressed:true,discussion:false}:undefined);
     if(group && ownerLine){
-      asked=intent==="conversation"?{text:replyText,context:message.context,line:ownerLine}:undefined;
       if(!port?.deliverOwnerTurn){system("Huddle delivery is unavailable.");return;}
-      const initial=intent==="conversation"?replyText:composeAgentMessage(message.text,message.context,targets,targets[0]!,known);
-      floor.start(group,initial,async(handle,text,accepted,followup,current)=>{
-        const conversation=followup||(!selection?.split&&intent==="conversation");
+      const initial=peer?replyText+"\nAsk "+peer+" directly in this call. Say just the question.":replyText;
+      floor.start(group,initial,async(handle,text,accepted,route,current)=>{
+        const conversation=route!=="work",followup=route==="peer";
+        if(!conversation&&!selection?.split)text=composeAgentMessage(message.text,message.context,targets,handle,known);
         if(followup)text+="\nOwner request for this conversation: "+replyText;
         try{
           const prompt=()=>floor.prompt(text,handle,conversation);

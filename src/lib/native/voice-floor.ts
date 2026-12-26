@@ -6,7 +6,7 @@ type Turn={id:string;agent:string;text:string};
 type Queued=Turn & {voiceId:NonNullable<ReturnType<typeof voiceFor>>;taskId?:string;utteranceId?:string;streaming?:boolean};
 const maxTurns=1+4; // owner reply, then at most four passes
 type Pending={agent:string;parent:string;huddle?:string[];ack?:string;stages?:number;taskId?:string;earlyFailure?:string;canceled?:boolean;early?:Map<string,()=>void>};
-type Handoff=(agent:string,text:string,accepted:(id?:string)=>void,followup:boolean,current:()=>boolean)=>Promise<void>;
+type Handoff=(agent:string,text:string,accepted:(id?:string)=>void,route:"owner"|"peer"|"work",current:()=>boolean)=>Promise<void>;
 export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:string)=>void,
   log:(event:string,data:Record<string,unknown>)=>void, activeWindow?:()=>string|undefined, local?:(command:string)=>Promise<boolean>,closeAsides?:()=>void){
   let mode:"off"|"solo"|"huddle"="off";
@@ -19,15 +19,14 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
   let party:string[]|undefined, send:Handoff|undefined;
   const jobs=new Map<string,Pending>();
   const first=()=>jobs.values().next().value;
-  const workByAgent=new Map<string,Pending>();
-  const owns=(job:Pending)=>workByAgent.get(job.agent)===job;
-  const activeWork=(agent?:string)=>agent?workByAgent.get(agent):[...workByAgent.values()].at(-1);
+  const workItems=new Set<Pending>();
+  const activeWork=(agent=[...workItems].at(-1)?.agent)=>[...workItems].find(j=>j.agent===agent);
   let next:{agent:string;parent:string}|undefined;
   let count=0,limit=0,deadline=Infinity,timer:ReturnType<typeof setTimeout>|undefined;
   function watch(){
     clearTimeout(timer);
     const pending=first(), owner=queue[0]??pending;
-    if(!owner)return;
+    if(!owner||!queue.length&&pending&&workItems.has(pending)&&activeWork(pending.agent)!==pending)return;
     timer=setTimeout(()=>{
       if(owner!==(queue[0]??first()))return;
       log("timeout",{agentId:owner.agent,taskId:owner.taskId,phase:queue.length?"playback":"generation"});
@@ -54,7 +53,7 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
     watch();
   }
   function cancelJob(job:Pending){
-    if(owns(job))workByAgent.delete(job.agent);
+    workItems.delete(job);
     job.canceled=true;
     if(job.taskId)cancel(job.agent,job.taskId);
   }
@@ -67,7 +66,7 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
     count=0;
   }
   function endReplies(cancelWork:boolean|string[]=false){
-    for(const job of jobs.values())if(cancelWork===true||(cancelWork&&cancelWork.includes(job.agent))||!owns(job))cancelJob(job);
+    for(const job of jobs.values())if(cancelWork===true||(cancelWork&&cancelWork.includes(job.agent))||!workItems.has(job))cancelJob(job);
     jobs.clear();send=undefined;next=undefined;
   }
   function disconnect(){
@@ -79,7 +78,7 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
   function prepare(){
     if(queue.length>=2||!next)return;
     const busy=jobs.get(next.agent);
-    if(busy&&!owns(busy))return;
+    if(busy&&!workItems.has(busy))return;
     if(busy)jobs.delete(next.agent);
     const {agent,parent}=next;next=undefined;
     if(!room?.roster().includes(agent)||!room.current(parent))return;
@@ -87,14 +86,12 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
     wake(agent,"Answer the teammate’s specific question in your own words.",false,parent);
   }
   function reject(agent:string,taskId?:string){
-    const work=workByAgent.get(agent);
-    if(taskId&&work?.taskId===taskId)workByAgent.delete(agent);
+    for(const job of workItems)if(taskId&&job.agent===agent&&job.taskId===taskId)workItems.delete(job);
     const pending=jobs.get(agent);
     if(!taskId||!pending)return;
     if(!pending.taskId){pending.earlyFailure=taskId;return;}
-    if(pending.taskId!==taskId)return;
+    if(pending.taskId!==taskId)return watch();
     if(queue[0]?.streaming && queue[0].taskId===taskId)queue.shift();
-    if(owns(pending))workByAgent.delete(agent);
     log("floor_release",{agentId:agent,taskId,reason:"generation_failed"});
     jobs.delete(agent);
     if(!queue.length)watch();
@@ -104,7 +101,7 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
     if(!send||count>=maxTurns||jobs.has(agent)||Date.now()>=deadline)return;
     count++;
     const job:Pending={agent,parent:parent??room!.owner.id};
-    if(work){workByAgent.set(agent,job);if(mode==="huddle")job.huddle=members;}
+    if(work){deadline=Infinity;workItems.add(job);if(mode==="huddle")job.huddle=members;}
     jobs.set(agent,job);
     if(!queue.length&&first()===job)watch();
     void send(agent,text,id=>{
@@ -115,8 +112,8 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
         if(job.earlyFailure===id)reject(agent,id);
       }
       job.early=undefined;
-    },!!parent,()=>jobs.get(agent)===job&&!!room?.roster().includes(agent)&&room.current(job.parent)&&Date.now()<deadline).catch(()=>{
-      if(owns(job))workByAgent.delete(agent);
+    },work?"work":parent?"peer":"owner",()=>jobs.get(agent)===job&&!!room?.roster().includes(agent)&&room.current(job.parent)&&Date.now()<deadline).catch(()=>{
+      workItems.delete(job);
       if(jobs.get(agent)===job){jobs.delete(agent);if(!queue.length)watch();changed();}
     });
   }
@@ -199,7 +196,7 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
       const pending=first();
       if(user && (queue.length||pending)){
         log("barge_in",{agentId:queue[0]?.agent??pending?.agent});
-        if(!pending||!owns(pending)){room?.interrupted();interrupt("barge_in");}
+        if(!pending||!workItems.has(pending)){room?.interrupted();interrupt("barge_in");}
         else if(queue.length){queue.length=0;next=undefined;watch();}
       }
     }else if(typeof body.release==="string" && queue[0]?.id===body.release){
@@ -210,8 +207,7 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
     changed();return true;
   }
   return {
-    command,
-    runLocal,
+    command,runLocal,
     active(agent?:string){const job=activeWork(agent);return job&&{agent:job.agent,taskId:job.taskId};},
     redirected(agent:string,previous:string,next:string){
       const ownerWork=activeWork(agent);if(ownerWork?.taskId!==previous)return;
@@ -226,7 +222,7 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
     },
     acknowledge(agent:string,taskId:string,line:string){
       const pending=jobs.get(agent),voiceId=voiceFor(agent);
-      if(!voiceId||user||queue.length||!pending||!owns(pending)||pending.taskId!==taskId||pending.ack)return;
+      if(!voiceId||user||queue.length||!pending||!workItems.has(pending)||pending.taskId!==taskId||pending.ack)return;
       const text=spoken(line).split(/(?<=[.!?])\s/)[0];
       if(!text || text.length>160 || !/[.!?]$/.test(text))return;
       pending.ack=text;
@@ -238,7 +234,7 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
     streaming:(id:string)=>queue[0]?.streaming&&queue[0].taskId===id,
     clause(agent:string,id:string,text:string){
       const job=jobs.get(agent),voiceId=voiceFor(agent),head=queue[0];
-      if(mode==="off"||user||!members.includes(agent)||!voiceId||!room||!job||owns(job)||(!head&&first()!==job)||
+      if(mode==="off"||user||!members.includes(agent)||!voiceId||!room||!job||workItems.has(job)||(!head&&first()!==job)||
         job.taskId!==id||!id.startsWith("conversation-")||!room.allow({text},job.parent))return;
       if(head){
         if(!head.streaming||head.taskId!==id||!text.startsWith(head.text))return;
@@ -252,7 +248,7 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
     defer(agent:string,id:string|undefined,resume:()=>void){
       const job=jobs.get(agent);
       if(!id?.startsWith("conversation-"))return false;
-      if(!job||owns(job)||job.taskId)return !job||job.taskId!==id;
+      if(!job||workItems.has(job)||job.taskId)return !job||job.taskId!==id;
       (job.early??=new Map()).set(id,resume);
       return true;
     },
@@ -260,12 +256,16 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
       const job=jobs.get(agent);
       if(!job||!room||id&&job.taskId&&id!==job.taskId)return id?.startsWith("conversation-")?undefined:{text:raw};
       const reply=readReply(raw);
-      if(owns(job)||reply.kind!=="act"&&room.roster().includes(agent)&&room.allow(reply,job.parent))return reply;
+      if(workItems.has(job))return reply.kind==="act"?{text:""}:reply;
+      if(reply.kind!=="act"&&room.roster().includes(agent)&&room.allow(reply,job.parent))return reply;
       if(queue[0]?.streaming&&queue[0].taskId===id)queue.shift(); // Below, only the owner's own request may rerun with tools.
-      jobs.delete(agent);prepare();if(!queue.length)watch();changed();if(reply.kind==="act"&&job.parent===room.owner.id)return reply;
+      jobs.delete(agent);
+      if(reply.kind==="act"&&id===job.taskId&&id?.startsWith("conversation-")&&job.parent===room.owner.id&&party?.includes(agent)&&room.roster().includes(agent))
+        {party=[agent];wake(agent,room.owner.text,true);} // One responder claims the owner request, even in a shared question.
+      prepare();if(!queue.length)watch();changed();
     },
     progress(taskId:string,running?:boolean){
-      const pending=[...workByAgent.values()].find(j=>j.taskId===taskId);if(!pending)return;
+      const pending=[...workItems].find(j=>j.taskId===taskId);if(!pending)return;
       if(running!==undefined)pending.stages=Math.max(0,(pending.stages??0)+(running?1:-1));
       if(!queue.length)watch();
     },
@@ -302,10 +302,10 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
       if(held)return;
       room=discussion(source.thread,source.owner,active,source.roster,jobs.size>0||queue.length>0,work?undefined:source.board);
       room.utteranceId=speechId(requestId);
-      if(work)for(const h of active){const prior=workByAgent.get(h);if(prior&&prior!==jobs.get(h))cancelJob(prior);}
+      if(work)for(const prior of workItems)if(active.includes(prior.agent)&&prior!==jobs.get(prior.agent))cancelJob(prior);
       interrupt("floor.preempt",work && active);
       user=false;party=active;send=deliver;
-      deadline=work?Infinity:Date.now()+75000;
+      deadline=Date.now()+75000;
       limit=debate?maxTurns:addressed?active.length:2;
       const invited=split||addressed&&!work?active:active.slice(0,1);
       log("director_route",{nextSpeaker:active[0],party,reason:"user_selection",utteranceId:speechId(requestId),intent:work?"work":"conversation"});
@@ -316,21 +316,21 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
     withdraw(agent?:string,taskId?:string){
       vocative=undefined;
       const matches=(turn:Pending|Queued)=>turn.agent===agent&&(!taskId||turn.taskId===taskId);
-      for(const job of workByAgent.values())if(!agent||matches(job))workByAgent.delete(job.agent);
+      for(const job of workItems)if(!agent||matches(job))workItems.delete(job);
       if(agent&&!queue.some(matches)&&![...jobs.values()].some(matches))return;
       for(const job of jobs.values())if(!agent||matches(job))jobs.delete(job.agent);
       interrupt("withdrawn");changed();
     },
     finish(turn:Turn,taskId:string|undefined,reply:Reply){
-      const work=workByAgent.get(turn.agent);
-      if(work && work!==jobs.get(turn.agent) && taskId && work.taskId===taskId){
-        workByAgent.delete(turn.agent);
+      const work=taskId&&[...workItems].find(j=>j.agent===turn.agent&&j.taskId===taskId);
+      if(work && work!==jobs.get(turn.agent)){
+        workItems.delete(work);
         const voiceId=voiceFor(turn.agent),text=spoken(reply.text,2);
         if(work.huddle===members && voiceId && text && !user && room?.roster().includes(turn.agent)){
           queue.push({...turn,text,voiceId,taskId});log("turn_queued",{...turn,text,agentId:turn.agent,taskId});
-          watch();changed();
+          changed();
         }
-        return;
+        return watch();
       }
       const voiceId=voiceFor(turn.agent),audio=mode!=="off";
       if(audio&&!voiceId){log("identity_rejected",{id:turn.id,agentId:turn.agent,reason:"unknown_voice"});return;}
@@ -343,7 +343,7 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
       }
       if(taskId && taskId!==pending.taskId)return;
       taskId??=pending.taskId;
-      if(owns(pending))workByAgent.delete(turn.agent);
+      workItems.delete(pending);
       if(pending.ack && turn.text.startsWith(pending.ack))turn={...turn,text:turn.text.slice(pending.ack.length).trim()};
       jobs.delete(turn.agent);
       const prefix=queue[0]?.streaming&&queue[0].taskId===taskId?queue.shift():undefined;
@@ -388,7 +388,7 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
       const job=!shared?jobs.get(agent):undefined;
       const context=room?.context(job?.parent??room.owner.id,queue[0]?.id);
       const live=mode!=="off";
-      const ownerWork=[...workByAgent.values()].find(j=>j.agent!==agent);
+      const ownerWork=[...workItems].find(j=>j.agent!==agent);
       const workingPeer=conversation&&ownerWork?.huddle===members&&ownerWork.taskId&&ownerWork.agent!==agent&&
         members.includes(ownerWork.agent)&&!context?.workspace?ownerWork.agent:undefined;
       const info={floorHolder:agent,...context,workingPeer,activeWindow:live?activeWindow?.()?.slice(0,96)??null:undefined};

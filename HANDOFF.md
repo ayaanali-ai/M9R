@@ -4,6 +4,20 @@ Read this at the start of every session; update it before ending every session.
 
 ## Current state
 
+### 11A · owner conversation to action · dev-tested on be58ee5e + local changes
+1. Root cause — web-ui-bridge.ts:939–945 and voice-aside.ts:77 at be58ee5e kept the last request globally and told busy users to ask again. voice-floor.ts:23,29,263 now retains active work, starts the timeout when eligible and binds one tool handoff to the original owner turn. conversation-reply.ts:21 and logical-task-context.ts:91 keep peer questions conversational. task-working-context.ts:70 fixes same-time messages ordered by per-recipient counters.
+2. Files changed + net lines added/deleted — 10 files +199/-63 vs HEAD, including 7 pre-existing handoff lines and 14 existing replay test lines. Production +75/-62. No screenshot, ownership, approval, dependency or install changes. Six untracked media files untouched.
+3. New regression test name + proof it failed before the fix — “11A a busy voice question can request work without tools, repetition or canceling the edit” failed because the aside prompt lacked the action marker. [Baseline](.workcache/cut11a/before.log) 1/9/0 and [revised](.workcache/cut11a/after.log) 10/0/0 with identical tests. The shared question test also caught an intermediate dropped handoff.
+4. Exact commands run + exact pass/fail/skip counts — [commands and evidence](.workcache/cut11a/scorecard.md). npx tsc --noEmit -p ., npm run check:guardrails and npm run verify:push passed. ESLint 0 errors, 293 warnings, floating promises 0 violations in 969 files. Serial runs 459/3/0 then 461/2/0 then 463/0/0. Replay covers fixed-clock inbox ordering, prior recipient, ambiguous address, trailing markers, old replies and 90 seconds of queued work.
+5. Status — dev-tested. Controlled providers, real bridge and managed owner with disposable SQLite. Live provider selection of the action marker, desktop focus and latency remain unverified. Installed Cut 10 unchanged. No further paid runs authorized.
+
+### Cut 10 installed acceptance · 2026-12-26 · [scorecard](.workcache/cut10accept/results.md)
+1. Root cause — win32.rs:631 foreground denied, eyes-host.ts:162 no authorized world (T1240). voice-aside.ts:56–67 cold setup 5,067 ms. Both directions of peer requests routed as work (logical-task-context.ts:107), Codex sent an internal message instead of handing off aloud. Investigate conversation-reply.ts:132–135 scope loss on public corrections.
+2. Files changed + net lines added/deleted — be58ee5e on main and origin/main, local release-dev-be58ee5e, 17 files +324/-73 including prior notes. Post-install handoff only, evidence under ignored .workcache/cut10accept. Six media hashes restored.
+3. New regression test name + proof it failed before the fix — no new production fix. One live two-agent huddle failed 1 of 2 desktop tasks, 1 of 3 spoken handoffs and shared correction. Cold busy response 14,433 ms. Replay before another paid test.
+4. Exact commands run + exact pass/fail/skip counts — git push origin main (verify:push passed), CI #195 green, git tag release-dev-be58ee5e be58ee5e4840d9f88e39d20eef1f1c952264f4f2, pwsh.exe -NoProfile -NonInteractive -File .workcache/install-dev-retained.ps1 (npm run install:dev 89/0/0, 183 artifacts), pwsh.exe -NoProfile -NonInteractive -File .workcache/cut10accept/run-proof.ps1 live (300,020 ms). Normal overlay restored. No further paid runs authorized.
+5. Status — installed-live-verified for identity and measured outcomes only. Demo acceptance failed. Keep development frozen pending review.
+
 ### Cut 10A–C · dev-tested on 35fac780 + working diff
 1. Root cause — conversation-reply.ts:47 missed late addresses, local-store.ts:4070 accepted narration, overlay main.rs:229 trusted stale geometry, omnibox.rs:17 rejected equivalent roots, voice-floor.ts:22,79 conflated work ownership with the speaker.
 2. Files changed + net lines added/deleted — 17 files +316/-73 (+243) including this entry, excluding eight pre-existing handoff lines. Six unrelated media files untouched.

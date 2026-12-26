@@ -900,6 +900,31 @@ test("8D.1 context preserves an earlier owner correction across short follow-ups
   assert.match(d.calls.at(-1)!.text,/only 41 passed rollback/);
 });
 
+test("11A live context needs no work item, while direct edits take one delivery",t=>{
+  for(const message of ["Claude, we have a minute for a school science demo.","Claude, ch- The audience is now astronauts, not kids."]){
+    const d=discussion(true);t.after(()=>d.ui.close());
+    d.ask(message);
+    assert.equal(d.calls[0]?.intent,"conversation",message);
+    d.answer(1,"Understood.");d.play();
+    d.ask("Claude, please draw a smile beside the title.");
+    assert.deepEqual(d.calls.map(c=>c.intent),["conversation","work"]);
+    assert.match(d.calls[1]!.text,/draw a smile/);
+  }
+});
+test("Cut 10 replay: both audible question requests stay on the conversation floor",t=>{
+  for(const [from,to,ask] of [["Codex","Claude","a question about what we should write on the board."],["Claude","Codex","one specific question about the rocket demo."]] as const){
+    const d=discussion(true);t.after(()=>d.ui.close());
+    d.ask(from+", ask "+to+" "+ask);
+    assert.equal(d.calls[0]?.intent,"conversation");
+    assert.match(d.calls[0]!.text,/ask .* directly/i);
+    d.answer(1,to+", should we show thrust?");
+    assert.deepEqual(d.calls.map(c=>[c.handle,c.intent]),[[from.toLowerCase(),"conversation"],[to.toLowerCase(),"conversation"]]);
+    d.answer(2,"Yes, draw a diagram.");d.play();d.play();
+    assert.equal(d.calls.length,2);
+    d.ask(from+", ask "+to+" to open Notepad.");
+    assert.equal(d.calls[2]?.intent,"work");
+  }
+});
 test("10C named stop targets the first parallel job while the second can still finish",async t=>{
   const d=director("Codex, open Maps. Claude, open Notepad.");t.after(()=>d.ui.close());await d.accept();
   d.say("Codex, cancel that.");
@@ -1032,6 +1057,12 @@ test("10A distinguish a spoken mention from a mid-clause vocative",async()=>{
   assert.deepEqual(names("Thanks for that, Codex, can you open the map?"),["codex"]);
   assert.deepEqual(names("Claude, can you tell Codex to check?"),["claude"]);
   assert.deepEqual(names("Tell me about Codex, please."),[]);
+});
+test("11A a discussion opener and an unassigned correction start one reply, never a desktop job",t=>{
+  for(const text of ["Start a conversation","Instead, use the other option"]){
+    const d=director(text,["codex","claude"]);t.after(()=>d.ui.close());
+    assert.deepEqual(d.deliveries.map(c=>[c.handle,c.intent]),[["codex","conversation"]],text);
+  }
 });
 test("10A unassigned huddle work never silently selects the first agent",t=>{
   const d=director("Open the map",["claude","codex"]);t.after(()=>d.ui.close());
@@ -1537,6 +1568,46 @@ test("A reply-only turn that needs the computer reruns the owner's exact request
   }
 });
 
+test("11A a shared owner question can become work exactly once, even if both agents need tools",t=>{
+  const d=discussion(true);t.after(()=>d.ui.close());
+  d.ask("Claude and Codex, what's on my screen?");
+  assert.deepEqual(d.calls.map(c=>c.intent),["conversation","conversation"]);
+  d.answer(2,'{"kind":"act"}');
+  d.answer(1,'{"kind":"act"}');
+  assert.deepEqual(d.calls.filter(c=>c.intent==="work").map(c=>c.handle),["codex"]);
+  d.answer(3,"The editor is open.");
+  assert.equal(d.ui.snapshot().voice?.turn?.text,"The editor is open.");
+});
+test("11A a promoted request waits behind the edit without consuming its voice timeout",t=>{
+  t.mock.timers.enable({apis:["Date","setTimeout"],now:Date.now()});
+  const d=discussion(true);t.after(()=>d.ui.close());
+  d.ask("Codex, edit the draft.");
+  d.ask("Codex, what's on my screen?");
+  d.answer(2,'{"kind":"act"}');
+  assert.equal(d.calls[2]?.intent,"work");
+  for(let i=0;i<3;i++)t.mock.timers.tick(30000);
+  assert.deepEqual(d.stops,[]);
+  d.answer(1,"Edited.");d.play();
+  t.mock.timers.tick(1000);
+  d.answer(3,"The draft is visible.");
+  assert.equal(d.ui.snapshot().voice?.turn?.text,"The draft is visible.");
+});
+test("11A action promotion belongs to the current owner turn and cannot replay or come from a trailer",t=>{
+  const d=discussion(true);t.after(()=>d.ui.close());
+  d.ask("Claude, what's on screen?");
+  d.ask("Claude, what's in the foreground?");
+  d.answer(1,'{"kind":"act"}');
+  assert.equal(d.calls.length,2);
+  d.answer(2,'I can see the editor.\n{"kind":"act"}');
+  assert.equal(d.calls.length,2);
+  d.play();
+  d.ask("Claude, what's in this document?");
+  d.answer(3,'{"kind":"act"}');
+  d.answer(3,'{"kind":"act"}');
+  d.answer(4,'{"kind":"act"}');
+  assert.equal(d.calls.length,4);
+  assert.equal(d.calls[2]!.requestId,d.calls[3]!.requestId);
+});
 test("A teammate's question can never unlock tools",t=>{
   const d=discussion(true);t.after(()=>d.ui.close());
   d.ask("Claude, what do you think?");

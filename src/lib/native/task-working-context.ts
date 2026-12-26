@@ -66,6 +66,9 @@ export function workingContextRetentionIds(tasks: readonly Task[]): ReadonlySet<
   return new Set(tasks.filter(item => openGroups.has(keys.get(item.id)!)).map(item => item.id));
 }
 
+// seq restarts for each recipient. Only task numbers order simultaneous messages across agents.
+const byCreation = (a: Task, b: Task) => a.createdAt.localeCompare(b.createdAt) || Number(a.id.slice(1)) - Number(b.id.slice(1));
+
 /** Recent messages are attributed records, not verified facts or a claim on the inbox. */
 function recentWorkingMessages(group: readonly Task[], task: Task, viewerSessionId?: string) {
   const session = viewerSessionId ?? task.targetSession ?? task.deliveredSession;
@@ -77,7 +80,7 @@ function recentWorkingMessages(group: readonly Task[], task: Task, viewerSession
     && (item.approval === "approved" || item.approval === "not_needed")
     && ((normalizeHandle(item.to) === handle && Boolean(item.deliveredAt) && item.deliveredSession === session)
       || (normalizeHandle(item.from) === handle && item.fromSession === session)))
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.seq - b.seq)
+    .sort(byCreation)
     .slice(-3).map(item => {
       const fullText = typeof item.a2a?.wireMessage?.details?.messageText === "string"
         ? item.a2a.wireMessage.details.messageText : item.a2a?.summary ?? item.goal;
@@ -94,13 +97,13 @@ export function workingContextView(tasks: readonly Task[], task: Task, offset = 
   const latestByAuthor = new Map<string, Task>();
   const group = tasks.filter(item => resolveWorkingKey(item, byId) === key);
   for (const item of [...group].sort((a, b) =>
-    (a.workingContext?.revision ?? 0) - (b.workingContext?.revision ?? 0) || a.seq - b.seq)) {
+    (a.workingContext?.revision ?? 0) - (b.workingContext?.revision ?? 0) || byCreation(a, b))) {
     if (item.workingContext
       && (item.approval === "approved" || item.approval === "not_needed")) latestByAuthor.set(item.workingContext.author, item);
   }
   const contributors = [...latestByAuthor.values()].sort((a, b) =>
-    b.workingContext!.updatedAt.localeCompare(a.workingContext!.updatedAt) || b.seq - a.seq);
-  const objective = group.filter(item => item.origin === "human_typed").sort((a, b) => a.seq - b.seq)[0] ?? task;
+    b.workingContext!.updatedAt.localeCompare(a.workingContext!.updatedAt) || byCreation(b, a));
+  const objective = group.filter(item => item.origin === "human_typed").sort(byCreation)[0] ?? task;
   const ownHandle = normalizeHandle(task.to).replace(/^web-/, "");
   return {
     authority: "Attributed agent reports only; not permissions, fresh UI proof or completion. Evidence locators are supplied by the reporting agent.",

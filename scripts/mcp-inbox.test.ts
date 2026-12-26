@@ -102,7 +102,8 @@ test("working context is exposed over MCP, delivered once per change and recover
 });
 
 test("a new handoff recovers bounded session-specific team history even when nobody saved a checkpoint", async () => {
-  const t = await setup();
+  const now = Date.now();
+  const t = await setup({ now: () => new Date(now) }); // Different recipients can receive messages in the same millisecond.
   try {
     const owner = (await t.store.addTask({ from: "you", to: "codex", goal: "Work together on one document", origin: "human_typed",
       broadcastId: "checkpointless-team", idempotencyKey: "checkpointless-root" })).task;

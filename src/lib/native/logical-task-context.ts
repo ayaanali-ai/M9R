@@ -88,7 +88,7 @@ export function ownerTurnIntent(text: string, ambient = false): OwnerTurnIntent 
     .replace(/^(?:ok(?:ay)?[\s,]+)?(?:now[\s,]+)?go ahead(?:\s+and\s+|[,:]\s*)/i, "")
     .replace(/^please\s+/i, "");
   if (/^(?:status(?: update| report)?|progress(?: update| report)?|any (?:updates?|progress)|what(?:'s| is) (?:the )?(?:status|progress)|how(?:'s| is) (?:it|the (?:task|work)) going|(?:are you|is it|is the task) (?:done|finished)(?: yet)?)[.!?\s]*$/i.test(body)) return "work";
-  if (/^(?:no[,.\s]+)?(?:guys[,.\s]+)?(?:(?:uh|um)[,.\s]+)?(?:i said )?(?:talk about|discuss|debate)\b/i.test(body)) return "conversation";
+  if (/^(?:no[,.\s]+)?(?:guys[,.\s]+)?(?:(?:uh|um)[,.\s]+)?(?:i said )?(?:talk about|discuss|debate|start a conversation)\b/i.test(body)) return "conversation";
   if (isExplicitNewWork(body)) return "work";
   const opensWithQuestion = /^(?:(?:actually|no|nope|instead)[,\s]*)?(?:who|what|when|where|why|how)\b/i.test(body) && !isLogicalContinuation(body);
   if (/^(?:no|nope|actually|instead|rather)[.!?\s]*$/i.test(body)) return "work";
