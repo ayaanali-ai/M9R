@@ -7,7 +7,7 @@
     "src/lib/native/mcp-server.ts": 1797,
     "src/lib/native/chrome-plan.ts": 193,
     "native-input-host/src/windows_stage.rs": 2839,
-    "native-input-host/src/shell_accessibility.rs": 1701,
+    "native-input-host/src/shell_accessibility.rs": 1698,
     "native-input-host/src/eyes.rs": 642,
     "native-input-host/src/eyes_plan.rs": 119
   },

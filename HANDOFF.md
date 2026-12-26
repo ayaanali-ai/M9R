@@ -4,6 +4,10 @@ Read this at the start of every session; update it before ending every session.
 
 ## Current state
 
+### Pass 2 deployment from d432af59
+
+The UIA walk shrank by three lines. The shell_accessibility.rs ceiling is now 1698. The previous storage cleanup record below belongs with this checkout. Verify release status separately against GitHub CI, the local dev receipt and the running broker. Full checks use `npm run check:full -- --serial`. The six untracked media files must be restored after the clean-tree install.
+
 ### Pass 2 follow-up on 088b8fb6
 
 1. Root cause (`file:line` and wrong assumption)
@@ -22,6 +26,14 @@ Read this at the start of every session; update it before ending every session.
 - `npx tsc --noEmit -p .`, `npm --prefix pill run typecheck`, `npm run check:guardrails`, `npm run lint` (293 warnings), `npm run lint:floating-promises` and `npx eslint scripts/broker-local-store.ts scripts/local-store-write-latency.test.ts` passed.
 5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
 - dev-tested. Full suite and install excluded because they use protected .workcache. No live app speed claim.
+
+### Storage cleanup on 088b8fb6
+
+1. Root cause (file:line and wrong assumption) — no source defect isolated. Retained compiler targets, package caches, old builds and 112 temporary Git objects accumulated across checkouts. M9R2 had no remote.
+2. Files changed + net lines added/deleted (git diff --stat) — HANDOFF.md only, +8/-0. Keep .workcache/preserve-20261225 permanently. It holds M9R2.bundle, a verified bare restore M9R2.git, main-088b8fb6.bundle and the uv example. The only M9R2 history backups are on this disk.
+3. New regression test name + proof it failed before the fix — not applicable to storage maintenance. Git reported 112 garbage files before and 0 after. Six merged checkouts retired, branches preserved.
+4. Exact commands run + exact pass/fail/skip counts — git fsck --full --no-dangling passed twice, git count-objects -vH confirmed no garbage, uv cache clean removed 127821 files. No application tests run. Free bytes rose from 108138160128 to 189288210432. Three active npx directories retained. C:\M9R2 empty but locked.
+5. Status — installed-live-verified for broker health and build identity only. Both active dependency trees present. Current and previous dev installer hashes verified. Preserve WSL, sibling projects, unmerged work and private data.
 
 ### Pass 2: fast store writes, fewer approvals, dead code, 2026-12-25 (on top of 05559bd0)
 
