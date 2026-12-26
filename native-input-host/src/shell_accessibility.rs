@@ -726,9 +726,8 @@ pub(crate) fn window_structure_from(value: &Value, document: bool) -> Result<Val
     let mut elements = Vec::with_capacity(max_elements);
     let mut truncated = false;
     let mut budget_exceeded = false;
-    let mut next_ref = 0usize;
+    let mut fields = WindowFields::default();
     let mut remaining_visits = rooted.then_some(512usize);
-    let traversal_started = if viewport.is_some(){traversal_started}else{std::time::Instant::now()};
     walk_window_element(
         value["passive"].as_bool().unwrap_or(false), viewport,
         &walker,
@@ -738,7 +737,7 @@ pub(crate) fn window_structure_from(value: &Value, document: bool) -> Result<Val
         max_depth,
         max_elements,
         &mut elements,
-        &mut next_ref,
+        &mut fields,
         &mut truncated,
         &mut path,
         snapshot_id,
@@ -747,6 +746,7 @@ pub(crate) fn window_structure_from(value: &Value, document: bool) -> Result<Val
         max_duration,
         &mut budget_exceeded,
     );
+    if !budget_exceeded { fields.read_address(&mut elements); }
     Ok(json!({
         "scope": "window",
         "rooted": rooted,
@@ -805,6 +805,22 @@ fn focus_within_foreground(hwnd: windows::Win32::Foundation::HWND, element: &IUI
     false
 }
 
+#[derive(Default)]
+struct WindowFields {
+    read: usize,
+    address: Option<(usize, IUIAutomationValuePattern)>,
+}
+impl WindowFields {
+    // Read only the first eligible omnibox after traversal, never cache arbitrary field values.
+    fn read_address(self, elements: &mut [Value]) {
+        if let Some((index, pattern)) = self.address {
+            let id = unsafe { pattern.CurrentValue() }.ok()
+                .and_then(|s| crate::eyes::foreground::watch_id(&s.to_string()));
+            elements[index]["watchId"] = json!(id);
+        }
+    }
+}
+
 fn walk_window_element(
     passive: bool, viewport: Option<windows::Win32::Foundation::RECT>,
     walker: &IUIAutomationTreeWalker,
@@ -814,7 +830,7 @@ fn walk_window_element(
     max_depth: usize,
     max_elements: usize,
     elements: &mut Vec<Value>,
-    next_ref: &mut usize,
+    fields: &mut WindowFields,
     truncated: &mut bool,
     path: &mut Vec<usize>,
     snapshot_id: &str,
@@ -846,33 +862,19 @@ fn walk_window_element(
     if let Some(view) = viewport {
         if depth > 0 && visible && rect.is_some_and(|r| !viewport::intersects(view,r)) {return;}
     }
-    let uia_name = unsafe { element.CachedName() }
-        .ok()
-        .map(|v| v.to_string())
-        .unwrap_or_default();
-    let labeled_by = unsafe { element.CachedLabeledBy() }.ok()
-        .and_then(|label| unsafe { label.CachedName() }.ok())
-        .map(|value| value.to_string()).unwrap_or_default();
-    let full_description = element.cast::<IUIAutomationElement6>().ok()
-        .and_then(|element6| unsafe { element6.CachedFullDescription() }.ok())
-        .map(|value| value.to_string()).unwrap_or_default();
-    let help_text = unsafe { element.CachedHelpText() }.ok()
-        .map(|value| value.to_string()).unwrap_or_default();
     let legacy_pattern = unsafe { element.GetCachedPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId) }.ok();
-    let legacy_name = legacy_pattern.as_ref().and_then(|pattern| unsafe { pattern.CachedName() }.ok())
-        .map(|value| value.to_string()).unwrap_or_default();
-    let legacy_description = legacy_pattern.as_ref().and_then(|pattern| unsafe { pattern.CachedDescription() }.ok())
-        .map(|value| value.to_string()).unwrap_or_default();
-    let (label, label_source) = [
-        ("uia-name", uia_name),
-        ("labeled-by", labeled_by),
-        ("full-description", full_description),
-        ("help-text", help_text),
-        ("legacy-name", legacy_name),
-        ("legacy-description", legacy_description),
-    ].into_iter().find(|(_, value)| !value.trim().is_empty())
-      .map(|(source, value)| (value, source))
-      .unwrap_or_else(|| (String::new(), "unavailable"));
+    let named = |source, text: windows::core::BSTR| {
+        let value = text.to_string();
+        (!value.trim().is_empty()).then_some((value, source))
+    };
+    let (label, label_source) = unsafe {
+        element.CachedName().ok().and_then(|v| named("uia-name", v))
+            .or_else(|| named("labeled-by", element.CachedLabeledBy().ok()?.CachedName().ok()?))
+            .or_else(|| named("full-description", element.cast::<IUIAutomationElement6>().ok()?.CachedFullDescription().ok()?))
+            .or_else(|| named("help-text", element.CachedHelpText().ok()?))
+            .or_else(|| named("legacy-name", legacy_pattern.as_ref()?.CachedName().ok()?))
+            .or_else(|| named("legacy-description", legacy_pattern.as_ref()?.CachedDescription().ok()?))
+    }.unwrap_or_else(|| (String::new(), "unavailable"));
     let control_type = unsafe { element.CachedControlType() }.ok();
     let localized_role = if control_type.and_then(canonical_control_type_name).is_none() {
         unsafe { element.CachedLocalizedControlType() }.ok().map(|value| value.to_string())
@@ -894,19 +896,14 @@ fn walk_window_element(
         .unwrap_or(false);
     let own_index = elements.len();
     if (viewport.is_none() || viewport::interactive(&role) || focused) && control && !offscreen && visible && (!label.trim().is_empty() || !role.trim().is_empty()) {
-        *next_ref += 1;
         let bounds = rect.expect("visible UIA element must have bounds");
         let supports_invoke = unsafe { element.GetCachedPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) }
             .is_ok();
-        let supports_select = unsafe { element.GetCachedPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId) }
-            .is_ok();
-        let selected = unsafe { element.GetCachedPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId) }
-            .ok().and_then(|pattern| unsafe { pattern.CachedIsSelected() }.ok()).map(|value| value.as_bool())
-            .or_else(|| unsafe { element.GetCachedPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId) }.ok()
-                .and_then(|pattern| unsafe { pattern.CachedToggleState() }.ok())
+        let selection = unsafe { element.GetCachedPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId) }.ok();
+        let toggle = unsafe { element.GetCachedPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId) }.ok();
+        let selected = selection.as_ref().and_then(|pattern| unsafe { pattern.CachedIsSelected() }.ok()).map(|v| v.as_bool())
+            .or_else(|| unsafe { toggle.as_ref()?.CachedToggleState() }.ok()
                 .and_then(|state| match state.0 { 0 => Some(false), 1 => Some(true), _ => None }));
-        let supports_toggle = unsafe { element.GetCachedPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId) }
-            .is_ok();
         let supports_legacy = legacy_pattern.as_ref()
             .and_then(|pattern| unsafe { pattern.CachedDefaultAction() }.ok())
             .is_some_and(|action| !action.to_string().trim().is_empty());
@@ -927,30 +924,30 @@ fn walk_window_element(
         // (and fields whose password state is unknown) are only marked hidden.
         let is_field = supports_value && is_value_field_role(&role);
         let value_hidden = is_field && unsafe { element.CachedIsPassword() }.map(|password| password.as_bool()).unwrap_or(true);
-        let field_value = if !passive && (viewport.is_none() || role!="document") && is_field && !value_hidden && elements.iter().filter(|item| item["value"].is_string()).count() < MAX_FIELD_VALUES {
+        let field_value = if !passive && (viewport.is_none() || role!="document") && is_field && !value_hidden && fields.read < MAX_FIELD_VALUES {
             bounded_field_value(element)
         } else { None };
         let scroll_state = cached_scroll_state(element);
         let supports_scroll = scroll_state.as_ref().is_some_and(|s| s["horizontal"]["scrollable"]==true || s["vertical"]["scrollable"]==true);
-        let watch = if passive && is_field && !value_hidden && !focused && matches!(class_name.as_str(),"Chrome_OmniboxView"|"OmniboxViewViews")
-            { value_pattern.as_ref().and_then(|v| unsafe {v.CurrentValue()}.ok()).and_then(|s|crate::eyes::foreground::watch_id(&s.to_string())) } else {None};
+        if fields.address.is_none() && passive && is_field && !value_hidden && !focused && matches!(class_name.as_str(),"Chrome_OmniboxView"|"OmniboxViewViews")
+            { fields.address = value_pattern.map(|v| (own_index, v)); }
         elements.push(json!({
-            "ref": format!("window-ui-element-{}-{}", snapshot_id, next_ref),
+            "ref": format!("window-ui-element-{}-{}", snapshot_id, own_index + 1),
             "path": path,
             "label": truncate_text(&label, 160),
-            "labelSource": label_source, "watchId":watch,
+            "labelSource": label_source, "watchId":null,
             "role": truncate_text(&role, 80),
             "className": truncate_text(&class_name, 120),
             "automationId": truncate_text(&automation_id, 256),
             "runtimeId": element_runtime_id(element),
             "rect": { "x": bounds.left, "y": bounds.top, "width": bounds.right - bounds.left, "height": bounds.bottom - bounds.top },
             "depth": depth, "enabled": enabled, "focused": focused, "selected": selected,
-            "actions": { "invoke": supports_invoke, "select": supports_select, "toggle": supports_toggle, "legacy": supports_legacy, "setValue": supports_value, "readValue": supports_read_value, "scroll": supports_scroll },
+            "actions": { "invoke": supports_invoke, "select": selection.is_some(), "toggle": toggle.is_some(), "legacy": supports_legacy, "setValue": supports_value, "readValue": supports_read_value, "scroll": supports_scroll },
             "scroll": scroll_state,
         }));
         if !passive && focused && supports_read_value && supports_value && editor::has_selection(element)==Some(true) { elements[own_index]["textSelection"]=json!(true); }
         if value_hidden { elements[own_index]["valueRedacted"] = json!(true); }
-        if let Some(value) = field_value { elements[own_index]["value"] = json!(value); }
+        if let Some(value) = field_value { fields.read += 1; elements[own_index]["value"] = json!(value); }
     }
     let emitted = own_index < elements.len();
     if depth >= max_depth {
@@ -986,7 +983,7 @@ fn walk_window_element(
             max_depth,
             max_elements,
             elements,
-            next_ref,
+            fields,
             truncated,
             path,
             snapshot_id,

@@ -31,6 +31,14 @@ test("bulk UIA tree extraction uses one cache request and Cached* getters", () =
   }
 });
 
+test("window reads share a deadline and fetch each selection pattern once", () => {
+  const walk = rustFunction("walk_window_element");
+  for (const name of ["IUIAutomationSelectionItemPattern", "IUIAutomationTogglePattern"])
+    assert.equal(walk.split("GetCachedPatternAs::<" + name + ">").length - 1, 1, name);
+  assert.doesNotMatch(walk, /elements\.iter\(\)\.filter/);
+  assert.equal(rustFunction("window_structure_from").split("std::time::Instant::now()").length - 1, 1);
+});
+
 test("live Current* calls are confined to point targeting and fresh action verification", () => {
   assert.match(rustFunction("text_range_point"), /range_edge\(element, range, false\)/);
   assert.match(rustFunction("range_edge"), /CurrentBoundingRectangle\(/);

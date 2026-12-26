@@ -4,6 +4,25 @@ Read this at the start of every session; update it before ending every session.
 
 ## Current state
 
+### Pass 2 follow-up on 088b8fb6
+
+1. Root cause (`file:line` and wrong assumption)
+- scripts/broker-local-store.ts:9,14 forced a 400 ms timeout even with the worker default fixed. Shared SQLite WAL/NORMAL now has a 5 s contention budget, yielding during async acquisition. The direct development fallback keeps its 400 ms limit.
+- irreversible-control.ts:11 missed checkout. windows-installed-apps.ts:442 cached the native attempt but repeated successful PowerShell fallback. shell_accessibility.rs:809,902 reset traversal time, rescanned emitted rows and fetched patterns twice. native_screenshot.rs:63 tried four PNG passes for noisy 2 MP images.
+2. Files changed + net lines added/deleted (`git diff --stat`)
+- Excluding this handoff, 17 files +200/-410. Three unreferenced pill modules deleted (324 lines). Four of 117 audit entries have confirmed callers in next.config, ESLint, the lease test and Notch preview. 110 already gone in 088b8fb6. No changes to window ownership.
+3. New regression test name + proof it failed before the fix
+- Five-second pragma and 650 ms lock tests failed on the old settings. Checkout was missed. Four renderer lookups ran 4 shells before, 1 after (206.4 to 53.8 ms with 40 ms injected delay). UIA pattern fetches dropped from 2 to 1 per kind. No live UIA timing. Noisy PNG fixture 2584.1 to 401.8 ms debug, 4 to 1 encodes, 278254 bytes both. Three stale contract assertions updated to pin current timeout, stage semantics and provider error prefix.
+4. Exact commands run + exact pass/fail/skip counts
+- `node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/computer-use-policy.test.ts scripts/irreversible-control.test.ts scripts/local-store-sqlite.test.ts scripts/local-store-worker.test.ts scripts/local-store-write-latency.test.ts scripts/multiplayer-dispatch-fence.test.ts scripts/production-boundary.test.ts scripts/stage-operation-receipts.test.ts scripts/task-stage-actions.test.ts scripts/test-manifest-completeness.test.ts scripts/windows-installed-apps.test.ts scripts/uia-cache-contract.test.ts scripts/mcp-inbox.test.ts scripts/native-dispatch-contract.test.ts scripts/provider-start-retry.test.ts scripts/task-desktop-stage.test.ts` 306/0/0
+- `node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/desktop-pill-presence.test.ts scripts/pill-composer-layout.test.ts scripts/pill-humanize.test.ts scripts/pill-shells.test.ts scripts/pill-speech.test.ts scripts/pill-state.test.ts` 53/0/0
+- `node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/local-store-performance-gate.test.ts` 3/0/0, two-writer event loop p95 19.202 ms.
+- `node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/local-store-write-latency.test.ts` overlapping final broker rerun 8/0/0. Synthetic 5841117-byte JSON rewrite 81.8 ms median, setDelivery 6.8, addTask 6.1, add/set turn 4.6/4.3. This compares a serialization baseline to worker calls, not two installed builds.
+- `cargo test --manifest-path native-input-host/Cargo.toml -- --test-threads=1` 115/0/3 ignored. Two capture tests failed with inclusion enabled, passed with owner-authorized temporary overlay exit. Overlay restored and setting retained.
+- `npx tsc --noEmit -p .`, `npm --prefix pill run typecheck`, `npm run check:guardrails`, `npm run lint` (293 warnings), `npm run lint:floating-promises` and `npx eslint scripts/broker-local-store.ts scripts/local-store-write-latency.test.ts` passed.
+5. Status (`source-only` | `dev-tested` | `candidate-built` | `installed-live-verified`)
+- dev-tested. Full suite and install excluded because they use protected .workcache. No live app speed claim.
+
 ### Pass 2: fast store writes, fewer approvals, dead code, 2026-12-25 (on top of 05559bd0)
 
 1. Root cause (`file:line` and wrong assumption)

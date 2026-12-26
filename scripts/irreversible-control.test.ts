@@ -14,7 +14,7 @@ const held = (label: string, role = "button") => stageClickNeedsApproval({ role,
 
 test("only controls that spend money, send to someone or delete for good are held", () => {
   const cases: Record<"money" | "outside" | "destroy", string[]> = {
-    money: ["Place your order", "Place order", "Buy now", "Buy it now", "Pay $49 now", "Pay now", "Purchase", "Complete purchase", "Confirm and pay", "Agree & Pay", "Submit order",
+    money: ["Checkout", "Proceed to checkout", "Check out", "Place your order", "Place order", "Buy now", "Buy it now", "Pay $49 now", "Pay now", "Purchase", "Complete purchase", "Confirm and pay", "Agree & Pay", "Submit order",
       "Confirm transfer", "Send money", "Donate $20", "Subscribe for $9.99/month", "Start trial for €5", "Add $25", "Issue refund", "Pay 1,200.00 USD", "Order now", "Place bid"],
     outside: ["Send", "Send ‪(Ctrl-Enter)‬", "Send message", "Send now", "Send email", "Send invitation", "Save and send", "Schedule send", "Post", "Post comment", "Post reply", "Reply", "Tweet",
       "Publish", "Publish now", "Publish changes", "Submit", "Submit application"],
@@ -25,7 +25,7 @@ test("only controls that spend money, send to someone or delete for good are hel
 });
 
 test("ordinary controls and fields are never held", () => {
-  for (const label of ["Cancel", "Cancel subscription", "Email address", "Email from Dana", "Payment methods", "Remove filter", "Remove", "Subscribe", "Share", "Checkout", "Proceed to checkout",
+  for (const label of ["Cancel", "Cancel subscription", "Email address", "Email from Dana", "Payment methods", "Remove filter", "Remove", "Subscribe", "Share", "Checkout options", "Check out this video",
     "Post drafts - Notepad", "Cancel culture – essay", "Purchase history", "Order history", "Buy Again", "Posts", "Send to back", "Send Backward", "Format", "Reset", "Reset zoom", "Clear", "Transfer files",
     "Message", "Messages", "Sender", "Published", "Delivery options", "Undo delete", "How to delete unused files", "What does it pay?", "Reply all", "Pay stubs", "Invite", "OK", "Confirm", "Continue", "Close", "Sign out", ""]) {
     assert.equal(held(label), undefined, label);

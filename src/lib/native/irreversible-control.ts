@@ -8,6 +8,7 @@ interface Phrase { effect: IrreversibleEffect; verbs: string[]; /** Words that m
 
 const list = (words: string) => words.split(" ");
 const PHRASES: Phrase[] = [
+  { effect: "money", verbs: ["checkout", "check out", "proceed to checkout"], objects: ["now"] },
   { effect: "money", verbs: ["buy", "purchase", "pay", "donate", "sell"], objects: list("now here item items with by card paypal invoice bill total balance deposit order all shares subscription plan license ticket tickets") },
   { effect: "money", verbs: ["order"], objects: list("now"), needsObject: true },
   { effect: "money", verbs: list("place submit complete confirm finalize finish"), objects: list("order purchase payment transfer bid trade booking reservation checkout"), needsObject: true },

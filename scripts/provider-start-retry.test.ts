@@ -44,7 +44,7 @@ test("a provider whose service was too slow at first start is started again, wit
   const h = harness([LIVE_ERROR, undefined]);
   try {
     const started = await h.owner.start();
-    assert.equal(started.failures[0]?.error, LIVE_ERROR, "the broker still logs the first failure");
+    assert.equal(started.failures[0]?.error, `OpenCode internal: ${LIVE_ERROR}`, "the broker still logs the first failure");
     await settle(() => h.status() === "idle");
     assert.equal(h.status(), "idle", "OpenCode connects without the owner doing anything");
     assert.equal(h.launches(), 2);

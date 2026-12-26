@@ -247,6 +247,29 @@ test("falls back to PowerShell for packaged identity when native enumeration suc
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+test("a successful PowerShell renderer fallback is reused across launches", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "m9r-renderer-"));
+  let calls = 0;
+  try {
+    const inventory = createWindowsInstalledAppInventory({
+      root, nativeHostPath: "unused", env: { M9R_WINDOWS_APP_DISCOVERY_POWERSHELL: "1" },
+      runNative: async ([op]) => {
+        if (op === "--describe-executable") throw new Error("unavailable");
+        return JSON.stringify({ version: 1, appPaths: [], packaged: [], shortcuts: [] });
+      },
+      runPowerShell: async () => {
+        calls++;
+        await new Promise(resolve => setTimeout(resolve, 40));
+        return JSON.stringify({ fileDescription: "Orchid" });
+      },
+    });
+    const start = performance.now();
+    for (let i = 0; i < 4; i++) await inventory.resolveWindowIdentity("C:\\Apps\\orchid.exe");
+    t.diagnostic(`four renderer lookups elapsed ${performance.now() - start} ms, ${calls} shells`);
+    assert.equal(calls, 1);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 test("an empty packaged scan pays the slow PowerShell lookup and executable description once per app, not once per launch", async () => {
   const root = await mkdtemp(join(tmpdir(), "m9r-installed-apps-"));
   const calls: string[] = [];

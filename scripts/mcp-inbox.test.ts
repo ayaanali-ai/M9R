@@ -1857,7 +1857,7 @@ test("world and reflex tools bind the delivered task before broker dispatch",asy
   await t.call("m9r_world",{token:t.codex,action:"wait",after:1,waitMs:40});
   await t.call("m9r_computer_program",{token:t.codex,operationId:"op1",control:"Next",steps:[{click:[5,5]}]});
   assert.deepEqual(requests,[[task.id,{action:"wait",after:1,waitMs:40}],
-    [task.id,{operationId:"op1",control:"Next",timeoutMs:2000,steps:[{click:[5,5]}]}]]);
+    [task.id,{operationId:"op1",control:"Next",timeoutMs:15000,steps:[{click:[5,5]}]}]]);
  }finally{t.done();}
 });
 

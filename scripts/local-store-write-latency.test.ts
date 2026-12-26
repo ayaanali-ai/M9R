@@ -12,6 +12,7 @@ import { taskRowDelta } from "@/lib/native/local-store-task-rows";
 import { committedView, draftOf, finishDraft, retainIn } from "@/lib/native/state-draft";
 import { createWorkerLocalStore } from "@/lib/native/local-store-worker";
 import { bundleLocalStoreWorker } from "./local-store-worker-bundle.mjs";
+import { createBrokerLocalStore } from "./broker-local-store";
 
 const at = new Date(Date.now() - 60_000).toISOString();
 function liveShapedState(): string {
@@ -31,6 +32,21 @@ function liveShapedState(): string {
 
 const middle = (values: number[]) => values.toSorted((a, b) => a - b)[Math.floor(values.length / 2)]!;
 
+test("the shared store configures WAL, NORMAL and a five-second contention budget", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-pragmas-"));
+  const exec = t.mock.method(DatabaseSync.prototype, "exec");
+  const store = createLocalStore(root);
+  try {
+    await store.addTask({ from: "you", to: "codex", goal: "Check", origin: "human_typed", idempotencyKey: "check" });
+    const sql = exec.mock.calls.map(call => call.arguments[0]);
+    for (const pragma of ["journal_mode = WAL", "synchronous = NORMAL", "busy_timeout = 5000", "busy_timeout = 0"])
+      assert.ok(sql.includes("PRAGMA " + pragma), pragma);
+  } finally {
+    await store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 // Measured 3-9 ms alone (135-319 ms when every write re-encoded all history). The limit leaves room for a busy machine.
 test("routine writes on a live-sized store stay far below the old whole-history cost", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "m9r-write-latency-"));
@@ -39,6 +55,23 @@ test("routine writes on a live-sized store stay far below the old whole-history 
   try {
     const { task } = await store.addTask({ from: "you", to: "codex", goal: "Measure writes", origin: "human_typed", idempotencyKey: "measure" });
     const samples: Record<string, number[]> = {};
+    // Same fixture, separate file. Measure just the legacy full JSON round trip and SQLite write.
+    const baseline = new DatabaseSync(join(root, "baseline.db"));
+    try {
+      baseline.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; CREATE TABLE kv(value TEXT)");
+      const payload = liveShapedState();
+      baseline.prepare("INSERT INTO kv VALUES (?)").run(payload);
+      const read = baseline.prepare("SELECT value FROM kv");
+      const write = baseline.prepare("UPDATE kv SET value=?");
+      samples.fullJson = Array.from({ length: 10 }, (_, i) => {
+        const start = performance.now();
+        const state = JSON.parse(String(read.get()!.value));
+        state.tasks[0].delivery = { state: "queued", attempts: i };
+        write.run(JSON.stringify(state));
+        return performance.now() - start;
+      });
+      t.diagnostic("legacy bytes " + Buffer.byteLength(payload));
+    } finally { baseline.close(); }
     const time = async (name: string, run: () => Promise<unknown>) => {
       const started = performance.now();
       await run();
@@ -54,7 +87,30 @@ test("routine writes on a live-sized store stay far below the old whole-history 
     const medians = Object.fromEntries(Object.entries(samples).map(([name, values]) => [name, Number(middle(values).toFixed(1))]));
     t.diagnostic("median ms " + JSON.stringify(medians));
     t.diagnostic("slowest ms " + JSON.stringify(Object.fromEntries(Object.entries(samples).map(([name, values]) => [name, Number(Math.max(...values).toFixed(1))]))));
-    for (const [name, value] of Object.entries(medians)) assert.ok(value < 50, `${name} took ${value} ms`);
+    for (const [name, value] of Object.entries(medians)) if (name !== "fullJson") assert.ok(value < 50, `${name} took ${value} ms`);
+  } finally {
+    await store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("worker survives a 650ms writer lock while the broker timer runs", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-wait-"));
+  const store = await createBrokerLocalStore(root);
+  try {
+    const db = new DatabaseSync(join(root, "state.db"));
+    try {
+      db.exec("BEGIN IMMEDIATE");
+      const start = performance.now();
+      const release = new Promise<number>(resolve => setTimeout(() => {
+        db.exec("ROLLBACK");
+        resolve(performance.now() - start);
+      }, 650));
+      const result = store.addTask({ from: "you", to: "codex", goal: "Lock", origin: "human_typed", idempotencyKey: "lock" })
+        .then(() => "written", (error: unknown) => String(error));
+      assert.ok(await release < 2000);
+      assert.equal(await result, "written");
+    } finally { db.close(); }
   } finally {
     await store.close();
     rmSync(root, { recursive: true, force: true });

@@ -1,5 +1,5 @@
 import { Worker } from "node:worker_threads";
-import { createLocalStore, freezeSnapshot, validStageTimingInput, type CommittedLocalStoreState, type LocalStore, type StoreState } from "./local-store";
+import { createLocalStore, freezeSnapshot, SQLITE_WAIT_MS, validStageTimingInput, type CommittedLocalStoreState, type LocalStore, type StoreState } from "./local-store";
 import { deserializeWorkerError, isStoreWorkerMethod, LocalStoreWriteUncertainError, type StoreStateEdit, type StoreWorkerReply, type StoreWorkerRequest } from "./local-store-worker-protocol";
 import type { LocalStoreWorkerData } from "./local-store-worker-entry";
 import type { StageTimingEvent } from "./inbox-core";
@@ -52,7 +52,7 @@ export async function createWorkerLocalStore(root: string, options: {
   maxStateBytes?: number;
   responseTimeoutMs?: number;
 }): Promise<WorkerLocalStore> {
-  const workerData: LocalStoreWorkerData = { root, lockWaitMs: options.lockWaitMs ?? 400, maxStateBytes: options.maxStateBytes };
+  const workerData: LocalStoreWorkerData = { root, lockWaitMs: options.lockWaitMs ?? SQLITE_WAIT_MS, maxStateBytes: options.maxStateBytes };
   let writer: Awaited<ReturnType<typeof openWriter>>;
   let recovery: Promise<void> | undefined;
   let closing: Promise<void> | undefined;

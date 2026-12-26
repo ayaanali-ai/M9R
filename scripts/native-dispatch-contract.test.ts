@@ -42,8 +42,8 @@ test("stage app guidance distinguishes selection and require-existing from backg
   const end = server.indexOf('server.registerTool("m9r_stage_prepare"', start);
   assert.ok(start >= 0 && end > start, "stage app tool registration is present");
   const stageAppTool = server.slice(start, end);
-  assert.match(stageAppTool, /operation=select[^.]+without launching/);
-  assert.match(stageAppTool, /operation=launch[^.]+reuse an available matching window or start the app when none is available/);
+  assert.match(stageAppTool, /Background select only attaches/);
+  assert.match(stageAppTool, /Owner-preview select and launch reuse a matching window or start a missing app/);
   assert.match(stageAppTool, /Launch does this in either mode:[^.]+background avoids presenting an existing window/);
   assert.match(stageAppTool, /existingTargetIntent=require-existing[^.]+forbids starting a process/);
 });

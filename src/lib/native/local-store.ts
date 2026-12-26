@@ -522,6 +522,7 @@ export function handleForProvider(provider: string): string {
 // freshly-created lock directory even when no other writer owns it. Keep the
 // lock bounded, but give that OS-level handle handoff enough time to settle.
 const LOCK_WAIT_MS = 10_000;
+export const SQLITE_WAIT_MS = 5_000;
 // Non-blocking: this suspends only the awaiting async call, not the process's
 // event loop, so a contended lock delays just the one caller waiting on it
 // while every other in-flight request (other HTTP requests, other agents'
@@ -606,7 +607,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
   if (!readOnly && !mirror && (deps.storageEngine ?? "sqlite") === "sqlite") {
     mkdirSync(root, { recursive: true });
     sqliteEngine = createSqliteStateEngine(root, {
-      busyTimeoutMs: lockWaitMs,
+      busyTimeoutMs: deps.lockWaitMs === undefined ? SQLITE_WAIT_MS : lockWaitMs,
       validateLegacy: (raw, path) => parseSqliteState(raw, path, "The original file was preserved."),
     });
   }

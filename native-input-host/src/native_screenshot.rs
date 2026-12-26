@@ -32,7 +32,12 @@ const EXACT_COLOR_LIMIT_BYTES: usize = 256 * 1024;
 /// If that is still larger than this, neighboring pixels are merged until it fits.
 const CAPTURE_LIMIT_BYTES: usize = 512 * 1024;
 
+#[cfg(test)]
+thread_local! { static PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 fn encode_png(width: u32, height: u32, color: png::ColorType, palette: Option<Vec<u8>>, data: &[u8]) -> Result<Vec<u8>, String> {
+    #[cfg(test)]
+    PASSES.with(|n| n.set(n.get() + 1));
     let mut bytes = Vec::new();
     let mut encoder = png::Encoder::new(&mut bytes, width, height);
     encoder.set_color(color);
@@ -52,28 +57,47 @@ fn encode_png(width: u32, height: u32, color: png::ColorType, palette: Option<Ve
 /// Encode a capture within a bounded size. The image always keeps the window's own width and height,
 /// because point actions are addressed in these pixel coordinates; only color and detail are reduced.
 pub(crate) fn png_data_url(width: u32, height: u32, bgra: &[u8]) -> Result<String, String> {
-    let mut rgb = Vec::new();
-    rgb.try_reserve_exact(bgra.len() / 4 * 3)
-        .map_err(|error| format!("Windows could not allocate PNG pixels: {error}"))?;
-    for px in bgra.chunks_exact(4) {
-        rgb.extend_from_slice(&[px[2], px[1], px[0]]);
+    let count = (width as usize).checked_mul(height as usize).ok_or("PNG dimensions overflow")?;
+    if count == 0 || count.checked_mul(4) != Some(bgra.len()) { return Err("Invalid capture buffer".into()); }
+    // Only skip the lossless attempt for large, noisy frames. Flat UI and text retain exact colors.
+    let noisy = count >= 1_900_000 && {
+        let mut samples = [0u32; 512];
+        let mut transitions = 0;
+        for (i, sample) in samples.iter_mut().enumerate() {
+            let offset = i * (count / 512) * 4;
+            let px = &bgra[offset..offset + 8];
+            *sample = u32::from_le_bytes([px[0], px[1], px[2], 0]);
+            transitions += usize::from((0..3).any(|c| px[c].abs_diff(px[c + 4]) > 48));
+        }
+        samples.sort_unstable();
+        transitions > 450 && samples.windows(2).filter(|s| s[0] != s[1]).count() > 480
+    };
+    let mut bytes = Vec::new();
+    if !noisy {
+        let mut rgb = Vec::new();
+        rgb.try_reserve_exact(count * 3).map_err(|error| error.to_string())?;
+        for px in bgra.chunks_exact(4) { rgb.extend_from_slice(&[px[2], px[1], px[0]]); }
+        bytes = encode_png(width, height, png::ColorType::Rgb, None, &rgb)?;
     }
-    let mut bytes = encode_png(width, height, png::ColorType::Rgb, None, &rgb)?;
-    if bytes.len() > EXACT_COLOR_LIMIT_BYTES {
+    if noisy || bytes.len() > EXACT_COLOR_LIMIT_BYTES {
         let level = |value: u8, steps: u32| (u32::from(value) * (steps - 1) + 127) / 255;
         let palette: Vec<u8> = (0..252u32)
             .flat_map(|index| [index / 42 * 51, index / 6 % 7 * 255 / 6, index % 6 * 51])
             .map(|value| value as u8)
             .collect();
         let columns = width as usize;
-        for block in [1usize, 2, 4, 8] {
-            let indexed: Vec<u8> = (0..columns * height as usize)
-                .map(|at| {
-                    let (x, y) = (at % columns / block * block, at / columns / block * block);
-                    let px = &rgb[(y * columns + x) * 3..][..3];
-                    (level(px[0], 6) * 42 + level(px[1], 7) * 6 + level(px[2], 6)) as u8
-                })
-                .collect();
+        let mut indexed = vec![0u8; count];
+        for block in [1usize, 2, 4, 8].into_iter().skip(if noisy { 2 } else { 0 }) {
+            for y in (0..height as usize).step_by(block) {
+                let start = y * columns;
+                for (x, chunk) in indexed[start..start + columns].chunks_mut(block).enumerate() {
+                    let px = &bgra[(start + x * block) * 4..];
+                    chunk.fill((level(px[2], 6) * 42 + level(px[1], 7) * 6 + level(px[0], 6)) as u8);
+                }
+                for row in y + 1..(y + block).min(height as usize) {
+                    indexed.copy_within(start..start + columns, row * columns);
+                }
+            }
             bytes = encode_png(width, height, png::ColorType::Indexed, Some(palette.clone()), &indexed)?;
             if bytes.len() <= CAPTURE_LIMIT_BYTES {
                 break;
@@ -280,7 +304,11 @@ mod tests {
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             (seed >> 24) as u8
         }).collect();
+        PASSES.with(|n| n.set(0));
+        let start = std::time::Instant::now();
         let url = png_data_url(width, height, &pixels).unwrap();
+        eprintln!("capture {:?}, {} bytes, {} encodes", start.elapsed(), url.len(), PASSES.with(|n| n.get()));
+        assert_eq!(PASSES.with(|n| n.get()), 1);
         assert!(url.len() <= 700 * 1024, "{} bytes", url.len());
         let (w, h, _) = decoded(&url);
         assert_eq!((w, h), (width, height), "point locators use these pixel coordinates");

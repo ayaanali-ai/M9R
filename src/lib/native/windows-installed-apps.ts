@@ -409,7 +409,7 @@ export function createWindowsInstalledAppInventory(options: {
       } catch (error) {
         if (!fallback) throw error;
       }
-      if (!inventory) return fallback && supported ? discoverInstalledWindowsApp(name, runPowerShell) : undefined;
+      if (!inventory) return fallback && supported ? once(`discovery:${nameKey}`, () => discoverInstalledWindowsApp(name, runPowerShell)) : undefined;
       const fallbackKey=nameKey;
       let packagedMatches = inventory.packaged.filter((app) => hasPackagedName(app, fallbackKey));
       // An empty packaged list was the rule, not a rare native failure: the
@@ -439,22 +439,22 @@ export function createWindowsInstalledAppInventory(options: {
         if (appUserModelId) {
           return identityFromDescription(executable, { appUserModelId }, inventory.packaged);
         }
-        let description: ExecutableDescription | undefined;
-        try {
-          description = parseExecutableDescription(await once(`describe:${executable.toLowerCase()}`,
-            () => runNative(["--describe-executable", executable], 5_000)));
-        } catch (error) {
-          if (!fallback) throw error;
-        }
-        if (!description && fallback) {
-          description = parseExecutableDescription(await runPowerShell(WINDOWS_RENDERER_DISCOVERY_SCRIPT,
+        const description = await once(`describe:${executable.toLowerCase()}`, async () => {
+          try {
+            const native = parseExecutableDescription(await runNative(["--describe-executable", executable], 5_000));
+            if (native || !fallback) return native;
+          } catch (error) {
+            if (!fallback) throw error;
+          }
+          return parseExecutableDescription(await runPowerShell(WINDOWS_RENDERER_DISCOVERY_SCRIPT,
             { M9R_APP_LAUNCHER: executable }));
-        }
+        });
         if (!description) return undefined;
         return identityFromDescription(executable, description, inventory.packaged);
       }
       if (!fallback || !supported) return undefined;
-      const described = await runPowerShell(WINDOWS_RENDERER_IDENTITY_FALLBACK_SCRIPT, { M9R_APP_LAUNCHER: executable });
+      const described = await once(`renderer:${executable.toLowerCase()}`, () =>
+        runPowerShell(WINDOWS_RENDERER_IDENTITY_FALLBACK_SCRIPT, { M9R_APP_LAUNCHER: executable }));
       const resolved = parseExecutableDescription(described);
       if (!resolved || !resolved.windowExecutablePath || !win32.isAbsolute(resolved.windowExecutablePath)
         || !/\.exe$/i.test(resolved.windowExecutablePath)) return undefined;
