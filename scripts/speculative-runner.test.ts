@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {reflexSchema} from "../src/lib/native/eyes";
+test("10B animated destinations use exact URL evidence for a terminal navigation wait",()=>{
+ const navigate="https://example.org/maps";
+ const wait={waitForVisualSettle:250,timeoutMs:900};
+ const plan=(steps:object[])=>reflexSchema.parse({...input,steps}).steps;
+ assert.deepEqual(plan([{navigate},wait]),[{navigate},{waitForUrlMatch:navigate,timeoutMs:900}]);
+ assert.deepEqual(plan([{navigate},wait,{key:"Tab"}])[1],wait);
+ assert.deepEqual(plan([{key:"Tab"},wait])[1],wait);
+});
 const editor={role:"edit",automationId:"input"};
 const input={appId:"arbitrary",operationId:"compose",steps:[
  {waitForWindow:true},{uiaFocus:editor},{uiaSetValue:editor,text:"alpha"},{hotkey:["ctrl","a"]},{typeText:"world"},

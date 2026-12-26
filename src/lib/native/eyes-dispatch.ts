@@ -182,9 +182,11 @@ export function eyesDispatch(deps:{
         finally {if(once)live?.stop();}
         reply=await summarize(reply,host.desktop,window,v.steps.length);
         if(reply.ok){
-          if(skill?.verified(reply))speechTiming(task.ownerRequestId,"verified_effect",id);
-          const receipt=await tx.commit({status:"applied"});
+          const playback=skill?.verified(reply)||v.steps.some(s=>"playFirstVideo" in s)&&
+            (reply.timings as {clockAdvanced?:boolean}|undefined)?.clockAdvanced===true;
+          const receipt=await tx.commit({status:"applied",detail:(playback?"playback:":"program:")+id});
           if(receipt.status!=="committed")return {ok:false,error:"Input outcome unresolved. Observe the target before another action.",dispatchState:"uncertain"};
+          if(playback)speechTiming(task.ownerRequestId,"verified_effect",id);
           if(skill)await skill.settle(reply).catch(()=>{reply.cacheError=true;});
           else if(!risk&&!v.operationId.startsWith("jit-")&&once){
             const learned=await compileTrace({root:host.root,sessionId:identity.sessionId,handle:identity.handle,goal:task.goal,
@@ -195,6 +197,8 @@ export function eyesDispatch(deps:{
         }
         const refused=reply.attempted===false;
         await tx.abort(String(reply.error),{status:refused?"refused":"uncertain"});
+        if(!refused && Number(reply.completedSteps)>0 && Number(reply.completedSteps)<v.steps.length)
+          return {...reply,dispatchState:"partial",recovery:"Inspect the target. Do not replay completed steps. Resume only missing work after observation."};
         return {...reply,dispatchState:refused?"not-dispatched":"uncertain"};
       }catch(e){await tx.abort(String(e),{status:"uncertain"});throw e;}
     }finally{writer.finish?.();}

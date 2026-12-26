@@ -253,6 +253,7 @@ test("owner pipe publishes peer cursor, isolates rooms, fences retries and stops
     console.log(JSON.stringify({window:{title:'fixture'}}));
     require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
       const {id,pixel,steps}=JSON.parse(line);
+      if(steps[1]?.waitForUrlMatch)return console.log(JSON.stringify({id,ok:false,sent:1,attempted:true,error:"plan expired",timings:{steps:[{effect:"dispatched"},{effect:"failed"}]}}));
       if(steps[0].verify)return console.log(JSON.stringify({id,ok:steps[0].verify.label!=="Send message",sent:0,attempted:false}));
       console.log(JSON.stringify({id,ok:pixel ? pixel[4]===255 : steps[0].navigate ? steps[3]?.verify?.value==="mars" : steps[0].click.join(",")==="25,20",sent:steps.length}));
     })`],{windowsHide:true}));
@@ -299,6 +300,14 @@ test("owner pipe publishes peer cursor, isolates rooms, fences retries and stops
     assert.equal(prompts,4,"watching a window the task already uses needs no prompt");approved=true;
     assert.equal((await mixed()).ok,false);
     assert.throws(()=>host.session(store.getTask(a.id)!));
+    const nav={appId:"chrome",operationId:"partial-nav",timeoutMs:3500,steps:[{navigate:"https://example.org/"},{waitForVisualSettle:250}]};
+    const partial=await call(a.token,a.id,nav);
+    assert.equal(partial.ok,false);
+    assert.equal(Reflect.get(partial,"dispatchState"),"partial");
+    assert.equal(Reflect.get(partial,"completedSteps"),1);
+    assert.equal((await call(a.token,a.id,nav)).ok,false);
+    const {desktopWindowMutationTarget}=await import("../src/lib/native/multiplayer-dispatch-fence");
+    await fence.observeSurface(desktopWindowMutationTarget(target).surfaceId);
     const ready=await start();assert.ok(ready.ok,JSON.stringify(ready));
     assert.equal((await call(c.token,c.id,{action:"read"})).ok,false);
     const initial=await call(b.token,b.id,{action:"read"}) as {ok:boolean;version:number};
@@ -334,6 +343,19 @@ test("owner pipe publishes peer cursor, isolates rooms, fences retries and stops
   } finally {host.close();await broker?.close();store.close();removeTestFixtureRoot(root);}
 });
 
+test("10B stale numbered target requires fresh exact runtime evidence on the same window",async t=>{
+  t.mock.timers.enable({apis:["Date"],now:100});
+  const {Foreground}=await import("../src/lib/native/live-foreground");
+  const f=new Foreground(),window={pid:11,windowId:"14",title:"Browser",bounds:[0,0,900,500]};
+  const button={key:"[14,21]",name:"Next",role:"button",focus:false,rect:{x:11,y:50,width:42,height:30}};
+  f.update({window,controls:[button]});f.update({window,controls:[]});
+  t.mock.timers.tick(11000);
+  const refresh=async()=>{f.update({window,controls:[button]});};
+  await assert.rejects(f.resolve(1,{...window,pid:22},false,refresh));
+  assert.equal((await f.resolve(1,window,false,refresh)).key,button.key);
+  f.update({window,controls:[]});t.mock.timers.tick(11000);
+  await assert.rejects(f.resolve(1,window,false,async()=>{f.update({window,controls:[{...button,key:"[14,22]"}]});}));
+});
 test("foreground numbering survives reorder, emits only changed controls and rejects retired IDs",async()=>{
   const {Foreground}=await import("../src/lib/native/live-foreground");
   const f=new Foreground();

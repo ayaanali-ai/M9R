@@ -47,7 +47,6 @@ export class Foreground {
     const window=w && {...w,title:clean(w.title)};
     const same=w && sameWindow(w,this.window);
     if(!same)this.retired.clear();
-    else for(const [id,item] of this.retired)if(item.until<Date.now())this.retired.delete(id);
     const next=new Map<string,ElementInfo & {id:number}>();
     const previousIds=new Map<string,number>();
     const changed=[];
@@ -88,16 +87,16 @@ export class Foreground {
     try{return this.control(id,target,editor);}
     catch(error){
       const prior=this.retired.get(id);
-      if(!prior || !sameWindow(target,this.window) || prior.until<Date.now())throw error;
+      if(!prior || !sameWindow(target,this.window))throw error;
       await refresh();
-      if(!sameWindow(target,this.window) || prior.until<Date.now())throw error;
+      if(!sameWindow(target,this.window))throw error;
       const old=prior.row;
       const matches=[...this.rows.values()].filter(c=>c.role===old.role && c.name===old.name && c.key.startsWith("["));
       const row=matches[0];
       if(!row || matches.length!==1)throw error;
       if(row.key!==old.key){
         const a=row.rect,b=old.rect;
-        if(editor || row.role!=="button" || a.x!==b.x || a.y!==b.y || a.width!==b.width || a.height!==b.height)throw error;
+        if(prior.until<Date.now() || editor || row.role!=="button" || a.x!==b.x || a.y!==b.y || a.width!==b.width || a.height!==b.height)throw error;
       }
       return this.control(row.id,target,editor);
     }

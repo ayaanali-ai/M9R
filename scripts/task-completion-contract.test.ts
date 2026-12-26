@@ -6,6 +6,28 @@ import { createLocalStore, rmSync } from "./test-store-cleanup";
 import { taskCompletionReport } from "../src/lib/native/task-completion-contract";
 import { nextLogicalTaskContext, logicalTaskHandoff, ownerBroadcastProgress } from "../src/lib/native/logical-task-context";
 
+test("10A T1236 and T1237 cannot complete on narration, other tasks or mere dispatch",async()=>{
+  const temp=resolve(".test-tmp"); mkdirSync(temp,{recursive:true});
+  const root=mkdtempSync(join(temp,"effect-"));
+  const store=createLocalStore(root);
+  try {
+    const who=await store.issueIdentity("codex","codex","effect-session");
+    const {task}=await store.addTask({from:"you",to:"codex",origin:"human_typed",goal:"Codex, can you go over to YouTube in a new tab and play a video from Fresh & Fit?",idempotencyKey:"yt",ownerRequestId:"voice-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",targetSession:who.sessionId});
+    await store.markDelivered([task.id],who.sessionId);
+    const done={status:"completed" as const,remainingWork:[]};
+    const report=()=>store.recordTaskResult(who.token,task.id,"Player active",done);
+    assert.equal((await report()).ok,false);
+    const receipt={runId:"run",branchId:"branch",agentId:"agent",handle:"codex",provider:"codex",surfaceId:"surface",targetKey:"page",status:"committed" as const,surfaceRevision:1};
+    for(const detail of ["playback:T9999","program:"+task.id]){
+      await store.recordMutationReceipt({...receipt,operationId:detail,detail});
+      assert.equal((await report()).ok,false);
+    }
+    assert.notEqual((await store.setResult(task.id,"Playing",done))?.receipt?.state,"completed");
+    await store.recordMutationReceipt({...receipt,operationId:"verified",detail:"playback:"+task.id});
+    assert.equal((await report()).ok,true);
+    assert.equal(store.getTask(task.id)?.receipt?.state,"completed");
+  }finally{store.close();rmSync(root,{recursive:true,force:true});}
+});
 test("incomplete work is preserved without a completed receipt or successful result", async () => {
   const temp = resolve(".test-tmp"); mkdirSync(temp, { recursive: true });
   const root = mkdtempSync(join(temp, "completion-"));

@@ -55,6 +55,10 @@ export const reflexSchema=programFields.refine(v=>!(v.pixel && v.control),"One t
     if(v.appWindowHandle!==undefined && !z.string().uuid().safeParse(v.appWindowHandle).success)delete v.appWindowHandle;
     if(v.appWindowHandle){delete v.appId;delete v.windowTitle;}
     const [s]=v.steps;
+    const end=v.steps.at(-1),prior=v.steps.at(-2);
+    if(end&&"waitForVisualSettle" in end&&prior&&"navigate" in prior){
+      v.steps[v.steps.length-1]={waitForUrlMatch:prior.navigate,...(end.timeoutMs?{timeoutMs:end.timeoutMs}:{})};
+    }
     if(!v.appWindowHandle && v.steps.length===1 && s && "playFirstVideo" in s && s.theaterMode && !s.freshness)
       v.steps=[{reflex:"theater_mode"}];
     if(playerSteps(v.steps))v.timeoutMs=Math.min(v.timeoutMs,3000);

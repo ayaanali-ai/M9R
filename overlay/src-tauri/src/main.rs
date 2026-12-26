@@ -225,6 +225,10 @@ impl NextPill {
     }
 
     fn hit(&self, x: f64, y: f64) -> bool {
+        self.contains(x,y) && RENDERER_PULSE.lock().is_ok_and(|pulse|
+            pulse.is_some_and(|p| fresh_at(overlay_diagnostics::now_ms(),p.at)))
+    }
+    fn contains(&self, x: f64, y: f64) -> bool {
         self.scale.is_finite() && self.scale > 0.0 && self.rect.hit(
             HIT_MARGIN, (x - self.window_x + 0.5) / self.scale, (y - self.window_y + 0.5) / self.scale)
     }
@@ -271,6 +275,9 @@ struct PillRendererPulse {
 }
 
 static RENDERER_PULSE: Mutex<Option<PillRendererPulse>> = Mutex::new(None);
+fn fresh_at(now:u64,at:u64)->bool {
+    at!=0 && at<=now.saturating_add(2_000) && now.saturating_sub(at)<=6_000
+}
 
 #[tauri::command]
 fn pill_renderer_pulse(window: WebviewWindow, at: u64, frame_at: Option<u64>) {
@@ -395,8 +402,7 @@ fn spawn_heartbeat(app: AppHandle) {
         let window = window_pulse.lock().map(|pulse| *pulse).unwrap_or_default();
         let renderer = RENDERER_PULSE.lock().ok().and_then(|pulse| *pulse);
         let frame_at = renderer.and_then(|pulse| pulse.frame_at);
-        let fresh = |timestamp| timestamp != 0 && timestamp <= at.saturating_add(2_000)
-            && at.saturating_sub(timestamp) <= 6_000;
+        let fresh = |timestamp| fresh_at(at,timestamp);
         let visible = window.visible == Some(true) && fresh(window.at)
             && renderer.is_some_and(|pulse| fresh(pulse.at)) && frame_at.is_some_and(fresh);
         if let Ok(mut beat) = serde_json::from_str::<serde_json::Value>(
@@ -2234,6 +2240,18 @@ mod screen_glow_tests {
 
 #[cfg(test)]
 mod one_pill_window_tests {
+    #[test]
+    fn frozen_renderer_releases_notch_input_until_fresh_pulse() {
+        let rect = serde_json::from_str(include_str!("../../../scripts/fixtures/notch-expanded.json")).unwrap();
+        let pill = super::NextPill { rect, scale:1., ..Default::default() };
+        let pulse=|at| *super::RENDERER_PULSE.lock().unwrap()=Some(super::PillRendererPulse{at,frame_at:Some(at)});
+        pulse(1);
+        let stale=pill.hit(720.,10.);
+        pulse(super::overlay_diagnostics::now_ms());
+        let fresh=pill.hit(720.,10.);
+        *super::RENDERER_PULSE.lock().unwrap()=None;
+        assert!(!stale && fresh);
+    }
     use super::{has_open_app_argument, has_update_shutdown_argument, heartbeat_json, IslandRect, HIT_MARGIN, NEXT_H, NEXT_W, OPEN_APP_ARGUMENT, UPDATE_SHUTDOWN_ARGUMENT};
 
     #[test]
@@ -2242,11 +2260,11 @@ mod one_pill_window_tests {
         for scale in [1., 1.25, 1.5] {
             let mut pill = super::NextPill { rect, scale, ..Default::default() };
             let pos = super::PhysicalPosition::new(-1920, -180);
-            assert!(pill.hit(720.*scale, 10.*scale));
+            assert!(pill.contains(720.*scale, 10.*scale));
             assert_eq!(pill.position_event(&super::WindowEvent::Moved(pos)), Some(pos));
-            assert!(pill.hit(-1920.+720.*scale, -180.+10.*scale));
-            assert!(!pill.hit(-1920.+400.*scale, -180.+10.*scale));
-            assert!(!pill.hit(720.*scale, 10.*scale));
+            assert!(pill.contains(-1920.+720.*scale, -180.+10.*scale));
+            assert!(!pill.contains(-1920.+400.*scale, -180.+10.*scale));
+            assert!(!pill.contains(720.*scale, 10.*scale));
         }
     }
 

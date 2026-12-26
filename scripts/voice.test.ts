@@ -315,7 +315,7 @@ function discussion(voice:boolean){
   return {ui,connect,ask,answer,replies,play,calls,stops,members};
 }
 
-function callRig(t:import("node:test").TestContext,remote:boolean|"v4"=false,whisperMs=400){
+function callRig(t:import("node:test").TestContext,remote:boolean|"v4"=false,whisperMs=400,playThrough=false){
   t.mock.timers.enable({apis:whisperMs===400?["setTimeout","setInterval"]:["setTimeout","setInterval","Date"],now:Date.now()});
   const d=discussion(false),saved=new Map<string,PropertyDescriptor|undefined>();
   const tracks=[{enabled:true,onended:()=>{},stop(){this.enabled=false;}}];
@@ -330,7 +330,9 @@ function callRig(t:import("node:test").TestContext,remote:boolean|"v4"=false,whi
     AudioWorkletNode:class{port={postMessage(){}};connect(){}disconnect(){}},
     navigator:{mediaDevices:{getUserMedia:async()=>{clock.requests++;return {getTracks:()=>tracks};}}},
     AudioContext:class{get currentTime(){return clock.time;}audioWorklet={addModule:async()=>{}};async resume(){}async close(){}
-      createBufferSource=()=>({...node,start(at:number){starts.push(at);},stop(at:number){stops.push(at);}});
+      createBufferSource=()=>({...node,onended:undefined as undefined|(()=>void),start(at:number){
+        starts.push(at);if(playThrough)setTimeout(()=>this.onended?.(),1000*(at-clock.time+1));
+      },stop(at:number){stops.push(at);}});
       createBuffer=()=>({duration:1,getChannelData:()=>new Float32Array(100)});
       destination=output;
       createGain=()=>{
@@ -898,6 +900,41 @@ test("8D.1 context preserves an earlier owner correction across short follow-ups
   assert.match(d.calls.at(-1)!.text,/only 41 passed rollback/);
 });
 
+test("10C named stop targets the first parallel job while the second can still finish",async t=>{
+  const d=director("Codex, open Maps. Claude, open Notepad.");t.after(()=>d.ui.close());await d.accept();
+  d.say("Codex, cancel that.");
+  assert.deepEqual(d.canceled,["T1"]);
+  d.finish("Canceled work must stay silent.","codex",1);
+  assert.equal(d.ui.snapshot().voice?.turn,undefined);
+  assert.equal(d.finish("Itinerary ready.","claude",2)?.text,"Itinerary ready.");
+});
+test("10C a busy peer answers over audio and both work results survive the aside",async t=>{
+  const d=callRig(t,false,400,true);d.start();await d.tick();
+  d.ask("Codex, open Maps. Claude, open Notepad.");
+  await d.tick();
+  d.answer(2,"Codex, is the museum nearby?");
+  assert.deepEqual(d.calls.map(c=>[c.handle,c.intent]),[["codex","work"],["claude","work"],["codex","conversation"]]);
+  assert.match(d.calls[2]!.text,/museum nearby/);
+  d.sync();await d.tick();
+  d.answer(3,"It's five minutes away.");
+  d.answer(1,"The route is open.");
+  for(let i=0;i<40;i++){d.sync();await d.tick(250);}
+  assert.equal(d.synth.filter(line=>line&&line!=="Ready.").join(" "),"Codex, is the museum nearby? It's five minutes away. The route is open.");
+  assert.equal(d.commands.filter(x=>x.release&&!x.failed).length,3);
+  assert.ok(d.starts.length>=3);
+  assert.deepEqual(d.cancellations,[]);
+});
+test("10C T1234 both parallel results stay audible across a side question and never replay",async t=>{
+  const d=discussion(true);t.after(()=>d.ui.close());
+  d.ask("Claude, open Notepad.");d.ask("Codex, open Maps.");d.ask("Claude, what is the budget?");
+  await new Promise(r=>setImmediate(r));
+  d.answer(3,"Eight hundred dollars.");d.answer(1,"Itinerary ready.");d.answer(2,"Map ready.");
+  for(const text of ["Eight hundred dollars.","Itinerary ready.","Map ready."]){
+    assert.equal(d.ui.snapshot().voice?.turn?.text,text);d.play();
+  }
+  d.answer(1,"Itinerary ready.");assert.equal(d.ui.snapshot().voice?.turn,undefined);
+  assert.deepEqual(d.stops,[]);
+});
 test("8B an aside preserves the exact owner for a correction then Stop",async t=>{
   const d=workingCall("huddle");t.after(()=>d.ui.close());await d.accept();
   d.say("Codex, why is it blue?");assert.equal(d.calls[1]?.handle,"codex");
@@ -965,23 +1002,46 @@ test("T1120 holds Codex at speech onset across a 4800ms follow-up", t=>{
 test("T1119 standalone Codex keeps the next utterance for 3.5s across barge-in", t=>{
   t.mock.timers.enable({apis:["Date","setTimeout"]});
   for(const [first,gap,next,who] of [["Codex.",1500,"Gorut YouTube.","codex"],["OpenCode.",1500,"Gorut YouTube.","opencode"],
-    ["Codex.",4000,"Gorut YouTube.","claude"],["Codex.",1000,"OpenCode, go.","opencode"]] as const){
+    ["Codex.",4000,"Gorut YouTube.",undefined],["Codex.",1000,"OpenCode, go.","opencode"]] as const){
     const d=director(first);
     try{
       assert.deepEqual(d.calls,[]);
       t.mock.timers.tick(gap);d.ui.voice({user:true});
       const say=(text:string)=>d.ui.handleExtensionMessage({type:"ui-command",text,context:{},recipients:["claude","codex","opencode"]});
-      say(next);assert.deepEqual(d.calls,[who]);
-      say("Next.");assert.equal(d.calls.at(-1),"claude");
+      say(next);assert.deepEqual(d.calls,who?[who]:[]);
+      say("Next.");assert.deepEqual(d.calls,who?[who,who]:[]);
     }finally{d.ui.close();}
   }
 });
 
+test("10A noisy and trailing direct address reach Codex exactly once, mentions stay context",t=>{
+  for(const text of ["İleriye satın. Codex, open Google Maps in Chrome.",
+    "Aaau. Okay, thank you. Okay, uh, Codex, can you now open a new tab, navigate to YouTube?",
+    "Can you open the map, Codex?"]){
+    const d=director(text);t.after(()=>d.ui.close());
+    assert.deepEqual(d.calls,["codex"]);
+    assert.equal(d.deliveries[0]?.intent,"work");
+    d.say("Claude, what do you think of Codex's plan?");
+    assert.deepEqual(d.calls,["codex","claude"]);
+  }
+});
+test("10A distinguish a spoken mention from a mid-clause vocative",async()=>{
+  const {address}=await import("../src/lib/native/conversation-reply");
+  const names=(text:string)=>address(text,["codex","claude"]).names;
+  assert.deepEqual(names("Codex was saying something interesting."),[]);
+  assert.deepEqual(names("Thanks for that, Codex, can you open the map?"),["codex"]);
+  assert.deepEqual(names("Claude, can you tell Codex to check?"),["claude"]);
+  assert.deepEqual(names("Tell me about Codex, please."),[]);
+});
+test("10A unassigned huddle work never silently selects the first agent",t=>{
+  const d=director("Open the map",["claude","codex"]);t.after(()=>d.ui.close());
+  assert.deepEqual(d.calls,[]);
+});
 test("bounded spoken prefixes route codecs without recruiting incidental mentions",()=>{
   for(const [text,recipient] of [["No, no, no, don't worry about that. Okay, codecs, open Gemini then open code.","codex"],
-    ["Okay, Code X, go.","codex"],["What do you think of codecs?","claude"],["No, no, no, no, Codex","claude"]] as const){
+    ["Okay, Code X, go.","codex"],["What do you think of codecs?","claude"],["No, no, no, no, Codex",undefined]] as const){
     const d=director(text);
-    try{assert.deepEqual(d.calls,[recipient]);}finally{d.ui.close();}
+    try{assert.deepEqual(d.calls,recipient?[recipient]:[]);}finally{d.ui.close();}
   }
 });
 

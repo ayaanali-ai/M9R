@@ -50,7 +50,7 @@ fn wait(p:&Program,v:&Value)->Result<(),String>{
     loop{
         p.ready()?;
         if let Some(url)=v["waitForUrlMatch"].as_str(){
-            if p.current_page().as_deref()==Some(url){return Ok(());}
+            if p.current_page().is_some_and(|page|super::super::omnibox::same_destination(url,&page)){return p.ready();}
         }else{
             let mut title=[0u16;512];
             let n=unsafe{GetWindowTextW(p.hwnd,&mut title)};

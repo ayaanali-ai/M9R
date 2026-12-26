@@ -4,6 +4,21 @@ Read this at the start of every session; update it before ending every session.
 
 ## Current state
 
+### Cut 10A–C · dev-tested on 35fac780 + working diff
+1. Root cause — conversation-reply.ts:47 missed late addresses, local-store.ts:4070 accepted narration, overlay main.rs:229 trusted stale geometry, omnibox.rs:17 rejected equivalent roots, voice-floor.ts:22,79 conflated work ownership with the speaker.
+2. Files changed + net lines added/deleted — 17 files +316/-73 (+243) including this entry, excluding eight pre-existing handoff lines. Six unrelated media files untouched.
+3. New regression test name + proof it failed before the fix — 10A T1236/T1237 accepted completion without evidence, frozen_renderer_releases_notch_input_until_fresh_pulse retained input, equivalent_browser_urls_submit_once_without_accepting_lookalikes withheld Enter, 10B owner pipe returned uncertain for a partial prefix, 10C named stop canceled T3 instead of T1 and busy peer never answered.
+4. Exact commands run + exact pass/fail/skip counts — `npx tsc --noEmit -p .` passed. `node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/voice.test.ts scripts/task-completion-contract.test.ts scripts/managed-provider-owner-queue.test.ts scripts/eyes.test.ts scripts/speculative-runner.test.ts scripts/multiplayer-dispatch-fence.test.ts scripts/stage-operation-receipts.test.ts scripts/native-dispatch-contract.test.ts scripts/local-store-mutation-receipts.test.ts scripts/multiplayer-mutation-scheduler.test.ts scripts/mcp-inbox.test.ts scripts/web-broker-server.test.ts` 336/0/0. `cargo test --offline --manifest-path native-input-host/Cargo.toml eyes:: -- --test-threads=1` 33/0/1 ignored. `cargo test --offline --release --manifest-path overlay/src-tauri/Cargo.toml -- --test-threads=1` 33/0/0.
+5. Status — dev-tested. `npm run check:guardrails`, `npm run verify:push` (293 lint warnings, zero errors), `git diff --check` passed. No installed proof or latency claim. Next verify two concurrent jobs, peer question, named stop, genuine playback and taskbar recovery on Windows.
+
+### Installed Pass 2 · 2026-12-26
+
+1. Root cause — scripts/install-dev.mjs:29 creates timestamped output on each attempt. The interrupted build also left engine staging.
+2. Files changed — this local handoff and ignored .workcache/install-dev-retained.ps1. Keep HEAD 35fac780. The local helper is optional and plain npm does not prune.
+3. Regression evidence — no product changes. After preview and pruning, only 35fac780 and rollback 088b8fb6 remain in dev-install. One broker and one overlay.
+4. Verification — npm run check:full -- --serial 4021/0/0, CI #194 green, npm run install:dev 89/0/0, 183 artifacts verified. The helper's -AfterInstall preview and -AfterInstall -Prune passed. Future clean tracked checkouts may run pwsh -File .workcache/install-dev-retained.ps1 -Prune to build and retain two verified packages.
+5. Status — installed-live-verified for health and artifact identity. See .workcache/pass2-35fac780/health.json. No live agent calls.
+
 ### Pass 2 deployment from d432af59
 
 The UIA walk shrank by three lines. The shell_accessibility.rs ceiling is now 1698. The previous storage cleanup record below belongs with this checkout. Verify release status separately against GitHub CI, the local dev receipt and the running broker. Full checks use `npm run check:full -- --serial`. The six untracked media files must be restored after the clean-tree install.

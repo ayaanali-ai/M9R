@@ -938,7 +938,7 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
           if(!reply){clearTimeout(liveSay.get(runKey)?.flushTimer);liveSay.delete(runKey);return;}
           if(reply.kind==="act"){
             liveSay.delete(runKey);
-            if(!asked||floor.active()?.agent===event.handle)system("That needs a tool. Ask again when the current task finishes.",event.handle);
+            if(!asked||floor.active(event.handle))system("That needs a tool. Ask again when the current task finishes.",event.handle);
             else command({type:"ui-command",text:`@${event.handle} ${asked.text}`,context:asked.context},false,asked.line);
             return;
           }
@@ -1014,11 +1014,12 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
     const unknown = mentioned.filter((h) => !known.includes(h) && h !== "all");
     const everyone = mentioned.includes("all") && !known.includes("all");
     const oneSelected = selected.length === 1 ? selected[0] : undefined;
-    const active=activeDesktop();
-    const follow=active && (!mentioned.length || (mentioned.length===1 && mentioned[0]===active.agent))?active:undefined;
     const text=message.text.trim(), phrase=text.toLowerCase().replace(/[.!]+$/,"").replace(/,\s*/g," ");
-    const addressed = floor.instruction(text) || (!typedMentions.length && plainAddress(text,known)?.instruction) || text;
     const roll = address(text,known); // A bare "Claude and Codex" only opens the floor.
+    const assignee=roll.names.length===1?roll.names[0]:oneSelected;
+    const active=activeDesktop();
+    const follow=assignee?floor.active(assignee)??(active?.agent===assignee?active:undefined):!mentioned.length?active:undefined;
+    const addressed = floor.instruction(text) || (!typedMentions.length && plainAddress(text,known)?.instruction) || text;
     const intent = rerun ? "work" : roll.names.length && !roll.rest ? "conversation" : ownerTurnIntent(addressed, !!follow);
     const correction=["wrong video","not that one","no the latest","no the latest one","no the newest one"].includes(phrase);
     const recipient=follow?.agent??oneSelected??(lastAddressed.length===1?lastAddressed[0]:known.length===1?known[0]:undefined);
@@ -1028,7 +1029,7 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
     if(follow && interruption){
       // A task without its receipt has nothing to resume yet, so holding it withdraws it.
       if(interruption==="pause" && follow.taskId)command({...message,text:`@${follow.agent} pause`,requestId:undefined});
-      else if(floor.active())floor.stopWork();
+      else if(floor.active(follow.agent))floor.stopWork(follow.agent);
       else sessions?.cancelOwnerTurn?.(follow.agent,follow.taskId);
       return;
     }

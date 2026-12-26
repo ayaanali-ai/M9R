@@ -1,10 +1,35 @@
+#[test]
+fn equivalent_browser_urls_submit_once_without_accepting_lookalikes(){
+    let requested="https://example.org";
+    let sent=std::cell::Cell::new(0);
+    for read in ["https://example.org.evil/", "http://example.org/", "https://example.org/?q=1","https://example.org@evil.org/","https://EXAMPLE.org:443/ "] {
+        let result=confirm_address(requested,||Some(read.into()),||{sent.set(sent.get()+1);Ok(())});
+        assert_eq!(result.is_ok(),read.ends_with(' '));
+    }
+    assert_eq!(sent.get(),1);
+}
 use super::*;
 use windows::core::Interface;
 use windows::Win32::UI::Accessibility::*;
 
+// Only normalize scheme/host casing, the default port and the empty root path.
+// Never equate a partial write, another origin or a changed path/query.
+pub(super) fn same_destination(expected:&str,actual:&str)->bool{
+    fn parts(url:&str)->Option<(bool,&str,&str)>{
+        let (scheme,rest)=url.split_once("://")?;
+        let tls=scheme.eq_ignore_ascii_case("https");
+        if !tls && !scheme.eq_ignore_ascii_case("http"){return None;}
+        let end=rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let (authority,tail)=rest.split_at(end);
+        let host=authority.strip_suffix(if tls {":443"}else{":80"}).unwrap_or(authority);
+        if host.is_empty()||!host.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'.'|b'-')){return None;}
+        Some((tls,host,if tail.is_empty(){"/"}else{tail}))
+    }
+    expected==actual || matches!((parts(expected),parts(actual)),(Some((a,b,c)),Some((x,y,z))) if a==x&&b.eq_ignore_ascii_case(y)&&c==z)
+}
 pub(super) fn confirm_address(url:&str,read:impl Fn()->Option<String>,enter:impl FnOnce()->Result<(),String>)->Result<(),String>{
     for _ in 0..20 {
-        if read().is_some_and(|s|s.trim_end_matches(' ')==url){return enter();}
+        if read().is_some_and(|s|same_destination(url,s.trim_end_matches(' '))){return enter();}
         std::thread::sleep(Duration::from_millis(12));
     }
     Err("navigation cancelled: omnibox readback differs from requested URL; Enter withheld".into())

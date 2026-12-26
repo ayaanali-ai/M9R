@@ -8,7 +8,7 @@ import { sharesOwnerBroadcast } from "./teammate-delegation";
 import { isResumableLogicalTask, nextLogicalTaskContext } from "./logical-task-context";
 import { reportedTurnUsage, type TaskProviderUsageSample } from "./provider-usage-core";
 import { renderWorkingContext, workingContextKey, workingContextRetentionIds, workingContextSchema, workingContextView } from "./task-working-context";
-import { taskCompletionReport, type TaskCompletionReport } from "./task-completion-contract";
+import { missingEffect, taskCompletionReport, type TaskCompletionReport } from "./task-completion-contract";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, posix, win32 } from "node:path";
@@ -4067,6 +4067,8 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
         const timestamp = now();
         const at = timestamp.toISOString();
         let report = taskCompletionReport(clean, completionReport);
+        const missing=report.status==="completed"&&missingEffect(t,s);
+        if(missing)report={status:"incomplete",remainingWork:[missing]};
         const unfinished = report.status === "completed" ? unfinishedAssignment(s, t, timestamp.getTime()) : undefined;
         if (unfinished) report = { status: "incomplete", remainingWork: [`Wait for assignment ${unfinished} and verify its outcome.`] };
         t.completion = { ...report, summary: clean.slice(0, MAX_RESULT_SUMMARY_CHARS), updatedAt: at };
@@ -4328,6 +4330,8 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
         const inWorkflowStep = Boolean(task.ownerWorkflowId && s.ownerWorkflows.some((item) => item.id === task.ownerWorkflowId
           && item.state === "collecting" && ownerWorkflowSteps(item).some((step) => step.taskId === task.id)));
         const unfinished = report.status === "completed" ? unfinishedAssignment(s, task, now().getTime(), inWorkflowStep) : undefined;
+        const missing=report.status==="completed"&&missingEffect(task,s);
+        if(missing)return {ok:false,error:missing};
         if (unfinished) {
           return { ok: false, error: `Task ${id} still depends on assignment ${unfinished}. Wait for its result or report the remaining work as incomplete.` };
         }
