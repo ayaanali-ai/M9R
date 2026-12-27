@@ -136,6 +136,7 @@ const OWNER_PIPE_RETRY_DELAY_MS = 60;
 
 export function requestOwnerPipe<T = unknown>(path: string, request: OwnerPipeRequest, timeoutMs = 2_000): Promise<T | null> {
   const callId = currentMcpCallId();
+  const pipeStart = callId ? performance.now() : undefined;
   const attempt = (attemptNumber: number): Promise<T | null> => new Promise((resolve) => {
     const socket = connect(path);
     let buffer = "";
@@ -176,7 +177,7 @@ export function requestOwnerPipe<T = unknown>(path: string, request: OwnerPipeRe
     });
     socket.on("connect", () => {
       connected = true;
-      if (callId) markMcpBrokerRequest();
+      if (callId) markMcpBrokerRequest(pipeStart);
       socket.write(`${JSON.stringify(callId ? { ...request, callId } : request)}\n`);
     });
   });

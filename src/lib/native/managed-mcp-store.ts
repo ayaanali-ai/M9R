@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { markCredentialLookup } from "./computer-use-latency";
 import { createReadOnlyLocalStore, ownsWorkingTask, validStageTimingInput, type LocalStore } from "./local-store";
 import type { StageTimingEvent, Task } from "./inbox-core";
 import type { VerifiedIdentity } from "./identity-core";
@@ -18,7 +19,12 @@ export function managedMcpStore(root: string, provider: string, sessionId: strin
   // Only cache the bearer sent to the owner pipe. The broker checks it on every request.
   let credential:ReturnType<LocalStore["identityCredentialForSession"]>;
   async function write<T>(op: string, fields = {}, token?: string): Promise<T> {
-    const active = credential ??= reader.identityCredentialForSession(provider, sessionId);
+    if (!credential) {
+      const start = performance.now();
+      try { credential = reader.identityCredentialForSession(provider, sessionId); }
+      finally { markCredentialLookup(start); }
+    }
+    const active = credential;
     if (!active || (token && token !== active.token) || !web.managedWrite) throw Error("Inactive managed session");
     return web.managedWrite<T>(active.token, { op, ...fields });
   }

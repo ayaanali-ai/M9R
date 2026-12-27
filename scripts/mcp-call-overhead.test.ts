@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { createLocalStore } from "@/lib/native/local-store";
+import { createLocalStore, prepareLocalStoreWorkerLayout } from "@/lib/native/local-store";
 import { managedMcpStore } from "@/lib/native/managed-mcp-store";
 import { createWebBrokerClient } from "@/lib/native/web-broker-client";
 import { startWebBroker } from "@/lib/native/web-broker-server";
@@ -82,6 +83,59 @@ test("owner computer replay lookup derives one key regardless of prior action co
  } finally {h.done();}
 });
 
+test("cold managed credential lookup never parses unrelated desktop history",async t=>{
+  const root=mkdtempSync(join(tmpdir(),"m9r-first-call-"));
+  const owner=createLocalStore(root,{}, {onCommitted(){},onPublicationError(error){throw error;}}),session="cold-managed";
+  try {
+    await owner.issueIdentity("codex","codex",session);
+    const {task}=await owner.addTask({from:"you",to:"claude",goal:"fixture",origin:"human_typed",idempotencyKey:"seed"});
+    owner[prepareLocalStoreWorkerLayout]();
+    const db=new DatabaseSync(join(root,"state.db"));
+    const marker="unrelated-history-".repeat(440);
+    try {
+      db.exec("BEGIN");
+      const insert=db.prepare("INSERT INTO task_rows(id,value) VALUES(?,?)");
+      for(let i=2;i<=513;i++){
+        const id="T"+i;
+        insert.run(id,JSON.stringify({...task,id,seq:i,idempotencyKey:id,resultSummary:marker}));
+      }
+      db.exec("COMMIT");
+    } finally {db.close();}
+    const parse=JSON.parse;
+    let unrelated=0;
+    const spy=t.mock.method(JSON,"parse",(raw:string,reviver?:Parameters<typeof parse>[1])=>{
+      if(raw.includes(marker))unrelated++;
+      return parse(raw,reviver);
+    });
+    const times:number[]=[];
+    try {
+      for(let i=0;i<5;i++){
+        const web=createWebBrokerClient({keyPath:brokerKeyPath(root),ownerPipePath:ownerPipePath(root)});
+        const reader=managedMcpStore(root,"codex",session,web);
+        try {
+          const start=performance.now();
+          const found=reader.identityCredentialForSession("codex",session);
+          times.push(performance.now()-start);
+          assert.equal(found?.identity.sessionId,session);
+          assert.equal(reader.identityCredentialForSession("claude-code",session),null);
+          assert.ok(reader.verifyIdentity(found!.token,session));
+          assert.equal(reader.verifyIdentity(found!.token,"foreign"),null);
+          assert.ok(reader.identityTokenFor("codex",session)===found!.token);
+          assert.equal(reader.identityWasRevoked("codex",session),false);
+          if(i===4){
+            await owner.revokeIdentity(session);
+            assert.equal(reader.identityWasRevoked("codex",session),true);
+            assert.equal(reader.identityCredentialForSession("codex",session),null);
+            assert.equal(reader.verifyIdentity(found!.token,session),null);
+          }
+        } finally {reader.close();}
+      }
+    } finally {spy.mock.restore();}
+    console.info("cold credential ms",times.map(n=>n.toFixed(2)),"history parses",unrelated);
+    assert.equal(unrelated,0);
+  } finally {owner.close();rmSync(root,{recursive:true,force:true});}
+});
+
 test("managed MCP owns no writer and only the authenticated broker can settle a receipt", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-owner-only-"));
   const owner = createLocalStore(root), sessionId = "m9r-owner-test";
@@ -133,6 +187,9 @@ test("T1119 routine managed desktop action avoids state reconstruction, extra au
           content:{type:string}[];structuredContent:{target:{targetId:string;revision:string}};isError?:boolean}>}>})._registeredTools;
         const observed=await tools.m9r_computer_observe!.handler({target:"app-window",taskId:task.id,appWindowHandle:"10c9f8a7-b654-4321-89ab-000000000001",mode:"owner-preview"},{});
         assert.ok(!observed.isError,JSON.stringify(observed.content[0]).slice(0,400));
+        const cold=JSON.parse(logs[0]!.slice(logs[0]!.indexOf("{")));
+        assert.ok(cold.credentialMs>=0 && cold.pipeConnectMs>=0,logs[0]);
+        assert.ok(cold.credentialMs+cold.pipeConnectMs<=cold.preBrokerMs+2);
         const target=observed.structuredContent.target;
         let reads=0;
         const get=reader.identityCredentialForSession;
@@ -143,6 +200,8 @@ test("T1119 routine managed desktop action avoids state reconstruction, extra au
         assert.equal(response.content.filter(x=>x.type==="image").length,0);
         const line=logs.at(-1)!;
         const timing=JSON.parse(line.slice(line.indexOf("{")));
+        assert.equal(timing.credentialMs,undefined);
+        assert.ok(timing.pipeConnectMs>=0 && timing.pipeConnectMs<=timing.preBrokerMs+1);
         assert.equal(reads,0);
         assert.ok(timing.preBrokerMs<75,line);
         const result=await tools.m9r_result!.handler({summary:"Window checked",completion:{status:"completed",remainingWork:[]}},{});

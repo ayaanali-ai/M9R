@@ -101,7 +101,7 @@ function composeState(baseRaw: string, parts: readonly StoredPart[]): StoredStat
 
 type DetachedRefresh = { revision: number; raw: string; stageOperations: string | null; computerOperations: string | null };
 export interface SqliteStateReader {
-  readConversationTurns(): string;
+  readSessionField(field: "identities" | "ownerConversationTurns"): string;
   /** The committed document, parsed once; null when the caller's cached revision is current or nothing was ever written. */
   readStored(cachedRevision?: number): { revision: number; stored: StoredState | null };
   /** Database-wide revision for the last committed snapshot. */
@@ -210,7 +210,7 @@ function prepareStateReads(db: DatabaseSync, checkReady = () => {}): SqliteState
   };
   const text = (stored: StoredState | null) => stored === null ? null : stored.raw ?? JSON.stringify(stored.value);
   const readRevision = db.prepare("SELECT rev FROM meta WHERE id = 1");
-  const turns = db.prepare("SELECT json_extract(value, '$.ownerConversationTurns') AS turns FROM kv WHERE id = 1");
+  const sessionField = db.prepare("SELECT json_extract(value, ?) AS data FROM kv WHERE id = 1");
   // Events and operations must come from the same WAL snapshot, including deletes.
   const readEventDelta = db.prepare(`SELECT meta.rev AS revision, event_history.value AS raw,
     ${operationKinds.map(kind => `CASE WHEN operation_layout.rev > ?1 THEN
@@ -220,9 +220,9 @@ function prepareStateReads(db: DatabaseSync, checkReady = () => {}): SqliteState
     WHERE meta.id=1 AND meta.rev > ?1 AND event_history.base_revision <= ?1`);
   let closed = false;
   return {
-    readConversationTurns() {
+    readSessionField(field) {
       checkReady();
-      return (turns.get() as { turns: string | null } | undefined)?.turns ?? "[]";
+      return (sessionField.get("$." + field) as { data: string | null } | undefined)?.data ?? "[]";
     },
     revision() {
       checkReady();

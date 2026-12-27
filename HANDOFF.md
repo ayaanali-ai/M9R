@@ -4,6 +4,14 @@ Read this at the start of every session; update it before ending every session.
 
 ## Current state
 
+### Cut 12 cold MCP identity reads
+1. Root cause — local-store.ts:802,2357–2419. A managed reader rebuilt, reconciled and froze unrelated task rows to look up a session. Reuse the SQLite field reader instead. Keep the broker's exact credential, revocation and ownership checks. computer-use-latency.ts:52–62,161 now separates credentialMs and first pipeConnectMs inside unchanged preBrokerMs.
+2. Files changed + net lines added/deleted — local-store, local-store-sqlite, managed-mcp-store, owner-pipe and computer-use-latency +35/-13 combined. scripts/mcp-call-overhead.test.ts +60/-1. This handoff +8.
+3. New regression test name + proof it failed before the fix — “cold managed credential lookup never parses unrelated desktop history” saw 2560 unrelated parses for 5 cold readers, now 0. Expanded T1119 failed for missing first-call fields. Verify wrong provider, wrong session and live revocation.
+4. Exact commands run + exact pass/fail/skip counts — npx tsc --noEmit -p . passed. node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/mcp-call-overhead.test.ts scripts/local-store-sqlite.test.ts scripts/mcp-call-error-fingerprint.test.ts scripts/mcp-inbox.test.ts passed 118/0/0. node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/register-alias.mjs .workcache/12-pair.mjs compared 118a35da to current source using two processes and 4 fresh readers each on the same read-only database. Median 124.81 → 3.00 ms.
+   npm run verify:push passed including 156/0/0 huddle tests, 293 lint warnings, zero lint errors and zero floating promises.
+5. Status — dev-tested. Historical T1257/T1258 preBrokerMs 6497/5250 remain unverified on an installed candidate. Their separate /web/stage/launch requests took 5696/3938 ms. Do not extrapolate isolated lookup savings to a whole action. One installed synthetic acceptance authorized in .workcache/12verify, no rerun allowance.
+
 ### Cut 12 installed baseline and first voice changes
 1. Root cause — voice-aside.ts:28 previously opened the tool-free connection only on demand. Prepare once after live huddle work starts, without sending a prompt. conversation-reply.ts:91 lost unpunctuated short vocatives. logical-task-context.ts:105 read a standalone “change of plan” as desktop work and canceled a concurrent edit. Preserve actual work in subsequent clauses.
 2. Files changed + net lines added/deleted — cumulative production +50/-18 across conversation-reply, logical-task-context, managed-provider-owner, voice-aside and web-ui-bridge. Tests +53/-5 across managed-provider-owner-queue, mcp-inbox and voice. Handoff separate.

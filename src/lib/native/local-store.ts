@@ -799,6 +799,11 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
     return parsedState;
   }
 
+  function readIdentities(): IdentityToken[] {
+    return readOnly && sqliteReader && cachedSqliteRevision !== sqliteReader.revision()
+      ? JSON.parse(sqliteReader.readSessionField("identities")) : readState().identities;
+  }
+
   function readStateSqlite(revision: number, readStored: () => StoredState | null): StoreState {
     if (cachedState && cachedSqliteRevision === revision) return cachedState;
     const refreshed = refreshSqliteEvents();
@@ -2349,12 +2354,12 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
 
     /** Checks a presented token; does not mutate. */
     verifyIdentity(token: string, claimedSessionId?: string): VerifiedIdentity | null {
-      return verifyToken(readState().identities, token, claimedSessionId);
+      return verifyToken(readIdentities(), token, claimedSessionId);
     },
 
     /** Return the already-issued token for one authenticated session without rotating its other tools' credentials. */
     identityTokenFor(handle: string, sessionId: string): string | null {
-      const identity = readState().identities.find((item) => !item.revokedAt && item.sessionId === sessionId && normalizeHandle(item.handle) === normalizeHandle(handle));
+      const identity = readIdentities().find((item) => !item.revokedAt && item.sessionId === sessionId && normalizeHandle(item.handle) === normalizeHandle(handle));
       return identity?.token ?? null;
     },
 
@@ -2363,7 +2368,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
       const normalizedProvider = provider.trim();
       const exactSession = sessionId.trim();
       if (!normalizedProvider || !exactSession) return null;
-      const matches = readState().identities.filter((item) => !item.revokedAt
+      const matches = readIdentities().filter((item) => !item.revokedAt
         && item.sessionId === exactSession
         && sameConnectionProvider(item.provider, normalizedProvider));
       if (matches.length !== 1) return null;
@@ -2411,7 +2416,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
 
     /** Distinguishes a session that never had an identity from one whose identity was explicitly revoked. */
     identityWasRevoked(handle: string, sessionId: string): boolean {
-      const records = readState().identities.filter((item) => item.sessionId === sessionId && normalizeHandle(item.handle) === normalizeHandle(handle));
+      const records = readIdentities().filter((item) => item.sessionId === sessionId && normalizeHandle(item.handle) === normalizeHandle(handle));
       return records.length > 0 && records.every((item) => !!item.revokedAt);
     },
 
@@ -4005,7 +4010,7 @@ export function createLocalStore(root: string, deps: LocalStoreDeps = {}, integr
     isOwnerConversationSession(sessionId: string): boolean {
       // Never load task history just for a cold authorization check.
       const turns: OwnerConversationTurn[] = sqliteReader && cachedSqliteRevision !== sqliteReader.revision()
-        ? JSON.parse(sqliteReader.readConversationTurns()) : readState().ownerConversationTurns;
+        ? JSON.parse(sqliteReader.readSessionField("ownerConversationTurns")) : readState().ownerConversationTurns;
       return turns.some((turn) => turn.sessionId === sessionId
         && (turn.state === "dispatching" || turn.state === "received"));
     },

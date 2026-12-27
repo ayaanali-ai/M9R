@@ -16,6 +16,8 @@ interface McpCallTrace {
   taskId?: string;
   multipleTasks?: boolean;
   firstBrokerRequestAt?: string;
+  credentialMs?: number;
+  pipeConnectMs?: number;
   lastBrokerResponseAt?: string;
   brokerStatus?: number;
   refusalCode?: string;
@@ -47,9 +49,16 @@ export function bindMcpTimingTask(taskId: string): string {
   return taskId;
 }
 
-export function markMcpBrokerRequest(): void {
+export function markCredentialLookup(start: number): void {
   const trace = mcpCalls.getStore();
-  if (trace) trace.firstBrokerRequestAt ??= stamp();
+  if (trace && !trace.firstBrokerRequestAt) trace.credentialMs = milliseconds(performance.now() - start);
+}
+
+export function markMcpBrokerRequest(pipeStart?: number): void {
+  const trace = mcpCalls.getStore();
+  if (!trace || trace.firstBrokerRequestAt) return;
+  trace.firstBrokerRequestAt = stamp();
+  if (pipeStart !== undefined) trace.pipeConnectMs = milliseconds(performance.now() - pipeStart);
 }
 
 export function markMcpBrokerResponse(status?: number): void {
@@ -149,6 +158,7 @@ export async function traceMcpCall(tool: string, args: unknown, run: () => Promi
           ...(tool==="m9r_computer_program" && input?.appId==="chrome" && Array.isArray(input.steps) &&
             /^https:\/\/(?:www\.)?youtube\.com\//i.test(String(fields(input.steps[0])?.navigate)) && fields(input.steps.at(-1))?.verify ? {youtubePlan:true} : {}),
           firstBrokerRequestAt: trace.firstBrokerRequestAt ?? null, lastBrokerResponseAt: trace.lastBrokerResponseAt ?? null,
+          credentialMs: trace.credentialMs, pipeConnectMs: trace.pipeConnectMs,
           respondedAt: stamp(), durationMs: milliseconds(performance.now() - tick),
           ...phaseSplit(receivedAt, trace.firstBrokerRequestAt, trace.lastBrokerResponseAt),
           outcome: !result ? "handler-error" : result.isError ? refusalCode ? "refused" : "tool-error" : "ok",
