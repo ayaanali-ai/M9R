@@ -1054,6 +1054,26 @@ test("8B an aside preserves the exact owner for a correction then Stop",async t=
   assert.deepEqual(d.canceled,["T3"]);
 });
 
+test("12H a conversational plan change keeps the same speaker's desktop work alive",async t=>{
+  const d=workingCall("huddle");t.after(()=>d.ui.close());await d.accept();
+  d.say("Claude, change of plan. The audience is now astronauts, not kids. Give me your revised opening line.");
+  assert.deepEqual(d.canceled,[]);
+  assert.equal(d.calls[1]?.intent,"conversation");
+  assert.equal(d.calls[1]?.handle,"claude");
+  d.say("Claude, change of plan. Open the calendar.");
+  assert.equal(d.calls.at(-1)?.intent,"work");
+});
+
+test("12B an addressed mid-task question after a short lead-in survives ambient filtering",async t=>{
+  const d=workingCall("huddle");t.after(()=>d.ui.close());await d.accept();
+  d.say("Quick question, what did Codex say?");
+  assert.equal(d.calls.length,1);
+  d.say("Quick question Codex can you explain thrust in five words?");
+  assert.equal(d.calls[1]?.handle,"codex");
+  assert.equal(d.calls[1]?.intent,"conversation");
+  assert.deepEqual(d.canceled,[]);
+});
+
 test("8B ambient speech and local reflex never turn into a side request",async t=>{
   const d=workingCall("huddle");t.after(()=>d.ui.close());await d.accept();
   for(const text of ["background noise","What did Codex say?","Actually, why is it blue?","And why is it blue?","Skip the ad."])assert.equal(d.say(text),"handled");

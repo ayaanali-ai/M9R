@@ -335,11 +335,12 @@ test("8I immediate and busy speech reserve dispatch once and preserve the active
       const id="voice-12345678-1234-4321-8134-12345678901"+i;
       ui.voice({user:true});
       assert.equal(ui.voice({user:false,utteranceId:id,transcript:name+", what is a canary rollout?"}),"handled");
-      await waitForOwnerTurn(()=>!!launches[i+1]?.sent.length);
+      const answer=()=>launches.find(p=>p.connection.profile.handle===name.toLowerCase()&&p!==launches[0]);
+      await waitForOwnerTurn(()=>!!answer()?.sent.length);
       assert.ok(logs.some(l=>l.includes("director_route")&&l.includes(id)),"active-work speech lost its utterance ID");
       assert.equal(store.isOwnerConversationSession(owner.sessionIdOf("codex")!),false);
       if(!i)assert.equal(store.isOwnerConversationSession(owner.sessionIdOf("claude")!),true);
-      launches[i+1]!.release();await waitForOwnerTurn(()=>!!ui.snapshot().voice?.turn);
+      answer()!.release();await waitForOwnerTurn(()=>!!ui.snapshot().voice?.turn);
       ui.voice({release:ui.snapshot().voice!.turn!.id});
     }
     assert.equal(writes.mock.calls.filter(c=>c.arguments[1]==="dispatching").length,0,"redundant durable dispatch writes");
@@ -411,7 +412,7 @@ test("8I two busy questions reuse one tool-free provider PID and connection unti
   }
 });
 
-test("8H a busy voice peer answers on the floor before its independent desktop receipt",async()=>{
+for(const early of [false,true])test((early?"12D prepare dialogue during work":"8H")+" a busy voice peer answers on the floor before its independent desktop receipt",async()=>{
   const root=mkdtempSync(join(tmpdir(),"m9r-aside-")),store=createLocalStore(root),ui=createWebUiBridge();
   const peers:ReturnType<typeof gatedConnection>[]=[],prompts:string[]=[];
   let finished=false,interrupted=false;
@@ -438,9 +439,14 @@ test("8H a busy voice peer answers on the floor before its independent desktop r
   ui.attachSessions(owner);
   const ask=(text:string)=>ui.handleExtensionMessage({type:"ui-command",text,requestId:text,context:{}});
   try{
+    if(early)ui.voice({mode:"huddle",members:["claude","codex"]});
     ask("@codex edit the disposable release note.");
     await waitForOwnerTurn(()=>!!peers[0]?.sent.length);
-    ui.voice({mode:"huddle",members:["claude","codex"]});
+    if(!early)ui.voice({mode:"huddle",members:["claude","codex"]});
+    else {
+      await waitForOwnerTurn(()=>peers.length===2);
+      assert.equal(peers[1]!.sent.length,0);
+    }
     const at=performance.now();
     ask("Codex, what is a canary rollout?");
     const deadline=setTimeout(()=>peers[0]!.release(),1200);
@@ -448,6 +454,7 @@ test("8H a busy voice peer answers on the floor before its independent desktop r
     finally{clearTimeout(deadline);}
     console.info("8H synthetic provider to audio floor ms",Math.round(performance.now()-at));
     assert.equal(finished,false);assert.equal(interrupted,false);
+    assert.equal(peers.length,2);
     assert.equal(peers[0]!.sent.length,1);
     assert.match(prompts[1]!,/Do not use tools[\s\S]*canary rollout/);
     assert.equal(ui.snapshot().voice?.activeSpeaker,"codex");
@@ -553,7 +560,7 @@ test("8B managed owner keeps one work item across a reply-only aside and hang-up
     agents:[{handle:"claude",provider:"claude-code",folder:root},{handle:"codex",provider:"codex",folder:root}],
     storeRoot:root,repoRoot:root,brokerPort:0,store,env:{},onEvent:ui.onSessionEvent,
     createConnection(profile,context){
-      const peer=gatedConnection(profile);peers.set(profile.handle,peer);
+      const peer=gatedConnection(profile);peers.set(context.token?profile.handle:profile.connectionId,peer);
       if(profile.handle==="codex")session=context.sessionId;
       return peer.connection;
     },

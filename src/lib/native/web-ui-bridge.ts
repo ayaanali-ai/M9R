@@ -452,6 +452,7 @@ export interface SessionsPort {
   deliver(handle: string, text: string, taskId?: string, broadcastId?: string): Promise<{ ok: true; mode: "sent" | "interrupted" | "started" | "restarted-worker" } | { ok: false; error: string }> | { ok: true; mode: "sent" | "interrupted" | "started" | "restarted-worker" } | { ok: false; error: string };
   conversationBoard?(id:string,party:string[]):ReturnType<typeof import("./workspace-board").conversationBoard>;
   closeVoiceAsides?():Promise<void>;
+  prepareVoiceAside?(agent:string):void;
   deliverOwnerTurn?(input: { voice?:boolean; handle: string; text: string; intent: OwnerTurnIntent; requestId: string; prepareReply?:()=>string|undefined;
     onClause?:(id:string,text:string)=>void;
     broadcastId?: string; broadcastRecipients?: readonly string[]; expectedTaskId?: string }): Promise<OwnerTurnDelivery> | OwnerTurnDelivery;
@@ -1239,7 +1240,10 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
             intent:conversation?"conversation":exactSteer?"steer":"work",requestId:followup?newId():selection?.split&&handle!==targets[0]?requestId+"-"+handle:requestId,
             ...(!followup && exactSteer ? {expectedTaskId:exactSteer[2]!.toUpperCase()}: {})});
           const result=delivery instanceof Promise?await delivery:delivery;
-          if(result.ok)return accepted(result.taskId);
+          if(result.ok){
+            if(!conversation&&selection&&result.mode==="started"&&current()&&floor.snapshot()?.callMode==="huddle")port.prepareVoiceAside?.(handle);
+            return accepted(result.taskId);
+          }
           if(conversation&&!current())return;
           system(result.error,handle);
         }catch{system("Conversation delivery failed.",handle);}

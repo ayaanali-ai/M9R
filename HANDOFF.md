@@ -4,6 +4,33 @@ Read this at the start of every session; update it before ending every session.
 
 ## Current state
 
+### Cut 12 installed baseline and first voice changes
+1. Root cause — voice-aside.ts:28 previously opened the tool-free connection only on demand. Prepare once after live huddle work starts, without sending a prompt. conversation-reply.ts:91 lost unpunctuated short vocatives. logical-task-context.ts:105 read a standalone “change of plan” as desktop work and canceled a concurrent edit. Preserve actual work in subsequent clauses.
+2. Files changed + net lines added/deleted — cumulative production +50/-18 across conversation-reply, logical-task-context, managed-provider-owner, voice-aside and web-ui-bridge. Tests +53/-5 across managed-provider-owner-queue, mcp-inbox and voice. Handoff separate.
+3. New regression test name + proof it failed before the fix — “12D prepare dialogue during work” timed out before the first question, “12B an addressed mid-task question” got no recipient without commas, “12H a conversational plan change” canceled T1. Reproduced 3 wider failures separately. Restricted preparation to huddles and identified fixtures by session rather than startup order.
+4. Exact commands run + exact pass/fail/skip counts — npx tsc --noEmit -p . and npm run check:guardrails passed. node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/managed-provider-owner-queue.test.ts scripts/managed-provider-adapters.test.ts scripts/voice.test.ts scripts/logical-task-context.test.ts scripts/bench-data.test.ts scripts/mcp-inbox.test.ts passed 303/0/0. Earlier npm run verify:push passed before the voice changes.
+5. Status — dev-tested. Installed ce6c27df baseline only. One authorized paid run consumed by pwsh.exe -NoProfile -NonInteractive -File .workcache/cut12baseline/run-proof.ps1 live. No further paid runs authorized.
+
+Evidence in ignored .workcache/cut12baseline/live-1798402679789-* (report.mjs, measure.mjs, joined.mjs and receipts.mjs). 9/12 audio responses, median 10187 ms and p95 19972 ms over responses. 2/3 peer exchanges. Busy question one waited 11904 ms after queue exit before barge with no provider send. Question two had two Scribe events and no routed transcript, so missing punctuation remains a hypothesis. T1257 uncertain with 30 targets remaining despite three image responses. T1258 correct in 51201 ms. T1259 canceled after 12331 ms. Investigate first stage calls (6497/5250 ms pre-broker), image usability and interrupted work before claiming speed or proceeding to release. No Aim score.
+
+### Cut 12 initial source map and shared assignment regression
+1. Root cause — src/lib/native/conversation-reply.ts:196 discarded the scoped workspace when two tasks were named, even when the first authorized board contained both. Keep a single board only when it covers every named ID. Never union across requests.
+2. Files changed + net lines added/deleted — conversation-reply.ts +4/-1, scripts/mcp-inbox.test.ts +21, plus this handoff.
+3. New regression test name + proof it failed before the fix — “conversation retains one shared assignment across named tasks and excludes unrelated work” returned undefined instead of two active rows. Check unrelated assignments, excluded participants and a real failed receipt.
+4. Exact commands run + exact pass/fail/skip counts — node --import ./scripts/register-alias.mjs --test --test-name-pattern="conversation retains|Cut7 broker workspace" scripts/mcp-inbox.test.ts went from 1/1/0 to 2/0/0. npx tsc --noEmit -p . passed.
+5. Status — dev-tested. No installed acceptance. Keep live testing on hold. Do not infer this fixes the two historical silent questions.
+
+Reference inspected at MiG-NJU/MiniSkydive ea8252910bd03098c0fe0563aabea74e0f2f65fd, Apache 2.0, under ignored .workcache/12a-reference. No upstream code executed or shipped. Paths below relative to src/skydive_agent.
+
+| Cut | Reference | M9R decision and proof still needed |
+| --- | --- | --- |
+| A–B | agent/runtime.py 1250–1319 | Compare stale action count, first verified effect, speaker onset and interrupted goals independently. Use scripts/bench-data.test.ts seeds. Old deb1c5d1 run in .workcache/cut11a/live/results.md had 0/2 busy answers, 0/3 handoffs and no valid Aim score. Remeasure on current installed build when authorized. |
+| C–D | agent/runtime.py 44,651,810,1252 | Keep voice-floor and world-state as owners. Partial input may prepare fresh context. Upstream permits clicks on partial speech, which can race corrections. Require zero mutations for incomplete instructions. Keep idle DXGI parked. |
+| E | context/memory.py 258,326 and context/history_store.py 275 | Bound existing working context by replacing older images with evidence references. Pin corrections and unfulfilled requests. No automatic screenshot archive. Test 30 steps and an interrupted goal. |
+| F–H | llm/client.py 299, agent/runtime.py 1295,1640,1705 | Keep eyes-dispatch queue and native program runner. Accept complete validated primitives only on supported transports. Verify actual effect before success. Cancel queued work by generation and preserve dispatched receipts. Test with a late provider result. |
+| I–K | actions/windows_executor.py 1198 | Keep Windows per-window ownership. Scope peer evidence to the current huddle. Test private work exclusion, audible handoff, unrelated work preservation and unchanged owner focus. |
+| L–O | agent/runtime.py 1602 | Reuse jit-skills only for proven reversible routines. Measure provider startup separately from execution and bound capture while thinking. Freeze only after randomized unseen tasks and matched live comparisons. |
+
 ### Manual Actions for regular CI
 1. Root cause — .github/workflows/ci.yml:4 ran hosted checks for pushes and PRs despite local pre-push checks. Use Actions → CI → Run workflow when needed. Engine release tags unchanged.
 2. Files changed + net lines added/deleted — ci.yml +1/-4, scripts/guardrails.test.mjs +6, HANDOFF.md +7.

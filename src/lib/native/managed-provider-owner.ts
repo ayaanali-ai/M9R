@@ -471,6 +471,10 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
   // continuity layer; never persist or replay a provider-owned conversation
   // reference from the desktop owner path.
   const asides=voiceAsides(createConnection);
+  function dialogueProfile(profile:ManagedProviderConnectionProfile){
+    const choice=selectedModel(profile,connections.get(profile.connectionId));
+    return choice?.model?{...profile,model:choice.model,effort:choice.effort??undefined}:profile;
+  }
   const supervisor = createManagedProviderSupervisor({
     createConnection:profile=>createConnection(profile),
     // M9R owns the live provider connection. Normal turns reuse that M9R-owned
@@ -1367,9 +1371,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       speechTiming(input.requestId,"queue_enter",taskId);
       if(aside&&input.prepareReply){
         const prepare=input.prepareReply;
-        const choice = selectedModel(profile, connections.get(profile.connectionId));
-        const dialogue = choice?.model ? {...profile,model:choice.model,effort:choice.effort ?? undefined} : profile;
-        asides.start(dialogue,taskId,input.requestId,teammates(profile),()=>canStart()?prepare():undefined,
+        asides.start(dialogueProfile(profile),taskId,input.requestId,teammates(profile),()=>canStart()?prepare():undefined,
           async state=>deps.store.setOwnerConversationTurn?.(taskId,state),
           (text,isError)=>emit({kind:"result",handle:profile.handle,provider:profile.provider,
             runId:taskId,sourceTaskId:taskId,text,isError}),
@@ -2126,6 +2128,10 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
     deliver,
     deliverOwnerTurn,
     closeVoiceAsides:asides.close,
+    prepareVoiceAside(handle){
+      const profile=resolveProfile(handle);
+      if(profile&&!closed&&!halted.value&&active.get(profile.connectionId)?.kind==="owner")asides.prepare(dialogueProfile(profile));
+    },
     conversationBoard:(id,party)=>conversationBoard(deps.store,id,party),
     hasOwnerTurnRequest: (requestId) => Boolean(deps.store.hasOwnerTurnRequest?.(safeHash(requestId))
       || deps.store.hasOwnerWorkflowRequest?.(deps.repoRoot, requestId)

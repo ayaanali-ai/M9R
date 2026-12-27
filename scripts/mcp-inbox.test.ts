@@ -1874,6 +1874,27 @@ test("OpenCode null result signs off the pinned claim before provider acknowledg
   }finally{t.store.close();t.done();}
 });
 
+test("conversation retains one shared assignment across named tasks and excludes unrelated work",async()=>{
+ const t=await setup();
+ try{
+  const {claude,codex,assign}=await sharedOwnerRequest(t);
+  const other=await assign("codex","x1","private");
+  const {discussion}=await import("@/lib/native/conversation-reply");
+  const {conversationBoard}=await import("@/lib/native/workspace-board");
+  function ask(ids:string[],party=["claude","codex"]){
+   const owner={id:"question",agent:"you",text:ids.join(" and ")};
+   return discussion([owner],owner,party,()=>party,false,(id,p)=>conversationBoard(t.store,id,p)).context(owner.id).workspace;
+  }
+  assert.equal(ask([claude.id,other.id]),undefined);
+  assert.equal(ask([claude.id,codex.id],["claude"]),undefined);
+  const expected=conversationBoard(t.store,claude.id,["claude","codex"]);
+  assert.equal(expected.length,2);
+  assert.deepEqual(ask([codex.id,claude.id]),expected);
+  await t.store.recordTaskFailure(codex.id,"provider offline");
+  assert.equal(conversationBoard(t.store,claude.id,["claude","codex"]).find(r=>r.taskId===codex.id)?.status,"blocked");
+ }finally{t.store.close();t.done();}
+});
+
 test("Cut7 broker workspace isolates requests and pushes peer completion on commit",async()=>{
  const t=await setup();
  try{

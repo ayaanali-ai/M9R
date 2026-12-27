@@ -88,6 +88,7 @@ function opening(text:string, roster:string[]){
   if(words.slice(0,4).join(" ").replace("’","'")==="don't worry about that")words.splice(0,4);
   for(let i=0;i<2;i++){
     if(words[0]==="all"&&words[1]==="right")words.splice(0,2);
+    else if(words[0]==="quick"&&words[1]==="question")words.splice(0,2);
     else if(["hey","hi","hello","ok","okay","so","alright","uh","um"].includes(words[0]??""))words.shift();
     else break;
   }
@@ -193,7 +194,10 @@ export function discussion(thread:Line[],owner:Line,participants:string[],roster
       const publicLines=lines.filter(t=>!superseded.has(t.id));
       const view=(line:Line)=>({id:line.id,agent:line.agent,kind:line.dialogue!.kind,text:spoken(line.text).slice(0,line.dialogue!.heardChars)});
       const turns=publicLines.filter(t=>t.agent!=="you");
-      return {conversationId,replyToMessageId:parent,supersedesMessageId,workspace:ids.length===1?board?.(ids[0]!,participants):undefined,
+      const rows=ids.length?board?.(ids[0]!,participants):undefined;
+      // Never combine separate assignments. The board already filters by audience.
+      const workspace=ids.length<=1||Array.isArray(rows)&&ids.every(id=>rows.some(row=>row.taskId===id))?rows:undefined;
+      return {conversationId,replyToMessageId:parent,supersedesMessageId,workspace,
         topic:publicLines.filter(t=>t.agent==="you"&&t!==owner).slice(-4).map(view),
         openQuestions:turns.filter(t=>t.dialogue!.kind==="question"&&!lines.some(a=>a.dialogue!.replyToMessageId===t.id)).slice(-2).map(view),
         decisions:turns.filter(t=>["correction","decision","evidence","resolved"].includes(t.dialogue!.kind)).slice(-3).map(view),

@@ -17,13 +17,27 @@ export function asideContext(original:Context,id:string):Context {
 // An overlapping voice answer owns only this transport. It never enters the
 // desktop dispatcher, changes its generation or settles its work receipt.
 export function voiceAsides(open:(profile:Profile,id:string)=>Promise<ManagedProviderConnection>){
-  type Slot={connection:ManagedProviderConnection; generation:number; board?:string};
+  type Slot={connection?:ManagedProviderConnection; ready:Promise<number>; board?:string; model:Profile["model"]; effort:Profile["effort"]};
   const slots=new Map<string,Slot>();
   const active=new Map<string,{id:string;cancel:()=>void;done:Promise<void>}>();
   function retire(handle:string){
     const slot=slots.get(handle);
     slots.delete(handle);
-    return slot?.connection.stop().catch(()=>undefined);
+    return slot?.connection?.stop().catch(()=>undefined);
+  }
+  function prepare(profile:Profile){
+    const {handle,model,effort}=profile;
+    const existing=slots.get(handle);
+    if(existing)return existing;
+    const slot:Slot={model,effort,ready:Promise.resolve().then(async()=>{
+      const connection=await open(profile,"aside-"+randomUUID());
+      if(slots.get(handle)!==slot){await connection.stop();throw Error("Dialogue closed");}
+      slot.connection=connection;
+      return (await connection.start()).generation;
+    })};
+    slots.set(handle,slot);
+    void slot.ready.catch(()=>{if(slots.get(handle)===slot)return retire(handle);});
+    return slot;
   }
   function cancel(handle:string,id?:string){
     const turn=active.get(handle);
@@ -47,21 +61,23 @@ export function voiceAsides(open:(profile:Profile,id:string)=>Promise<ManagedPro
       try{
         speechTiming(requestId,"queue_exit",id);
         let slot=slots.get(handle);
-        if(slot && (!slot.connection.readiness().healthy || slot.connection.status().generation!==slot.generation
-          || slot.connection.profile.model!==profile.model || slot.connection.profile.effort!==profile.effort)){
+        if(slot && (slot.model!==profile.model || slot.effort!==profile.effort)){
           await retire(handle);
           slot=undefined;
         }
         if(!current())return;
-        const temperature=slot?"warm":"cold";
-        if(!slot){
-          const connection=await open(profile,"aside-"+randomUUID());
-          if(!current()){await connection.stop();return;}
-          slot={connection,generation:0};
-          slots.set(handle,slot);
-          slot.generation=(await connection.start()).generation;
+        let temperature:"warm"|"cold"=slot?.connection?.readiness().healthy?"warm":"cold";
+        slot??=prepare(profile);
+        let generation=await slot.ready;
+        if(!current()||slots.get(handle)!==slot)return;
+        if(!slot.connection?.readiness().healthy||slot.connection.status().generation!==generation){
+          await retire(handle);
+          if(!current())return;
+          temperature="cold";
+          slot=prepare(profile);
+          generation=await slot.ready;
         }
-        const {connection,generation}=slot;
+        const connection=slot.connection!;
         const question=current();
         if(!question||slots.get(handle)!==slot||connection.status().generation!==generation)return;
         speechTiming(requestId,"aside_ready",id,Date.now(),undefined,{temperature,workId,osPid:connection.osPid,
@@ -110,7 +126,7 @@ export function voiceAsides(open:(profile:Profile,id:string)=>Promise<ManagedPro
     }).catch(error=>console.warn("[voice-aside]",error instanceof Error?error.name:"failed"));
     active.set(handle,{id,cancel:abort,done});
   }
-  return {start,cancel,async close(){
+  return {start,cancel,prepare,async close(){
     const pending=[...active.values()].map(turn=>{turn.cancel();return turn.done;});
     await Promise.all([...pending,...[...slots.keys()].map(retire)]);
   }};

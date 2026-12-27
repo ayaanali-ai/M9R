@@ -101,6 +101,8 @@ export function ownerTurnIntent(text: string, ambient = false): OwnerTurnIntent 
   const clauses = body.split(explanation ? /[.!?;]\s+|\s+and\s+(?=(?:please|can you|could you|would you|also)\b)/i
     : /[.!?;]\s+|\s+(?:and|then|also|next)\s+/i);
   for (const clause of clauses) {
+    // A standalone discourse marker leaves the following clauses to specify the action.
+    if (clause.trim().toLowerCase()==="change of plan" && clauses.length>1) continue;
     // A length constraint on an explanation describes the reply. Still inspect later clauses.
     if (explanation && /^(?:please )?use (?:a|one|two|three|\d+) (?:short )?(?:words?|sentences?|paragraphs?)[.!?\s]*$/i.test(clause)) continue;
     const request = clause.replace(/^(?:(?:on (?:my |the )?(?:wallpaper|desktop|screen),?|now|also|then|next|please|go ahead and|go and|(?:can|could|would|will) you(?: help me)?|i(?:'d| would)? (?:like|want|need)(?: you)? to|we (?:need|have) to)\s+)*/i, "");
