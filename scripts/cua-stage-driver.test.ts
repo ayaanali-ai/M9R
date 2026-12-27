@@ -3172,6 +3172,27 @@ test("Cut 3 browser observation caps the viewport read and pairs it with one fra
     assert.equal(fixture.calls.filter(c=>c.op==="captureWindow").length,1);
   })));
 
+test("12 launch checks foreground identity in one native exchange and rejects a mismatched confirmation",async()=>withRoot(async root=>{
+  await registerStage(root);
+  const stage=stageDependencies(root),invoke=stage.invokeNative!;
+  let mismatch=false;
+  const waits:unknown[]=[];
+  const driver=createCuaStageDriver({stage:{...stage,invokeNative:async request=>{
+    if(request.op==="bringToForeground"){
+      waits.push(request.verifyMs);
+      return {ok:true,foregroundWindow:{pid:Number(request.pid),windowId:mismatch?"999999":String(request.windowId)}};
+    }
+    if(request.op==="foregroundWindow")assert.fail("duplicate verification round trip");
+    return invoke(request);
+  }}});
+  try{
+    await driver.focusWindow("stage",undefined,{captureAfter:false});
+    mismatch=true;
+    await assert.rejects(driver.focusWindow("stage",undefined,{captureAfter:false}));
+    assert.deepEqual(waits,[120,120,400]);
+  }finally{await driver.shutdown();}
+}));
+
 test("Cut 3 transient activation loss retries focus once before input",async()=>withRoot(async root=>{
   await registerStage(root);
   const stage=stageDependencies(root),invoke=stage.invokeNative!;

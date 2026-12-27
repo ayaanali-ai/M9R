@@ -64,7 +64,8 @@ class Call {
   utteranceId="";
   audioReported=false;
   version=0;
-  decoding=false;
+  decoding?:number;
+  reconnected=false;
   retryUntil=0;
   retryStt?:number;
   voiceState?:{id:string;status:"RETRYING SPEECH"|"LOCAL VOICE"};
@@ -424,17 +425,23 @@ class Call {
     if(score>.6){
       this.speechEnd=Date.now();
       if(!this.speaking){
+        this.reconnected=false;
         this.utteranceId="voice-"+crypto.randomUUID();
         this.speaking=true;
         voiceMotion.interrupted=voiceMotion.level?.agent??this.room?.turn?.agent;
         voiceMotion.until=performance.now()+150;
         this.interrupt(true);
-        if(this.cloud?.voices){
+      }else if(this.quiet>=13 && this.recognition?.reason && !this.reconnected){
+        // A paused utterance may resume while its partial local decode is still running.
+        this.reconnected=true;
+        this.decoding=undefined;
+        this.recognition=undefined;
+      }
+      if(this.cloud?.voices && !this.recognition){
           this.recognition=scribe(this.token,()=>{
             if(live===this && this.speaking && !this.muted)void this.control({prep:true}).catch(()=>{});
           });
           this.frames.forEach(frame=>this.recognition!.push(frame));
-        }
       }
       this.version++;clearTimeout(this.timer);this.timer=undefined;this.quiet=0;
     }else if(!this.speaking){
@@ -444,8 +451,7 @@ class Call {
     if(this.quiet>=13 && !this.timer && !this.decoding){
       const pcm=new Float32Array(this.frames.length*512);
       this.frames.forEach((f,i)=>pcm.set(f,i*512));
-      this.decoding=true;
-      const id=this.version;
+      const id=this.decoding=this.version;
       const bytes=Int16Array.from(pcm,v=>Math.max(-32768,Math.min(32767,v*32767)));
       const started=performance.now();
       let backend=this.recognition?"scribe":"whisper";
@@ -489,7 +495,7 @@ class Call {
         if(id!==this.version||this.muted||!this.speaking)return;
         this.retryUntil=performance.now()+3000;
         this.finishSpeech("");
-      }).finally(()=>{this.decoding=false;if(this.retryStt===id){this.retryStt=undefined;if(live===this)this.reportFrame?.();}});
+      }).finally(()=>{if(this.decoding===id)this.decoding=undefined;if(this.retryStt===id){this.retryStt=undefined;if(live===this)this.reportFrame?.();}});
     }
     if(this.frames.length>900){this.version++;this.retryUntil=performance.now()+3000;this.finishSpeech("");}
   }

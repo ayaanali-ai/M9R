@@ -4,6 +4,13 @@ Read this at the start of every session; update it before ending every session.
 
 ## Current state
 
+### Cut 12 loaded desktop and resumed voice
+1. Root cause — live-call.ts:434 reused a closed recognizer for resumed audio while Whisper was still busy. conversation-reply.ts:246 discarded entire shared plans. Raw provider text was unavailable to prove that caused the last empty reply. cua-stage-driver.ts:4499 paid an extra native round trip to verify activation. Host load confounds attribution, including Cargo at 22:38:40 UTC. The prior run reached 2/30, 6/12 spoken responses. Prior handoff added seven lines.
+2. Files changed + net lines added/deleted — windows_stage.rs, live-call.ts, conversation-reply.ts, cua-stage-driver.ts, windows-desktop-stage.ts, voice.test.ts, cua-stage-driver.test.ts +78/-25 plus this handoff +7.
+3. New regression test name + proof it failed before the fix — 12 resumed speech reused the dead socket, 12 a shared plan returned no streamed clause, 12 launch checks detected duplicate verification. Each failed in isolation before the change.
+4. Exact commands run + exact pass/fail/skip counts — node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/voice.test.ts scripts/managed-provider-owner-queue.test.ts 192/0/0, then voice alone 138/0/0. Same serial command with scripts/cua-stage-driver.test.ts scripts/windows-desktop-stage.test.ts scripts/task-desktop-stage.test.ts 302/0/0 twice. cargo test --manifest-path native-input-host/Cargo.toml --jobs 2 windows_stage -- --test-threads=1 19/1/0 then 20/0/0 with overlay closed. Isolated capture fixture 0/1/0 then 1/0/0. npx tsc --noEmit -p ., npm --prefix pill run typecheck, npm run check:guardrails passed.
+5. Status — dev-tested. See .workcache/12load for the installed benchmark and host load samples. Do not infer speed from test counts.
+
 ### Cut 12 Codex images and silent turns
 1. Root cause — computer-use-mcp.ts:555–569 duplicates text in structuredContent. Codex 0.153.4 models.rs:2127–2148 prefers it over image blocks. conversation-reply.ts:40 invited silence on direct recaps. The old trace lacks the reason for both silent turns, so log dispositions without ignored text at web-ui-bridge.ts:1152 and voice-floor.ts:255.
 2. Files changed + net lines added/deleted — mcp-server, conversation-reply, latency-telemetry, voice-floor, web-ui-bridge and scripts/{mcp-call-overhead,voice}.test.ts +69/-34. Handoff +8.

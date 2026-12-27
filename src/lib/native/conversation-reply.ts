@@ -242,10 +242,10 @@ function ownWords(raw: string, self: string, roster: Set<string>): string {
   if (labels.length && index < 0) return "";
   const label = labels[index];
   const block = label ? raw.slice(label.index + label[0].length, labels[index + 1]?.index) : raw;
-  // Drop collective claims as whole sentences. Never rewrite them into personal claims.
+  // Keep shared plans and questions. Strip assertions of consensus, never rewrite them as personal claims.
   const text = block.trim().split(/(?<=[.!?])(?=\s)|(?<=\n)/).filter(sentence => {
     const [first, and, last] = sentence.trimStart().toLowerCase().replace(/[*_@]/g, "").split(/\s+/);
-    if (/^we\b/.test(first!)) return false;
+    if (/^we\b/.test(first!) && /^(?:both|all|agree(?:d)?|decided|unanimously)\b/.test(and??"")) return false;
     return !(and === "and" && ((first === "i" && roster.has(last!)) || (last === "i" && roster.has(first!))));
   }).join("").trim();
   // Only strip a greeting's trailing group signature. Preserve direct mentions

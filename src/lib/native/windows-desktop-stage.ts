@@ -1435,12 +1435,12 @@ export function createWindowsDesktopStageManager(deps: WindowsStageDependencies 
     return result.windowState!;
   }
 
-  async function foregroundWindow(pid: number, windowId: string, timeoutMs = 400): Promise<{ pid: number; windowId: string }> {
-    assertWindows();
-    parsePid(String(pid));
-    parseWindowId(windowId);
+  async function foregroundWindow(pid: number, windowId: string, timeoutMs = 400, raise = false): Promise<{ pid: number; windowId: string }> {
+    assertWindows(); if (raise) assertOwner();
+    parsePid(String(pid)); parseWindowId(windowId);
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 1_000) throw new Error("Invalid foreground verification timeout.");
-    const result = await invokeNative({ op: "foregroundWindow", pid, windowId, timeoutMs });
+    const result = await invokeNative(raise ? { op: "bringToForeground", pid, windowId, verifyMs: timeoutMs } : { op: "foregroundWindow", pid, windowId, timeoutMs });
+    if (raise && result.ok && result.foregroundWindow === undefined) return foregroundWindow(pid, windowId, timeoutMs);
     const current = result.foregroundWindow;
     if (!result.ok || !current || !Number.isSafeInteger(current.pid) || current.pid < 1
       || typeof current.windowId !== "string" || !WINDOW_ID_RE.test(current.windowId) || !/[^0]/.test(current.windowId)) {

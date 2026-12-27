@@ -4496,8 +4496,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         for (let attempt=0; ;attempt++) {
           options.signal?.throwIfAborted();
           try {
-            await manager.bringToForeground(pid, windowId.toString());
-            const front=await manager.foregroundWindow(pid,windowId.toString(),attempt ? 400 : 120);
+            const front=await manager.foregroundWindow(pid,windowId.toString(),attempt ? 400 : 120,true);
             if(front.pid!==pid || BigInt(front.windowId)!==windowId)throw Error("Wrong foreground window");
             break;
           } catch(error) {

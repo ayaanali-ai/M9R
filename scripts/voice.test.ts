@@ -319,6 +319,17 @@ function discussion(voice:boolean){
   return {ui,connect,ask,answer,replies,play,calls,stops,members,logs};
 }
 
+test("12 a shared plan survives streaming and final attribution without claiming peer agreement",()=>{
+  const sent:string[]=[];
+  const reply=conversationReply("claude",["codex"],line=>sent.push(line));
+  const plan="We’ll demonstrate thrust with a balloon rocket.";
+  reply.append({kind:"text",text:plan+" ",delta:true});
+  const final=reply.finish({kind:"result",text:plan+" We both agree.",isError:false});
+  assert.deepEqual(sent,[plan]);
+  assert.equal(final.text,plan);
+  assert.equal(final.isError,false);
+});
+
 test("12 direct recap asks for an answer and records a silent provider without speaking metadata",t=>{
   const d=discussion(true);t.after(()=>d.ui.close());
   d.ask("Claude, what is our final plan? Keep it to one sentence.");
@@ -488,6 +499,25 @@ test("8I wait actually steers only the active task without a named addressee",as
   d.say("Wait, actually... use the second tab.");
   assert.equal(d.calls[1]?.intent,"steer");assert.equal(d.calls[1]?.expectedTaskId,"T1");
   assert.deepEqual(d.canceled,[]);
+});
+
+test("12 resumed speech after Scribe failure replays the full utterance once without a second Whisper",async t=>{
+  const d=callRig(t,"v4",4000);
+  const quiet=()=>{for(let i=0;i<13;i++)d.workers[0]!.onmessage!({data:{audio:new Float32Array(512),score:0}} as MessageEvent);};
+  d.start();await d.tick();d.interrupt();await d.tick();
+  const first=sockets.at(-1)!;
+  quiet();await d.tick(650);
+  assert.equal(d.commands.filter(c=>c.whisper).length,1);
+  d.interrupt();await d.tick();
+  const second=sockets.at(-1)!;
+  assert.notEqual(first,second);
+  assert.ok(second.sent.length>=15);
+  quiet();await d.tick(100);
+  assert.equal(second.sent.at(-1)?.commit,true);
+  second.emit({message_type:"committed_transcript",text:"Claude, what is our plan?"});
+  await d.tick();await d.tick(4500);
+  assert.equal(d.commands.filter(c=>c.whisper).length,1);
+  assert.deepEqual(d.commands.filter(c=>c.transcript).map(c=>c.transcript),["Claude, what is our plan?"]);
 });
 
 test("8I final bounds Scribe and stalled Whisper together from speech end and ignores late text",async t=>{

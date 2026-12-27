@@ -121,6 +121,11 @@ pub fn handle_desktop_stage_request(value: &Value) -> Value {
 
 pub fn handle_desktop_stage_request_with_drag_progress(value: &Value, _progress: &mut dyn FnMut(i32, i32)) -> Value {
     let request_id = value.get("requestId").and_then(Value::as_str).unwrap_or("");
+    #[cfg(windows)]
+    let verify = |ms| match parse_window_identity(value).and_then(|(pid, hwnd)| platform::verify_foreground_window(pid, hwnd, ms)) {
+        Ok(window) => json!({"ok":true,"requestId":request_id,"foregroundWindow":window}),
+        Err(error) => json!({"ok":false,"requestId":request_id,"error":error}),
+    };
     match value.get("op").and_then(Value::as_str) {
         Some("ping") => json!({"ok":true,"requestId":request_id}),
         #[cfg(windows)]
@@ -272,16 +277,7 @@ pub fn handle_desktop_stage_request_with_drag_progress(value: &Value, _progress:
             Err(error) => json!({"ok":false,"requestId":request_id,"error":error}),
         },
         #[cfg(windows)]
-        Some("foregroundWindow") => match parse_window_identity(value).and_then(|(pid, handle)| {
-            platform::verify_foreground_window(
-                pid,
-                handle,
-                value.get("timeoutMs").and_then(Value::as_u64).unwrap_or(0),
-            )
-        }) {
-            Ok(window) => json!({"ok":true,"requestId":request_id,"foregroundWindow":window}),
-            Err(error) => json!({"ok":false,"requestId":request_id,"error":error}),
-        },
+        Some("foregroundWindow") => verify(value["timeoutMs"].as_u64().unwrap_or(0)),
         #[cfg(windows)]
         Some("currentForegroundWindow") => match platform::current_foreground_window() {
             Ok(window) => json!({"ok":true,"requestId":request_id,"foregroundWindow":window}),
@@ -346,6 +342,7 @@ pub fn handle_desktop_stage_request_with_drag_progress(value: &Value, _progress:
         },
         #[cfg(windows)]
         Some("bringToForeground") => match platform::bring_to_real_foreground(value) {
+            Ok(()) if value.get("verifyMs").is_some() => verify(value["verifyMs"].as_u64().unwrap_or(0)),
             Ok(()) => json!({"ok":true,"requestId":request_id}),
             Err(error) => json!({"ok":false,"requestId":request_id,"error":error}),
         },
