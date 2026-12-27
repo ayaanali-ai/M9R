@@ -486,3 +486,31 @@ test("Cut7 watch controls round trip without replaying search or inheriting its 
  for(const mixed of [[...steps,{reflex:"tab_close"}], [steps[0],{key:"Enter"}]])
    assert.ok(reflexSchema.safeParse({...batch,steps:mixed}).success);
 });
+
+test("DXGI demand follows first and last task while the voice pipe stays warm",async()=>{
+ const root=createTestFixtureRoot("eyes-demand-"),store=createLocalStore(root);
+ const host=createEyesHost("fixture",store,()=>spawn(process.execPath,["-e",`
+   let sampling=false;
+   require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
+     const {visualDemand,id,command}=JSON.parse(line);
+     if(typeof visualDemand==='boolean')sampling=visualDemand;
+     if(id)console.log(JSON.stringify({id,ok:command===(sampling?'active':'idle')}));
+   })`],{windowsHide:true}));
+ try{
+   host.follow();
+   assert.equal(await host.local("idle"),true);
+   const add=async(to:string,key:string)=>{
+     const {task}=await store.addTask({to,from:"you",origin:"human_typed",goal:"observe",idempotencyKey:key});
+     return task.id;
+   };
+   const first=await add("codex","one");
+   assert.equal(await host.local("active"),true);
+   const second=await add("claude","two");
+   await store.cancelTask(first,"finished");
+   assert.equal(await host.local("active"),true);
+   await store.cancelTask(second,"finished");
+   assert.equal(await host.local("idle"),true);
+   await add("codex","three");
+   assert.equal(await host.local("active"),true);
+ }finally{host.close();store.close();removeTestFixtureRoot(root);}
+});

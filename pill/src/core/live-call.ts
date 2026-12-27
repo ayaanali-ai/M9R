@@ -482,7 +482,7 @@ class Call {
         if(live===this)report();
         if(live!==this || id!==this.version || this.muted || !this.speaking)return;
         const text=String(value??"").trim();
-        this.timer=window.setTimeout(()=>this.finishSpeech(text),endDelay(text));
+        this.timer=window.setTimeout(()=>this.finishSpeech(text),endDelay(text,Date.now()-speechEnd));
       }).catch(error=>{
         if(live!==this)return;
         report(error??"Unknown STT failure");

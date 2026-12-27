@@ -42,9 +42,11 @@ export function interruptAudio(cancel:()=>void,flush:(ms:number)=>void){
   cancel();
   flush(25);
 }
-export function endDelay(text:string){
-  if(/\b(and|or|but|uh|um|wait|because|then|so|to)[\s.,!?…]*$/i.test(text))return 800;
-  return /[.!?]\s*$/.test(text)?0:320;
+export function endDelay(text:string,quietMs:number){
+  // Scribe punctuates intermediate commits. Count silence from the last voiced
+  // frame so recognition runs inside the pause budget, including slow fallback.
+  const incomplete=/\b(and|or|but|uh|um|wait|because|then|so|to)[\s.,!?…]*$/i.test(text);
+  return Math.max(0,(incomplete?1200:900)-quietMs);
 }
 export async function vadFrame(frame:Float32Array,run:(audio:Float32Array)=>Promise<number>,context:Float32Array){
   if(frame.length!==512 || context.length!==64)throw Error("Invalid Silero frame");

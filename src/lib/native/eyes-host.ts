@@ -59,8 +59,13 @@ export function createEyesHost(executable:string,store:LocalStore,
     }
     child.stdin.on("error",()=>child.kill());
     child.once("error",lost).once("exit",lost);
+    if(active.size) demand(true);
   }
   const active=new Map<string,Task>();
+  function demand(visualDemand:boolean){
+    if(monitor?.stdin.writable)monitor.stdin.write(JSON.stringify({visualDemand})+"\n");
+    if(!visualDemand)desktop.event({visual:null});
+  }
   function update(){
     for(const current of windows.values()){
     const {room,world}=current;
@@ -71,6 +76,7 @@ export function createEyesHost(executable:string,store:LocalStore,
   const unsubscribe=store.lifecycleEvents.subscribe({
     initialize({activeTaskIds}){for(const id of activeTaskIds){const task=store.getTask(id);if(task)active.set(id,task);}},
     committed({events}){
+      const busy=active.size>0;
       for(const event of events){
         const t=store.getTask(event.taskId);
         if(event.kind==="task-ended"||event.kind==="authorization-revoked"||!t||!isTaskLifecycleActive(t)){
@@ -78,6 +84,7 @@ export function createEyesHost(executable:string,store:LocalStore,
           for(const w of windows.values())if(w.owner===event.taskId || w.pendingTask()===event.taskId)w.stop();
         }else active.set(event.taskId,t);
       }
+      if(busy!==(active.size>0)) demand(!busy);
       update();
     }
   });

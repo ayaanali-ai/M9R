@@ -155,6 +155,9 @@ test("owner task routing treats imperative app use and calculations as work, not
 });
 
 test("questions about site actions stay conversational while direct multi-agent and desktop requests still run", () => {
+  assert.equal(ownerTurnIntent("How would you explain the result? Use one sentence.",true), "conversation");
+  assert.equal(ownerTurnIntent("How would you explain the result? Use the browser.",true), "work");
+  assert.equal(ownerTurnIntent("How would you explain the result? Use one sentence. Open Paint.",true), "work");
   for (const text of ["Say hello to Product Hunt!", "What is Product Hunt?", "How do I open and close a tab?",
     "Can you explain how to open and use Product Hunt?", "Say hi to everyone at OpenAI"]) {
     assert.equal(ownerTurnIntent(text), "conversation", text);

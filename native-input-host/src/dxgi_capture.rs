@@ -165,13 +165,29 @@ impl Stream{
  }
 }
 // One sampler per broker. Do not export pixels or activity outside the foreground window.
-pub fn follow(){
+pub fn follow()->std::sync::mpsc::Sender<bool>{
+ use std::sync::mpsc::{channel,TryRecvError};
  use windows::Win32::{Graphics::Gdi::{MonitorFromWindow,GetMonitorInfoW,MONITOR_DEFAULTTONEAREST,MONITORINFO},UI::WindowsAndMessaging::*};
- std::thread::spawn(||{
+ let (tx,rx)=channel();
+ std::thread::spawn(move||{
     let mut outputs:Vec<(usize,Stream)>=Vec::new();
     let mut seq=0u64;
     let mut previous=None;
+    // Keep UIA warm independently. Block without a timer until a task needs pixels.
+    let mut active=false;
     loop{
+        match rx.try_recv(){
+            Ok(on)=>active=on,
+            Err(TryRecvError::Disconnected)=>break,
+            Err(TryRecvError::Empty)=>{}
+        }
+        if !active {
+            outputs.clear();
+            if previous.take().is_some(){println!("{{\"visual\":null}}");}
+            let Ok(on)=rx.recv() else {break};
+            active=on;
+            continue;
+        }
         let tick=Instant::now();
         let mut sample=||unsafe{
             let hwnd=GetForegroundWindow();
@@ -208,6 +224,7 @@ pub fn follow(){
         std::thread::sleep(Duration::from_millis(40).saturating_sub(tick.elapsed()));
     }
  });
+ tx
 }
 #[cfg(test)]
 mod tests{
@@ -256,5 +273,25 @@ mod tests{
     let next=s.read(8,None).unwrap();
     assert!(next.seq>=frame.seq && next.crop.is_none());
     println!("DXGI cold {cold:?}, warm {:?}, dirty {}",start.elapsed(),frame.dirty.len());
+ }
+}
+
+#[test]
+#[ignore]
+fn idle_cost_sample(){
+ use windows::Win32::{Foundation::FILETIME,System::Threading::{GetCurrentProcess,GetProcessTimes}};
+ let cpu=||unsafe{
+    let [mut a,mut b,mut k,mut u]=[FILETIME::default();4];
+    GetProcessTimes(GetCurrentProcess(),&mut a,&mut b,&mut k,&mut u).unwrap();
+    let ticks=|t:FILETIME| (t.dwHighDateTime as u64)<<32 | t.dwLowDateTime as u64;
+    (ticks(k)+ticks(u)) as f64/10000.
+ };
+ let control=follow();
+ for active in [false,true,false,true] {
+    control.send(active).unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    let before=cpu();
+    std::thread::sleep(Duration::from_secs(12));
+    eprintln!("BENCH CPU ms over 12s active={active}: {}",cpu()-before);
  }
 }

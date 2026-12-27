@@ -8,7 +8,10 @@ import test from "node:test";
 test("pre-push mirrors every CI run gate and dev install rejects a foreign working directory", () => {
   const scripts = JSON.parse(readFileSync("package.json")).scripts;
   const gates = scripts["verify:push"].split(" && ");
-  for (const [, command] of readFileSync(".github/workflows/ci.yml", "utf8").matchAll(/- run: (npm .*run \S+)/g))
+  const ci = readFileSync(".github/workflows/ci.yml", "utf8");
+  assert.match(ci, /- run: npm run test:huddle\s/);
+  assert.match(scripts["test:huddle"], /scripts\/voice\.test\.ts/);
+  for (const [, command] of ci.matchAll(/- run: (npm .*run \S+)/g))
     assert.ok(gates.includes(command), command);
   assert.ok(gates.includes("cargo check --manifest-path native-input-host/Cargo.toml"));
   assert.match(readFileSync(".githooks/pre-push", "utf8"), /^npm run verify:push/m);

@@ -1,4 +1,5 @@
 import test from "node:test";
+import { huddleTrials } from "./bench/huddle.ts";
 import assert from "node:assert/strict";
 import { calling, disconnectVoice, startCall, syncVoice, voiceTelemetry } from "../pill/src/core/live-call.ts";
 import { interruptAudio, clauseStream, endDelay, vadFrame } from "../pill/src/core/call-audio.ts";
@@ -52,8 +53,10 @@ test("Silero frame and barge-in cancel before bounded fade",async()=>{
  assert.deepEqual(events,["cancel","flush"]);
 });
 test("semantic endpoint holds incomplete speech",()=>{
- for(const word of ["and","uh","wait..."]) assert.equal(endDelay("Try "+word),800);
- assert.equal(endDelay("Show me."),0);
+ for(const word of ["and","uh","wait..."]) assert.equal(endDelay("Try "+word,400),800);
+ assert.equal(endDelay("Show me.",500),400);
+ assert.equal(endDelay("Show me.",900),0);
+ assert.equal(endDelay("Show me",1958),0);
 });
 test("Kokoro yields first clause before later audio and honors cancellation",async()=>{
  const controller=new AbortController();
@@ -140,7 +143,7 @@ test("resumed speech maintains Scribe continuity, live huddle survives STT timeo
     assert.equal(decodes,1);
     for(let i=0;i<8;i++)sample(0);
     assert.equal(decodes,2);
-    await tick(50);await tick();
+    await tick(50);await tick(900);
     assert.ok(commands.includes("Hello."));
     syncVoice({callMode:"huddle",activeSpeaker:"claude",floorQueue:[],turn:{id:"a",agent:"claude",voiceId:"zira",text:"Hi."}});
     await tick();await tick(50);
@@ -215,7 +218,7 @@ test("resumed speech maintains Scribe continuity, live huddle survives STT timeo
     await tick();
     for(let i=0;i<13;i++)sample(0);
     mic.emit({message_type:"committed_transcript",text:"again."});
-    await tick();await tick();assert.deepEqual(sent,["Hello again."]);
+    await tick();await tick(900);assert.deepEqual(sent,["Hello again."]);
     assert.match(String(utterances[0]),/^voice-[0-9a-f-]{36}$/);
     assert.equal((commands.at(-1) as {utteranceId:string}).utteranceId,utterances[0]);
     assert.equal((commands.at(-1) as {backend:string}).backend,"scribe");
@@ -229,7 +232,7 @@ test("resumed speech maintains Scribe continuity, live huddle survives STT timeo
     assert.ok(local.includes("Fallback."));
     sample(1);await tick();sockets.at(-1)!.emit({message_type:"quota_exceeded"});
     for(let i=0;i<13;i++)sample(0);
-    await tick();await tick();assert.deepEqual(sent,["Hello again.","Local."]);
+    await tick();await tick(900);assert.deepEqual(sent,["Hello again.","Local."]);
     assert.notEqual(utterances[1],utterances[0]);
     assert.equal((commands.at(-1) as {utteranceId:string}).utteranceId,utterances[1]);
     assert.equal((commands.at(-1) as {fallbackReason:string}).fallbackReason,"remote-error");
@@ -315,8 +318,8 @@ function discussion(voice:boolean){
   return {ui,connect,ask,answer,replies,play,calls,stops,members};
 }
 
-function callRig(t:import("node:test").TestContext,remote:boolean|"v4"=false,whisperMs=400,playThrough=false){
-  t.mock.timers.enable({apis:whisperMs===400?["setTimeout","setInterval"]:["setTimeout","setInterval","Date"],now:Date.now()});
+function callRig(t:import("node:test").TestContext,remote:boolean|"v4"=false,whisperMs?:number,playThrough=false){
+  t.mock.timers.enable({apis:whisperMs===undefined?["setTimeout","setInterval"]:["setTimeout","setInterval","Date"],now:Date.now()});
   const d=discussion(false),saved=new Map<string,PropertyDescriptor|undefined>();
   const tracks=[{enabled:true,onended:()=>{},stop(){this.enabled=false;}}];
   const starts:number[]=[],stops:number[]=[],tones:{at:number;end:number}[]=[],synth:string[]=[],commands:Record<string,unknown>[]=[];
@@ -346,7 +349,7 @@ function callRig(t:import("node:test").TestContext,remote:boolean|"v4"=false,whi
   }
   const tick=async(ms=0)=>{clock.time+=ms/1000;t.mock.timers.tick(ms);await new Promise(r=>setImmediate(r));};
   const invoke=async(name:string,args?:Record<string,unknown>)=>{
-    if(name==="voice_transcribe"){commands.push({whisper:true});return new Promise(resolve=>setTimeout(()=>resolve("Recovered."),whisperMs));}
+    if(name==="voice_transcribe"){commands.push({whisper:true});return new Promise(resolve=>setTimeout(()=>resolve("Recovered."),whisperMs??400));}
     if(name==="voice_synthesize"){synth.push(String(args?.text));return new Int16Array([500]).buffer;}
     if(name==="voice_control"){
       const body=args!.body as Record<string,unknown>;commands.push(body);
@@ -362,11 +365,89 @@ function callRig(t:import("node:test").TestContext,remote:boolean|"v4"=false,whi
   }) as never);
   const off=transport.subscribe(s=>{shown=s.thread.filter(x=>x.from!=="you").map(x=>x.text);});
   const sync=()=>frame({payload:JSON.stringify(d.ui.snapshot())});
-  const start=()=>startCall("huddle",d.members,invoke,async()=>{},()=>{});
+  const start=()=>startCall("huddle",d.members,invoke,async(text,recipients,requestId)=>{
+    d.ui.handleExtensionMessage({type:"ui-command",text,recipients,requestId,context:{}});
+  },()=>{});
   const interrupt=()=>workers[0]!.onmessage!({data:{audio:new Float32Array(512),score:1}} as MessageEvent);
   t.after(()=>{off?.();disconnectVoice();d.ui.close();for(const [k,v] of saved)if(v)Object.defineProperty(globalThis,k,v);else Reflect.deleteProperty(globalThis,k);});
   return {...d,clock,start,commands,tick,tracks,workers,tones,starts,stops,cancellations:d.stops,synth,sync,interrupt,gains,shown:()=>shown};
 }
+
+async function spokenRig(t:import("node:test").TestContext){
+  const d=callRig(t,"v4",400);
+  d.members.splice(d.members.indexOf("opencode"),1);
+  d.start();await d.tick();
+  async function segment(text:string,gap:number,latency=80){
+    d.interrupt();await d.tick(416);
+    const mic=sockets.at(-1)!;
+    for(let i=0;i<13;i++)d.workers[0]!.onmessage!({data:{audio:new Float32Array(512),score:0}} as MessageEvent);
+    assert.equal(mic.sent.at(-1)?.commit,true);
+    await d.tick(latency);
+    mic.emit({message_type:"committed_transcript",text});
+    await d.tick();await d.tick(gap-416-latency);
+    return mic;
+  }
+  return {...d,segment};
+}
+
+test("11A randomized spoken turns preserve the request, owner and work boundary",async t=>{
+  const {seed,trials}=huddleTrials();
+  t.diagnostic("Replay with M9R_TEST_SEED="+seed);
+  for(const {agent,kind,head,tail,gap,latency} of trials)await t.test(kind+" "+head,async sub=>{
+    const d=await spokenRig(sub);
+    await d.segment(head,gap,latency);
+    assert.equal(d.calls.length,0);
+    await d.segment(tail,950,latency);
+    assert.deepEqual(d.commands.filter(c=>c.transcript).map(c=>c.transcript),[head+" "+tail]);
+    const owner=agent.toLowerCase();
+    assert.deepEqual(d.calls.map(c=>[c.handle,c.intent]),[[owner,kind==="work"?"work":"conversation"]]);
+    assert.ok(d.calls[0]!.text.includes(tail));
+    if(kind==="handoff"){
+      const peer=owner==="codex"?"claude":"codex";
+      d.answer(1,peer+", which detail matters?");
+      assert.deepEqual(d.calls.map(c=>[c.handle,c.intent]),[[owner,"conversation"],[peer,"conversation"]]);
+      d.answer(2,"The deadline matters most.");
+      assert.equal(d.ui.snapshot().voice?.turn?.agent,owner);
+      d.play();
+      assert.equal(d.ui.snapshot().voice?.turn?.agent,peer);
+      assert.equal(d.ui.snapshot().voice?.turn?.text,"The deadline matters most.");
+      d.play();
+      assert.equal(d.ui.snapshot().voice?.turn,undefined);
+      assert.equal(d.calls.length,2);
+    }
+    assert.deepEqual(d.cancellations,[]);
+  });
+});
+
+for(const [agent,peer,question,tail,gap] of [
+  ["claude","codex","Claude, ask Codex-1 specific question about the rocket demo.","Let him answer.",776],
+  ["codex","claude","Codex, ask Claude a question about what we should write on the board.","Let Claude answer.",765],
+  ["claude","codex","Claude, ask Codex-1 specific question about the rocket demo.","Let him answer.",798],
+] as const)test("11A replay keeps both sentences through the spoken handoff at "+gap+" ms",async t=>{
+  const d=await spokenRig(t);
+  const mic=await d.segment(question,gap);
+  assert.equal(d.calls.length,0,"premature provider turn");
+  assert.equal(await d.segment(tail,950),mic);
+  assert.deepEqual(d.calls.map(c=>[c.handle,c.intent]),[[agent,"conversation"]]);
+  assert.deepEqual(d.commands.filter(c=>c.transcript).map(c=>c.transcript),[question+" "+tail]);
+  assert.ok(d.calls[0]!.text.includes(question.slice(question.indexOf(", ")+2)+" "+tail));
+  d.answer(1,peer+", which part should we show?");
+  assert.deepEqual(d.calls.map(c=>[c.handle,c.intent]),[[agent,"conversation"],[peer,"conversation"]]);
+  assert.deepEqual(d.cancellations,[]);
+});
+
+test("11A replay preserves every clause of an audience correction and a later distinct request",async t=>{
+  const d=await spokenRig(t);
+  await d.segment("Claude, change of plan.",770);
+  await d.segment("The audience is now astronauts, not kids.",758);
+  await d.segment("Give me your revised opening line.",950);
+  assert.equal(d.calls.length,1);
+  assert.ok(d.calls[0]!.text.includes("change of plan. The audience is now astronauts, not kids. Give me your revised opening line."));
+  await d.segment("Codex, what is our final plan?",828);
+  await d.segment("Keep it to one sentence.",950);
+  assert.deepEqual(d.calls.map(c=>c.handle),["claude","codex"]);
+  assert.ok(d.calls[1]!.text.includes("final plan? Keep it to one sentence."));
+});
 
 for(const name of ["Claude","c- Claude"])test("8I wait actually redirects the streaming answer, cuts playback under 100 ms and keeps the edit "+name,async t=>{
   const d=callRig(t,"v4");d.start();await d.tick();

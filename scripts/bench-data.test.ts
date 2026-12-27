@@ -1,8 +1,28 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import * as huddle from "./bench/huddle";
 import { generateBench, generateSearch, generateTrip, renderPage, scoreAnswer, type BenchData } from "./bench/bench-data";
 
 const SEEDS = Array.from({ length: 25 }, (_, i) => i + 1);
+
+test("Aim Trainer needs all 30 hits and the displayed mean before reporting speed", () => {
+  assert.deepEqual(huddle.aimScore(0), { hits: 0, status: "incomplete" });
+  assert.deepEqual(huddle.aimScore(29, 1), { hits: 29, status: "incomplete" });
+  for (const invalid of [undefined, 0, -1, NaN, Infinity]) assert.throws(() => huddle.aimScore(30, invalid));
+  for (const invalid of [-1, 0.5, 31]) assert.throws(() => huddle.aimScore(invalid, 500));
+  assert.deepEqual(huddle.aimScore(30, 500), { hits: 30, status: "complete", meanMs: 500, targetsPerMinute: 120 });
+});
+
+test("generated huddles replay by seed and vary the actors, timing and assignment", () => {
+  const trials = SEEDS.map(seed => {
+    const run = huddle.huddleTrials(seed);
+    assert.deepEqual(huddle.huddleTrials(seed), run);
+    return run.trials;
+  });
+  assert.equal(new Set(trials.map(run => run[0].agent)).size, 2);
+  assert.ok(new Set(trials.map(run => run[0].head)).size > 10);
+  assert.ok(new Set(trials.map(run => run[0].gap)).size > 10);
+});
 
 function rowsOf(html: string): string[][] {
   return [...html.matchAll(/<tr>(.*?)<\/tr>/g)]

@@ -101,6 +101,8 @@ export function ownerTurnIntent(text: string, ambient = false): OwnerTurnIntent 
   const clauses = body.split(explanation ? /[.!?;]\s+|\s+and\s+(?=(?:please|can you|could you|would you|also)\b)/i
     : /[.!?;]\s+|\s+(?:and|then|also|next)\s+/i);
   for (const clause of clauses) {
+    // A length constraint on an explanation describes the reply. Still inspect later clauses.
+    if (explanation && /^(?:please )?use (?:a|one|two|three|\d+) (?:short )?(?:words?|sentences?|paragraphs?)[.!?\s]*$/i.test(clause)) continue;
     const request = clause.replace(/^(?:(?:on (?:my |the )?(?:wallpaper|desktop|screen),?|now|also|then|next|please|go ahead and|go and|(?:can|could|would|will) you(?: help me)?|i(?:'d| would)? (?:like|want|need)(?: you)? to|we (?:need|have) to)\s+)*/i, "");
     if (/^(?:work together|work on|implement|improve|refactor|debug|troubleshoot|finish|research|investigate|audit|look (?:at|up|into)|find|open|launch|search|check|review|compare|verify|inspect|read|go|click|type|copy|paste|save|create|edit|update|change|fix|run|build|install|make|write|prepare|sort|move|add|remove|download|play|take|stop|pause|send|switch|set|turn|start|show me|use|calculate|compute|close|delete|scroll|press|draw|circle|highlight|render|sketch|annotate|clear|erase|drag|navigate|publish|post|upload|put|book|order|log|sign in|maximize|minimize|email|message|reply|rename|fill|zoom|mute|unmute|undo|redo|pull up|bring up)\b/i.test(request)) return "work";
   }

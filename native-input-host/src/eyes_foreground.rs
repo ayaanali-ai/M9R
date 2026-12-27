@@ -177,7 +177,7 @@ fn local(req:&Value, frame:&Value, player:Option<super::browser::Player>, attemp
 }
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
-    crate::dxgi_capture::follow();
+    let visual=crate::dxgi_capture::follow();
     let (tx, rx) = mpsc::sync_channel(1);
     WAKE.set(tx.clone())
         .map_err(|_| "duplicate foreground watcher")?;
@@ -189,6 +189,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         let _automation=crate::shell_accessibility::stage_automation_session();
         for line in std::io::stdin().lock().lines().map_while(Result::ok){
             let Ok(req)=serde_json::from_str::<Value>(&line) else {continue};
+            if let Some(on)=req["visualDemand"].as_bool(){
+                if visual.send(on).is_err(){std::process::exit(1);}
+                continue;
+            }
             if req["id"].is_string(){
                 let (frame,player)=current.lock().unwrap().clone();
                 let mut attempted=false;
