@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createLocalStore, prepareLocalStoreWorkerLayout } from "@/lib/native/local-store";
 import { managedMcpStore } from "@/lib/native/managed-mcp-store";
 import { createWebBrokerClient } from "@/lib/native/web-broker-client";
@@ -185,12 +187,26 @@ test("T1119 routine managed desktop action avoids state reconstruction, extra au
         const server=createM9rMcpServer({store:reader,web,connectionProvider:"codex",connectionSessionId:sessionId,logMcpCall:l=>logs.push(l)});
         const tools=(server as unknown as {_registeredTools:Record<string,{handler:(args:unknown,extra:unknown)=>Promise<{
           content:{type:string}[];structuredContent:{target:{targetId:string;revision:string}};isError?:boolean}>}>})._registeredTools;
-        const observed=await tools.m9r_computer_observe!.handler({target:"app-window",taskId:task.id,appWindowHandle:"10c9f8a7-b654-4321-89ab-000000000001",mode:"owner-preview"},{});
+        const client=new Client({name:"codex-wire",version:"1"});
+        const [a,b]=InMemoryTransport.createLinkedPair();
+        const observed=await (async()=>{
+          try {
+            await server.connect(a);await client.connect(b);
+            await client.listTools();
+            return await client.callTool({name:"m9r_computer_observe",arguments:{target:"app-window",taskId:task.id,
+              appWindowHandle:"10c9f8a7-b654-4321-89ab-000000000001",mode:"owner-preview"}});
+          } finally {await client.close();await server.close();}
+        })();
+        assert.ok(Array.isArray(observed.content));
         assert.ok(!observed.isError,JSON.stringify(observed.content[0]).slice(0,400));
         const cold=JSON.parse(logs[0]!.slice(logs[0]!.indexOf("{")));
         assert.ok(cold.credentialMs>=0 && cold.pipeConnectMs>=0,logs[0]);
         assert.ok(cold.credentialMs+cold.pipeConnectMs<=cold.preBrokerMs+2);
-        const target=observed.structuredContent.target;
+        const image=observed.content.find(block=>block.type==="image");
+        assert.ok(image && image.data===capture.dataUrl.split(",")[1]);
+        assert.equal(observed.structuredContent,undefined,"Codex 0.153 prefers structuredContent over the entire image-bearing content array");
+        const target=JSON.parse(observed.content[0].text).target;
+        assert.ok(target.targetId&&target.revision);
         let reads=0;
         const get=reader.identityCredentialForSession;
         reader.identityCredentialForSession=(...args)=>{reads++;return get(...args);};

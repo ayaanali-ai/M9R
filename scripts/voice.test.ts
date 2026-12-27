@@ -302,7 +302,8 @@ function workingCall(mode:"solo"|"huddle",late=false){
 
 function discussion(voice:boolean){
   const members=["claude","codex","opencode"],calls:Parameters<NonNullable<SessionsPort["deliverOwnerTurn"]>>[0][]=[],stops:string[]=[];
-  const ui=createWebUiBridge({voiceLog:()=>{}});
+  const logs:Record<string,unknown>[]=[];
+  const ui=createWebUiBridge({voiceLog:line=>logs.push(JSON.parse(line.slice(17)))});
   ui.attachSessions({handles:()=>members,snapshot:()=>[],secrets:()=>["private-value"],stop:()=>true,stopAll(){},
     deliver:()=>assert.fail("No work delivery"),cancelOwnerTurn:(_,id)=>{stops.push(id!);return true;},
     deliverOwnerTurn(input){calls.push(input);return {ok:true,mode:"started",taskId:(input.intent==="conversation"?"conversation-":"T")+calls.length};}});
@@ -315,8 +316,18 @@ function discussion(voice:boolean){
   }
   const replies=()=>ui.snapshot().thread.filter(line=>line.kind==="say"&&line.agent!=="you");
   const play=()=>{if(ui.snapshot().voice?.turn)ui.voice({release:ui.snapshot().voice!.turn!.id});};
-  return {ui,connect,ask,answer,replies,play,calls,stops,members};
+  return {ui,connect,ask,answer,replies,play,calls,stops,members,logs};
 }
+
+test("12 direct recap asks for an answer and records a silent provider without speaking metadata",t=>{
+  const d=discussion(true);t.after(()=>d.ui.close());
+  d.ask("Claude, what is our final plan? Keep it to one sentence.");
+  assert.equal(d.calls.length,1);
+  assert.doesNotMatch(d.calls[0]!.text,/If you have nothing new/);
+  d.answer(1,'{"kind":"pass"}');
+  assert.equal(d.replies().length,0);
+  assert.ok(d.logs.some(x=>x.event==="floor_release"&&x.reason==="provider_pass"&&x.agentId==="claude"));
+});
 
 function callRig(t:import("node:test").TestContext,remote:boolean|"v4"=false,whisperMs?:number,playThrough=false){
   t.mock.timers.enable({apis:whisperMs===undefined?["setTimeout","setInterval"]:["setTimeout","setInterval","Date"],now:Date.now()});
@@ -1078,6 +1089,7 @@ test("8B ambient speech and local reflex never turn into a side request",async t
   const d=workingCall("huddle");t.after(()=>d.ui.close());await d.accept();
   for(const text of ["background noise","What did Codex say?","Actually, why is it blue?","And why is it blue?","Skip the ad."])assert.equal(d.say(text),"handled");
   assert.deepEqual(d.local,["skip ad"]);assert.equal(d.calls.length,1);
+  assert.equal(d.logs.filter(x=>x.event==="speech_ignored"&&x.reason==="unaddressed"&&!x.text).length,4);
   assert.deepEqual(d.canceled,[]);
 });
 

@@ -128,20 +128,14 @@ type M9rRequestExtra = RequestHandlerExtra<ServerRequest, ServerNotification>;
 class ProviderContextMcpServer extends McpServer {
   beforeTool?: (name:string) => Promise<void>;
   afterTool?: (name: string, args: unknown, result: CallToolResult) => Promise<CallToolResult>;
-  private readonly providerCallContext: AsyncLocalStorage<ProviderCallMetadata>;
-  private readonly logMcpCall?: (line: string) => void;
+  readonly providerCallContext = new AsyncLocalStorage<ProviderCallMetadata>();
+  private readonly transportOptions: Pick<McpServerDeps, "connectionProvider" | "logMcpCall">;
   private readonly listedTools = new Map<string, RegisteredTool>();
 
-  constructor(
-    providerCallContext: AsyncLocalStorage<ProviderCallMetadata>,
-    options: { name: string; version: string },
-    logMcpCall?: (line: string) => void,
-  ) {
-    super(options);
-    this.providerCallContext = providerCallContext;
-    this.logMcpCall = logMcpCall;
+  constructor(options: Pick<McpServerDeps, "connectionProvider" | "logMcpCall">) {
+    super({ name: "m9r-mcp", version: runtimeServerVersion() });
+    this.transportOptions = options;
   }
-
   override registerTool<OutputArgs extends ZodRawShapeCompat | AnySchema, InputArgs extends undefined | ZodRawShapeCompat | AnySchema = undefined>(
     name: string,
     config: {
@@ -154,7 +148,10 @@ class ProviderContextMcpServer extends McpServer {
     },
     callback: ToolCallback<InputArgs>,
   ): RegisteredTool {
-    const contextualCallback = ((...args: unknown[]) => {
+    // Codex 0.153 consumes structuredContent instead of sibling image blocks.
+    // The first text block already carries the identical redacted JSON.
+    const visual = this.transportOptions.connectionProvider === "codex" && (name === "m9r_computer_observe" || name === "m9r_computer_action");
+    const contextualCallback = (async (...args: unknown[]) => {
       const extra = args.at(-1) as M9rRequestExtra | undefined;
       const requestMeta = extra?._meta as Record<string, unknown> | undefined;
       const codexThreadIdSupplied = requestMeta !== undefined
@@ -166,15 +163,17 @@ class ProviderContextMcpServer extends McpServer {
         codexThreadIdInvalid: codexThreadIdSupplied && !validCodexThreadId,
         ...(validCodexThreadId ? { codexThreadId: rawCodexThreadId } : {}),
       };
-      return this.providerCallContext.run(context, () => traceMcpCall(name, args[0], async () => {
+      const response = await this.providerCallContext.run(context, () => traceMcpCall(name, args[0], async () => {
         await this.beforeTool?.(name);
         const result = await Reflect.apply(callback, undefined, args);
         if (!this.afterTool) return result;
         try { return await this.afterTool(name, args[0], result); }
         catch { return result; } // Context presentation never changes an action outcome.
-      }, this.logMcpCall));
+      }, this.transportOptions.logMcpCall));
+      if (visual && response.content.some(block => block.type === "image")) delete response.structuredContent;
+      return response;
     }) as ToolCallback<InputArgs>;
-    const tool = super.registerTool(name, config, contextualCallback);
+    const tool = super.registerTool(name, visual ? { ...config, outputSchema: undefined } : config, contextualCallback);
     this.listedTools.set(name, tool);
     let currentName = name;
     const update = tool.update.bind(tool);
@@ -214,8 +213,8 @@ function runtimeServerVersion(): string {
 }
 
 export function createM9rMcpServer(deps: McpServerDeps): McpServer {
-  const providerCallContext = new AsyncLocalStorage<ProviderCallMetadata>();
-  const server = new ProviderContextMcpServer(providerCallContext, { name: "m9r-mcp", version: runtimeServerVersion() }, deps.logMcpCall);
+  const server = new ProviderContextMcpServer(deps);
+  const { providerCallContext } = server;
   const sessionId = deps.connectionSessionId;
   const desktopCalls=new Set(["m9r_computer_observe","m9r_computer_action","m9r_computer_program","m9r_result","m9r_stage_app"]);
   const sessionTasks=(identity:VerifiedIdentity)=>providerCallContext.getStore()?.desktopTasks ?? deps.store.tasksForSession(identity.handle,identity.sessionId);

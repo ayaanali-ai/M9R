@@ -1149,7 +1149,7 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
     const steer = /^\s*(?:@([\w-]+)\s+)?(?:update|change) task (T[0-9]{1,12}):/i.exec(message.text);
     const exactSteer = steer && (steer[1] || oneSelected) ? steer : null;
     const cancel = /^(?:@[\w-]+[\s,:]*)*(?:please\s+)?cancel(?: (?:the |this |current )?(?:task|work(?: item)?)|\s+(T[0-9]{1,12}))?(?:\s+@[\w-]+)?[.!\s]*$/i.exec(message.text);
-    if(unaddressedSpeech && intent==="conversation" && !cancel)return;
+    if(unaddressedSpeech && intent==="conversation" && !cancel)return floor.ignored(message.requestId);
     if (sessions?.deliverOwnerTurn && (intent === "steer" || cancel)) {
       const explicit = parseMentions((/^\s*(?:@[\w-]+[\s,:]*)+/.exec(message.text)?.[0] ?? "").trim());
       if (explicit.length) targets = explicit.includes("all") && everyone ? [...known] : explicit.filter((handle) => known.includes(handle));

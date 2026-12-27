@@ -1,7 +1,7 @@
 import { spoken, voiceFor } from "./voice-identity";
 import {assignments,address,discussion,floorPrompt,replyTarget,readReply,type Reply} from "./conversation-reply";
 import {localIntent} from "./local-reflexes";
-import {speechId} from "./latency-telemetry";
+import {logRecognition,speechId} from "./latency-telemetry";
 type Turn={id:string;agent:string;text:string};
 type Queued=Turn & {voiceId:NonNullable<ReturnType<typeof voiceFor>>;taskId?:string;utteranceId?:string;streaming?:boolean};
 const maxTurns=1+4; // owner reply, then at most four passes
@@ -164,14 +164,7 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
       return true;
     }
     else if(body.stt && typeof body.stt==="object"){
-      const {audioMs,elapsedMs,error,backend,fallbackReason,utteranceId,speechEnd,commitAt,scribeMs,whisperMs}=body.stt as Record<string,unknown>;
-      if(!Number.isFinite(audioMs)||!Number.isFinite(elapsedMs))return false;
-      log(typeof error==="string"?"stt_failed":"stt_completed",{audioMs,elapsedMs,scribeMs:Number.isFinite(scribeMs)?scribeMs:undefined,whisperMs:Number.isFinite(whisperMs)?whisperMs:undefined,
-        utteranceId:speechId(utteranceId),speechEnd:Number.isSafeInteger(speechEnd)?speechEnd:undefined,commitAt:Number.isSafeInteger(commitAt)?commitAt:undefined,
-        backend:backend==="scribe"?"scribe":"whisper",
-        fallbackReason:typeof fallbackReason==="string"&&["token","connect-timeout","commit-timeout","remote-error","disconnected"].includes(fallbackReason)?fallbackReason:null,
-        ...(typeof error==="string"?{error:error.slice(0,300)}:{})});
-      return true;
+      return logRecognition(body.stt as Record<string,unknown>,log);
     }
     else if(typeof body.muted==="boolean"){muted=body.muted;if(muted){user=false;vocative=undefined;}}
     else if(typeof body.user==="boolean"||typeof body.heardId==="string"){
@@ -208,6 +201,7 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
   }
   return {
     command,runLocal,
+    ignored(requestId?:string){log("speech_ignored",{utteranceId:speechId(requestId),reason:"unaddressed"});},
     active(agent?:string){const job=activeWork(agent);return job&&{agent:job.agent,taskId:job.taskId};},
     redirected(agent:string,previous:string,next:string){
       const ownerWork=activeWork(agent);if(ownerWork?.taskId!==previous)return;
@@ -258,6 +252,8 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
       const reply=readReply(raw);
       if(workItems.has(job))return reply.kind==="act"?{text:""}:reply;
       if(reply.kind!=="act"&&room.roster().includes(agent)&&room.allow(reply,job.parent))return reply;
+      if(reply.kind!=="act")log("floor_release",{agentId:agent,taskId:id,utteranceId:room.utteranceId,
+        reason:reply.kind==="pass"?"provider_pass":!reply.text?"empty_reply":"reply_filtered"});
       if(queue[0]?.streaming&&queue[0].taskId===id)queue.shift(); // Below, only the owner's own request may rerun with tools.
       jobs.delete(agent);
       if(reply.kind==="act"&&id===job.taskId&&id?.startsWith("conversation-")&&job.parent===room.owner.id&&party?.includes(agent)&&room.roster().includes(agent))
@@ -393,7 +389,7 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
         members.includes(ownerWork.agent)&&!context?.workspace?ownerWork.agent:undefined;
       const info={floorHolder:agent,...context,workingPeer,activeWindow:live?activeWindow?.()?.slice(0,96)??null:undefined};
       const peers=(party && party.length>1?party:live?members:room?.roster()??[]).filter(h=>h!==agent);
-      return floorPrompt(text,agent,live,mode,conversation,peers,info);
+      return floorPrompt(text,agent,live,mode,conversation,peers,info,party?.length===1&&job?.parent===room?.owner.id);
     }
   };
 }

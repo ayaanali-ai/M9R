@@ -88,3 +88,14 @@ export function createLatencyTelemetry(options: { readonly maxSamples?: number }
   };
 }
 
+
+export function logRecognition(stt:Record<string,unknown>,log:(event:string,data:Record<string,unknown>)=>void){
+  const {audioMs,elapsedMs,error,backend,fallbackReason,utteranceId,speechEnd,commitAt,scribeMs,whisperMs}=stt;
+  if(!Number.isFinite(audioMs)||!Number.isFinite(elapsedMs))return false;
+  log(typeof error==="string"?"stt_failed":"stt_completed",{audioMs,elapsedMs,scribeMs:Number.isFinite(scribeMs)?scribeMs:undefined,whisperMs:Number.isFinite(whisperMs)?whisperMs:undefined,
+    utteranceId:speechId(utteranceId),speechEnd:Number.isSafeInteger(speechEnd)?speechEnd:undefined,commitAt:Number.isSafeInteger(commitAt)?commitAt:undefined,
+    backend:backend==="scribe"?"scribe":"whisper",
+    fallbackReason:typeof fallbackReason==="string"&&["token","connect-timeout","commit-timeout","remote-error","disconnected"].includes(fallbackReason)?fallbackReason:null,
+    ...(typeof error==="string"?{error:error.slice(0,300)}:{})});
+  return true;
+}

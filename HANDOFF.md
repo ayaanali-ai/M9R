@@ -4,6 +4,13 @@ Read this at the start of every session; update it before ending every session.
 
 ## Current state
 
+### Cut 12 Codex images and silent turns
+1. Root cause — computer-use-mcp.ts:555–569 duplicates text in structuredContent. Codex 0.153.4 models.rs:2127–2148 prefers it over image blocks. conversation-reply.ts:40 invited silence on direct recaps. The old trace lacks the reason for both silent turns, so log dispositions without ignored text at web-ui-bridge.ts:1152 and voice-floor.ts:255.
+2. Files changed + net lines added/deleted — mcp-server, conversation-reply, latency-telemetry, voice-floor, web-ui-bridge and scripts/{mcp-call-overhead,voice}.test.ts +69/-34. Handoff +8.
+3. New regression test name + proof it failed before the fix — T1119 SDK wire returned duplicate structuredContent, 12 direct recap invited pass, 8B ambient speech recorded 0/4 dispositions.
+4. Exact commands run + exact pass/fail/skip counts — node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/mcp-call-overhead.test.ts scripts/mcp-inbox.test.ts scripts/mcp-call-error-fingerprint.test.ts 90/0/0 twice after initial 89/1/0 (658 ms teammate wake, isolated 1/0/0 under unchanged limit, load suspected). node --import ./scripts/register-alias.mjs --test scripts/voice.test.ts 136/0/0. npx tsc --noEmit -p . and npm run check:guardrails passed after reducing both file sizes.
+5. Status — dev-tested. Check .workcache/12wire for subsequent push, install and live proof. Prior 90e05e3c scored 10/12 responses and no valid Aim Trainer run.
+
 ### Cut 12 cold MCP identity reads
 1. Root cause — local-store.ts:802,2357–2419. A managed reader rebuilt, reconciled and froze unrelated task rows to look up a session. Reuse the SQLite field reader instead. Keep the broker's exact credential, revocation and ownership checks. computer-use-latency.ts:52–62,161 now separates credentialMs and first pipeConnectMs inside unchanged preBrokerMs.
 2. Files changed + net lines added/deleted — local-store, local-store-sqlite, managed-mcp-store, owner-pipe and computer-use-latency +35/-13 combined. scripts/mcp-call-overhead.test.ts +60/-1. This handoff +8.
