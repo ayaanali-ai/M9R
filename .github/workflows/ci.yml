@@ -1,10 +1,7 @@
 name: CI
 
 on:
-  push:
-    branches: [main, 'codex/recovery-build-20261110']
-  pull_request:
-    branches: [main, 'codex/recovery-build-20261110']
+  workflow_dispatch:
 
 permissions:
   contents: read

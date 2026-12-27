@@ -5,6 +5,12 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 
+test("ordinary CI is manual only and engine releases remain tag-triggered", () => {
+  const workflow = name => readFileSync(`.github/workflows/${name}.yml`, "utf8").replaceAll("\r\n", "\n");
+  assert.match(workflow("ci"), /^on:\n  workflow_dispatch:\n+(?=\S)/m);
+  assert.match(workflow("m9r-engine-release"), /^on:\n  push:\n    tags:\n      - 'm9r-engine-v\*'/m);
+});
+
 test("pre-push mirrors every CI run gate and dev install rejects a foreign working directory", () => {
   const scripts = JSON.parse(readFileSync("package.json")).scripts;
   const gates = scripts["verify:push"].split(" && ");

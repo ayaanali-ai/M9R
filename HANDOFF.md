@@ -4,6 +4,13 @@ Read this at the start of every session; update it before ending every session.
 
 ## Current state
 
+### Manual Actions for regular CI
+1. Root cause — .github/workflows/ci.yml:4 ran hosted checks for pushes and PRs despite local pre-push checks. Use Actions → CI → Run workflow when needed. Engine release tags unchanged.
+2. Files changed + net lines added/deleted — ci.yml +1/-4, scripts/guardrails.test.mjs +6, HANDOFF.md +7.
+3. New regression test name + proof it failed before the fix — “ordinary CI is manual only and engine releases remain tag-triggered” failed on the previous triggers.
+4. Exact commands run + exact pass/fail/skip counts — `node --test --test-name-pattern="ordinary CI" scripts/guardrails.test.mjs` 0/1/0 before, `node --test scripts/guardrails.test.mjs` 3/0/0 after. `npx tsc --noEmit -p .` passed.
+5. Status — dev-tested. No runtime changes. Keep .githooks/pre-push enabled on every checkout.
+
 ### Combined 11A and idle capture release
 Ship both changes below together. Owner deferred installed performance and huddle testing. No paid call, CPU comparison or first-action acceptance claimed. Use the installed manifest and /health for deployment identity. Local release logs under .workcache/idle11. Keep the six untracked media files outside the commit and restore them by hash after install.
 
