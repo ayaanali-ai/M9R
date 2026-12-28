@@ -1819,3 +1819,19 @@ test("13G a superseding spoken instruction survives 30 intervening questions but
   say("Claude, who is our audience?");
   assert.doesNotMatch(d.calls.at(-1)!.text,/botanists/);
 });
+
+for(const answer of [true,false])test("T1274 keep a late work report behind its agent's current question, answer="+answer,async t=>{
+  const d=discussion(true);t.after(()=>d.ui.close());
+  d.ask("Claude, open Notepad.");
+  d.ask("Claude, what should we show next?");
+  await new Promise(r=>setImmediate(r));
+  assert.deepEqual(d.calls.map(c=>c.intent),["work","conversation"]);
+  d.answer(1,"The note is open.");
+  assert.equal(d.ui.snapshot().voice?.turn,undefined);
+  d.answer(2,answer?"The prototype.":'{"kind":"pass"}');
+  if(answer){assert.equal(d.ui.snapshot().voice?.turn?.text,"The prototype.");d.play();}
+  assert.equal(d.ui.snapshot().voice?.turn?.text,"The note is open.");
+  d.play();
+  assert.equal(d.ui.snapshot().voice?.turn,undefined);
+  assert.deepEqual(d.stops,[]);
+});

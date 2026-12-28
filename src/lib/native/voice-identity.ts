@@ -17,3 +17,21 @@ export function spoken(text:string,sentences=2){
     .replace(/```[^]*?```|`[^`]+`|(?:https?:\/\/|[A-Za-z]:[\\/]|[./~]+\/|\b\w+[\\/])\S+/g,"")
     .replace(/^[\s>*#•-]+/gm,"").replace(/[*_#`]/g,"").split(/(?<=[.!?])\s+/).slice(0,sentences).join(" ").trim().slice(0,500);
 }
+
+export type Turn={id:string;agent:string;text:string};
+export type Queued=Turn & {voiceId:NonNullable<ReturnType<typeof voiceFor>>;taskId?:string;utteranceId?:string;streaming?:boolean};
+
+export function reviewPlayback(queue:Queued[],start:number,room?:{roster():string[];current(id:string):boolean}){
+  if(!room)return;
+  const roster=room.roster();
+  for(let i=queue.length-1;i>=start;i--){
+    const t=queue[i]!;
+    if(!roster.includes(t.agent)||!room.current(t.id))queue.splice(i,1);
+  }
+}
+
+export function publishPlayback(queue:Queued[],report:Queued,log:(event:string,data:Record<string,unknown>)=>void,watch:()=>void){
+  queue.push(report);
+  log("turn_queued",{...report,agentId:report.agent});
+  if(queue.length===1)watch();
+}

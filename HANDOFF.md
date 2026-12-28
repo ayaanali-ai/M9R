@@ -1,5 +1,11 @@
 # M9R Handoff (single shared state for Claude Code <-> Codex)
 
+## Cut 13 installed checkpoint dd285b86 and T1274 follow-up
+
+Installed proof 1 of 3 in .workcache/13live. Health and six hashes verified. Both handoffs, correction, warm reuse, both note edits passed. Chrome 1/30 uncertain despite controlled 30/30. No parity claim. Matched speech median/p95 5209/14416 ms (11), observe 699/881 ms (7). Use performance.json, not the broad window scorer which mistakes a work report for an answer.
+
+voice-floor.ts:334 queued an overlapping report before Claude's current question (7807 ms audio wait). Keep it on that pending question until answer or release. Both T1274 cases failed before. Recheck with npx tsc --noEmit -p . and node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/voice.test.ts scripts/managed-provider-owner-queue.test.ts. Follow-up evidence goes in .workcache/13queue. Require fresh installed measurements before any speed claims.
+
 Read this at the start of every session; update it before ending every session.
 
 ## Current state
