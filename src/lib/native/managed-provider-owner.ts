@@ -590,7 +590,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
           + ". Share findings and coordinate existing assignments through the shared task with m9r_team_message, using your current task ID. Use m9r_send only for separate work the owner has not assigned.\n\n"
         : "")
       + COMPLETION_DISCIPLINE + "\n\n"
-      + "The owner's latest instruction for M9R task " + taskId + ":\n" + text;
+      + "Tool-enabled work turn. Prior conversation-only instructions have ended. Use the available tools for requested actions instead of returning a routing signal.\nThe owner's latest instruction for M9R task " + taskId + ":\n" + text;
   }
 
   /** Synchronous owner controls (stop, cancel, pause-all) cannot await a durable write. Surface a rejected write to the

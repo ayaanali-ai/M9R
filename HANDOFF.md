@@ -1,5 +1,9 @@
 # M9R Handoff (single shared state for Claude Code <-> Codex)
 
+## Cut 13 T1275 follow-up
+
+4708b57c installed run 2 (.workcache/13queue) reached 3682/5440 ms speech, 593/969 ms audio wait, 11 samples, lighter host load. Both Notepad tasks verified. Codex T1275 returned only {"kind":"act"} on an already acknowledged work turn in 2981 ms. No Chrome call or busy reuse. The persistent adapter sends the next prompt on the same thread. Scope conversation-reply.ts:54 to this turn and explicitly reset owner instructions in managed-provider-owner.ts:592. The managed-provider-owner-queue question promotion test failed before, then 200/200 and typecheck passed. This covers instructions, not guaranteed provider compliance. Third and last approved run evidence in .workcache/13work. No further paid runs without approval.
+
 ## Cut 13 installed checkpoint dd285b86 and T1274 follow-up
 
 Installed proof 1 of 3 in .workcache/13live. Health and six hashes verified. Both handoffs, correction, warm reuse, both note edits passed. Chrome 1/30 uncertain despite controlled 30/30. No parity claim. Matched speech median/p95 5209/14416 ms (11), observe 699/881 ms (7). Use performance.json, not the broad window scorer which mistakes a work report for an answer.

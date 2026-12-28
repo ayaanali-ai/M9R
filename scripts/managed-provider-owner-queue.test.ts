@@ -2275,6 +2275,9 @@ test("a question that needs tools reruns as real work, then hold on pauses it an
     await waitForOwnerTurn(()=>prompts.length===2&&!!owner.snapshot()[0]?.activeTaskId);
     assert.deepEqual(replyOnly,[true,false]);
     assert.match(prompts[0]!,/"kind":"act"/);
+    assert.match(prompts[0]!,/this turn only/i);
+    assert.match(prompts[1]!,/tool-enabled work turn/i);
+    assert.doesNotMatch(prompts[1]!,/"kind":"act"/);
     assert.match(prompts[1]!,/what's on my screen/);
     const id=owner.snapshot()[0]!.activeTaskId!;
     assert.match(id,/^T\d+$/);
