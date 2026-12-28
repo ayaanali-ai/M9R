@@ -3,6 +3,12 @@
 Read this at the start of every session; update it before ending every session.
 
 ## Current state
+### Cut 12 moving markers, shared voice context and lazy ACP
+1. Root cause — managed-provider-owner.ts:2024 started all profiles. conversation-reply.ts:150 scoped spoken context to one addressee. web-ui-bridge.ts:1234 echoed the ask instruction back to the respondent. program_runner.rs:118 required a new plan per moving visual target.
+2. Files changed + net lines added/deleted — 15 files +258/-9 including this note. See git show --stat. No dependency or ceiling change.
+3. New regression test name + proof it failed before the fix — 8C huddle started unused OpenCode, 12 addressed huddle omitted the correction, Cut 10 replay echoed delegation, 12 moving markers rejected the step. Each failed before its fix.
+4. Exact commands run + exact pass/fail/skip counts — node --import ./scripts/register-alias.mjs --test --test-concurrency=1 with scripts/managed-provider-owner-queue.test.ts 55/0/0, scripts/voice.test.ts scripts/managed-provider-owner-queue.test.ts 194/0/0, scripts/eyes.test.ts scripts/mcp-inbox.test.ts 96/0/0. npx tsc --noEmit -p . after each and npm run check:guardrails passed. cargo test --release --lib --manifest-path native-input-host/Cargo.toml --jobs 2 eyes:: -- --test-threads=1 34/0/1. Explicit --ignored --nocapture live_wgc_fixture 1/0/0, live_marker_round 5/0/0.
+5. Status — dev-tested. Five real Windows fixture rounds 30/30 each, 1.235–1.436 s. Separate installed Chrome and huddle evidence under .workcache/12track.
 
 ### Cut 12 loaded desktop and resumed voice
 1. Root cause — live-call.ts:434 reused a closed recognizer for resumed audio while Whisper was still busy. conversation-reply.ts:246 discarded entire shared plans. Raw provider text was unavailable to prove that caused the last empty reply. cua-stage-driver.ts:4499 paid an extra native round trip to verify activation. Host load confounds attribution, including Cargo at 22:38:40 UTC. The prior run reached 2/30, 6/12 spoken responses. Prior handoff added seven lines.

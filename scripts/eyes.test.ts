@@ -23,6 +23,15 @@ test("two peer waits wake on a changed region, static state stays quiet", async 
   world.publish({dirty:[6,4,1,1]});
   assert.equal((await world.read()).version,peers[0].version+1,"same rect can have new pixels");
 });
+test("12 moving markers require one bounded visual plan with an explicit region and appearance",()=>{
+ const followMarker={area:[10,100,1100,490],color:"#fcfbff",diameter:86,count:24};
+ const batch={operationId:"visual-12",appWindowHandle:crypto.randomUUID(),steps:[{followMarker,timeoutMs:8500}]};
+ assert.ok(reflexSchema.safeParse(batch).success);
+ for(const override of [{area:[0,-1,500,500]},{diameter:1},{count:0},{count:65},{color:"any"}])
+   assert.ok(!reflexSchema.safeParse({...batch,steps:[{followMarker:{...followMarker,...override}}]}).success);
+ assert.ok(!reflexSchema.safeParse({...batch,steps:[...batch.steps,{key:"Enter"}]}).success);
+});
+
 test("reflex schema rejects ambiguous watches, unknown steps and oversized batches",()=>{
  const batch={operationId:"test-001",steps:[{click:[10,20]}],pixel:[0,0,100,100,"#ff0000"]};
  assert.ok(reflexSchema.safeParse(batch).success);

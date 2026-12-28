@@ -296,7 +296,8 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
     },
     start({active,addressed,discussion:debate,held,split}:{active:string[];addressed:boolean;discussion:boolean;held?:boolean;split?:Map<string,string>},text:string,deliver:Handoff,work:boolean,source:{thread:Turn[];owner:Turn;roster:()=>string[];board:(id:string,party:string[])=>unknown},requestId?:string){
       if(held)return;
-      room=discussion(source.thread,source.owner,active,source.roster,jobs.size>0||queue.length>0,work?undefined:source.board);
+      room=discussion(source.thread,source.owner,active,source.roster,jobs.size>0||queue.length>0,work?undefined:source.board,
+        !work&&mode==="huddle"&&speechId(requestId)?members:undefined);
       room.utteranceId=speechId(requestId);
       if(work)for(const prior of workItems)if(active.includes(prior.agent)&&prior!==jobs.get(prior.agent))cancelJob(prior);
       interrupt("floor.preempt",work && active);

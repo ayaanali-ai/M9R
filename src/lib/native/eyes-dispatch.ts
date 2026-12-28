@@ -64,6 +64,14 @@ export function eyesDispatch(deps:{
   const {controls,window:front}=host.foreground.snapshot();
   const visible=front?.pid===window.pid && BigInt(front.windowId)===BigInt(window.windowId) ? controls : [];
   const risk=start ? undefined : v.steps.map(s=>{
+    if("followMarker" in s){
+      const [x,y,w,h]=s.followMarker.area;
+      if(!front||front.pid!==window.pid||BigInt(front.windowId)!==BigInt(window.windowId))throw Error("Observe the foreground canvas first");
+      const [l,t]=front.bounds;
+      if(visible.some(c=>c.rect.x<l+x+w&&c.rect.y<t+y+h&&c.rect.x+c.rect.width>l+x&&c.rect.y+c.rect.height>t+y&&desktopEffect({label:c.name,role:c.role})))
+        throw Error("Exclude consequential controls from the marker area");
+      return;
+    }
     if("uiaInvoke" in s)return desktopEffect({...s.uiaInvoke,label:s.uiaInvoke.label??s.uiaInvoke.name});
     if("hotkey" in s && ["shift","delete"].every(key=>s.hotkey.some(k=>k.toLowerCase()===key))
       && !visible.some(c=>c.focus&&/^(edit|document)$/i.test(c.role)))return "destroy";
@@ -188,7 +196,7 @@ export function eyesDispatch(deps:{
           if(receipt.status!=="committed")return {ok:false,error:"Input outcome unresolved. Observe the target before another action.",dispatchState:"uncertain"};
           if(playback)speechTiming(task.ownerRequestId,"verified_effect",id);
           if(skill)await skill.settle(reply).catch(()=>{reply.cacheError=true;});
-          else if(!risk&&!v.operationId.startsWith("jit-")&&once){
+          else if(!risk&&!v.operationId.startsWith("jit-")&&once&&!("followMarker" in v.steps[0]!)){
             const learned=await compileTrace({root:host.root,sessionId:identity.sessionId,handle:identity.handle,goal:task.goal,
               target:window,appWindowHandle:app,taskId:id},v,reply).catch(()=>{reply.cacheError=true;});
             if(learned){reply.skillId=learned;reply.skillHit=false;}

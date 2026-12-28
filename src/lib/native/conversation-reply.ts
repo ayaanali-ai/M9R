@@ -139,11 +139,12 @@ export function handoff(text:string, peers:string[]){
 
 export type Reply={text:string;kind?:string;nextSpeaker?:string;replyToMessageId?:string;supersedesMessageId?:string};
 type Line={id:string;agent:string;text:string;dialogue?:{
+  huddle?:string[];
   audience:string[];conversationId:string;scope?:string;kind:string;replyToMessageId?:string;supersedesMessageId?:string;heard:boolean;progressFingerprint?:string;interrupted?:boolean;heardChars?:number;
 }};
 
 // Read the owner-visible thread. Never retain a second transcript or include provider drafts.
-export function discussion(thread:Line[],owner:Line,participants:string[],roster:()=>string[],replacing:boolean,board?:(id:string,party:string[])=>unknown){
+export function discussion(thread:Line[],owner:Line,participants:string[],roster:()=>string[],replacing:boolean,board?:(id:string,party:string[])=>unknown,huddle?:string[]){
   const ids=[...new Set(owner.text.toUpperCase().match(/\bT[1-9]\d{0,11}\b/g))];
   const scope=!board||ids.length>1?owner.id:ids[0];
   const audience=[...participants];
@@ -155,7 +156,7 @@ export function discussion(thread:Line[],owner:Line,participants:string[],roster
   function attach(line:Line,value:NonNullable<Line["dialogue"]>){
     Object.defineProperty(line,"dialogue",{value,configurable:true});
   }
-  attach(owner,{conversationId,audience,scope,kind:supersedesMessageId?"correction":"owner",supersedesMessageId,heard:true});
+  attach(owner,{conversationId,audience,scope,huddle,kind:supersedesMessageId?"correction":"owner",supersedesMessageId,heard:true});
   const fingerprint=(text:string)=>text.trim().toLowerCase().replace(/[.!?]+$/,"").replace(/\s+/g," ");
   const current=(id:string)=>!thread.some(t=>t.dialogue?.conversationId===conversationId&&t.dialogue.supersedesMessageId===id);
   function priority(id:string){
@@ -199,7 +200,10 @@ export function discussion(thread:Line[],owner:Line,participants:string[],roster
       // Never combine separate assignments. The board already filters by audience.
       const workspace=ids.length<=1||Array.isArray(rows)&&ids.every(id=>rows.some(row=>row.taskId===id))?rows:undefined;
       return {conversationId,replyToMessageId:parent,supersedesMessageId,workspace,
-        topic:publicLines.filter(t=>t.agent==="you"&&t!==owner).slice(-4).map(view),
+        // Spoken owner context belongs to the current call even when only one peer owes an answer.
+        topic:thread.filter(t=>t.agent==="you"&&t!==owner&&(publicLines.includes(t)||
+          (huddle&&scope===undefined&&t.dialogue?.huddle===huddle&&t.dialogue.scope===undefined&&
+            audience.every(h=>huddle.includes(h))&&!superseded.has(t.id)))).slice(-4).map(view),
         openQuestions:turns.filter(t=>t.dialogue!.kind==="question"&&!lines.some(a=>a.dialogue!.replyToMessageId===t.id)).slice(-2).map(view),
         decisions:turns.filter(t=>["correction","decision","evidence","resolved"].includes(t.dialogue!.kind)).slice(-3).map(view),
         last3SpokenTurns:turns.slice(-3).map(view)};

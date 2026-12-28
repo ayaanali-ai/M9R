@@ -1,6 +1,7 @@
 //! Per-plan state is scoped to one verified HWND and one owner-input epoch.
 use super::*;
 use crate::dxgi_capture::{Region,Stream};
+#[path="moving_marker.rs"] mod marker;
 pub(in crate::eyes) fn normalize(raw:&Value)->Result<Value,String>{
     let mut s=raw.clone();
     let fields=s.as_object_mut().ok_or("invalid step")?;
@@ -21,7 +22,8 @@ pub(in crate::eyes) fn extended(v:&Value)->Result<bool,String>{
     if ["uiaFocus","uiaInvoke","uiaSetValue","waitForControl"].iter().any(|k|v.get(k).is_some()){
         plan::validate(v)?;return Ok(true);
     }
-    let valid=if let Some(p)=v.get("doubleClick"){point(p)?;true}
+    let valid=if let Some(m)=v.get("followMarker"){marker::parse(m).is_ok()}
+        else if let Some(p)=v.get("doubleClick"){point(p)?;true}
         else if let Some(keys)=v.get("hotkey"){
             let names=names(keys)?;
             crate::win32::key_specs_for_names(&names)?;true
@@ -97,12 +99,16 @@ pub(in crate::eyes) fn run(p:Program,raw:&Value,steps:&[Step],details:&mut Value
     let mut effects=Vec::new();
     for (i,step) in steps.iter().enumerate(){
         let start=Instant::now();
-        let limit=raw[i]["timeoutMs"].as_u64().unwrap_or(3000);
+        let limit=raw[i]["timeoutMs"].as_u64().unwrap_or(if raw[i].get("followMarker").is_some(){15000}else{3000});
         let current=Program{deadline:p.deadline.min(start+Duration::from_millis(limit)),..p};
         let remaining=||current.deadline.saturating_duration_since(Instant::now()).as_millis() as u64;
         let before=bounds(p.hwnd);
         let mut visual_result=None;
         let result=current.ready().and_then(|_|{
+            if let Some(spec)=raw[i].get("followMarker"){
+                if steps.len()!=1{return Err("marker tracking must run alone".into());}
+                return marker::run(&current,spec,attempted,details);
+            }
             if let (Some(s),Some(r))=(&mut stream,before){
                 if let Some(q)=raw[i]["waitForVisualSettle"].as_u64(){
                     visual_result=s.wait_for_visual_settle(r,q,remaining());

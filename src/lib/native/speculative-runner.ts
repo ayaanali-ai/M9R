@@ -7,7 +7,10 @@ const target=z.object({role:z.string().min(1).max(80),name:z.string().max(160).o
 const text=z.string().min(1).max(4096).refine(s=>!s.includes("\0"));
 const key=z.string().regex(/^(?:[A-Z0-9]|ctrl|shift|alt|win|enter|tab|space|escape|backspace|delete|up|down|left|right|home|end|pageup|pagedown|F(?:[1-9]|1[0-9]|2[0-4]))$/i);
 export const deadline={timeoutMs:z.number().int().min(1).max(30000).optional()};
+const offset=z.number().int().min(0).max(16384),span=z.number().int().min(24).max(8192);
 export const extended=z.union([
+ z.object({followMarker:z.object({area:z.tuple([offset,offset,span,span]),color:z.string().regex(/^#[0-9a-fA-F]{6}$/),
+   diameter:z.number().int().min(24).max(320),count:z.number().int().min(1).max(64)}).strict(),...deadline}).strict(),
  z.object({uiaFocus:target,...deadline}).strict(),z.object({uiaInvoke:target,...deadline}).strict(),
  z.object({uiaSetValue:target,text,...deadline}).strict(),z.object({typeText:text,...deadline}).strict(),
  z.object({doubleClick:z.tuple([z.number().int().min(-32768).max(32767),z.number().int().min(-32768).max(32767)]),...deadline}).strict(),

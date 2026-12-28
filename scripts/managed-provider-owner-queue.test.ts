@@ -523,6 +523,9 @@ for(const mode of ["huddle","typed"])for(const first of ["claude","codex"]){
     ui.attachSessions(owner);
     const say=(text:string)=>ui.handleExtensionMessage({type:"ui-command",text,requestId:text.includes("ready")?"release":"edit",context:{}});
     try{
+      assert.deepEqual((await owner.start()).failures,[]);
+      assert.ok(owner.handles().includes("opencode"));
+      assert.equal(peers.has("opencode"),false,"an unused OpenCode ACP process must stay cold");
       say("@opencode edit the disposable release note.");
       await waitForOwnerTurn(()=>!!peers.get("opencode")?.sent.length);
       if(mode==="huddle")ui.voice({mode,members:["claude","codex","opencode"]});

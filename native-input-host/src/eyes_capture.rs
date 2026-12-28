@@ -33,6 +33,7 @@ impl Drop for Capture {
     }
 }
 impl Capture {
+    pub(super) fn pixels(&self)->(&[u32],usize) { (&self.cached,self.size.Width as usize) }
     pub(super) fn new(hwnd: HWND, tx: std::sync::mpsc::SyncSender<()>) -> WinResult<Self> {
         let interop: IGraphicsCaptureItemInterop = factory::<GraphicsCaptureItem, _>()?;
         let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(hwnd)? };

@@ -49,6 +49,8 @@ export function playerSteps(steps:z.infer<typeof step>[]){
 }
 const programFields=z.object(reflexFields).strict();
 export const reflexSchema=programFields.refine(v=>!(v.pixel && v.control),"One trigger per batch")
+  .refine(v=>!v.steps.some(s=>"followMarker" in s)||(!!v.appWindowHandle&&v.steps.length===1&&!v.pixel&&!v.control),
+    "Use one followMarker step on an attached window")
   .refine(v=>!v.windowTitle || !!(v.appId || v.appWindowHandle),"A window title requires an app")
   .refine(v=>v.appWindowHandle===undefined || !!v.appId || z.string().uuid().safeParse(v.appWindowHandle).success,"Invalid window handle")
   .transform(v=>{

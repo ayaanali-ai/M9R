@@ -1231,7 +1231,6 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
       floor.start(group,initial,async(handle,text,accepted,route,current)=>{
         const conversation=route!=="work",followup=route==="peer";
         if(!conversation&&!selection?.split)text=composeAgentMessage(message.text,message.context,targets,handle,known);
-        if(followup)text+="\nOwner request for this conversation: "+replyText;
         try{
           const prompt=()=>floor.prompt(text,handle,conversation);
           const delivery=port.deliverOwnerTurn!({handle,voice:!!selection,text:prompt(),

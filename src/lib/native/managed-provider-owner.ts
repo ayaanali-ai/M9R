@@ -986,6 +986,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
         const prior = supervisor.snapshots().find((candidate) => candidate.connectionId === profile.connectionId);
         latencyTemperature = prior && ["ready", "working", "paused"].includes(prior.status) ? "warm" : "cold";
         connection = await supervisor.ensureConnection(profile);
+        if (!prior && profile.provider === "opencode") await applyPersistedModelSelection(profile, connection);
         recordTurnTiming(taskId, runId, "runtime-acquire", runtimeStartedMs, Date.now(), "ok", undefined, performance.now() - runtimeStartedTick);
       } catch (error) {
         const detail = errorText(error);
@@ -2022,6 +2023,8 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       // Claude, Codex, and OpenCode isolated at startup. A missing login or
       // provider executable is a per-connection failure, not a broker failure.
       await Promise.all(profiles.map(async (profile) => {
+        // ACP starts its own server. In a mixed roster, acquire it on first use.
+        if (profile.provider === "opencode" && profiles.some(p => p.provider !== "opencode")) return;
         const connect = async () => {
           try { await applyPersistedModelSelection(profile, await supervisor.ensureConnection(profile)); }
           finally { emitState(profile); }

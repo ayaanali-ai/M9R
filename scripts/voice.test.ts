@@ -1033,6 +1033,20 @@ test("11A live context needs no work item, while direct edits take one delivery"
     assert.match(d.calls[1]!.text,/draw a smile/);
   }
 });
+test("12 addressed huddle corrections reach peers before the answer, without sharing private chat or crossing calls",t=>{
+  const d=discussion(true);t.after(()=>d.ui.close());
+  const say=(text:string)=>d.ui.handleExtensionMessage({type:"ui-command",requestId:"voice-"+crypto.randomUUID(),text,context:{}});
+  d.ask("@claude What about private-example?");d.answer(1,"Only here.");d.play();
+  say("Claude, change of plan. The audience is now botanists, not pilots. What changes?");
+  say("Codex, who is our audience?");
+  assert.equal(d.calls[2]?.handle,"codex");
+  assert.match(d.calls[2]!.text,/botanists/);
+  assert.doesNotMatch(d.calls[2]!.text,/private-example/);
+  d.ui.voice({mode:"off"});d.connect();
+  say("Codex, what's next?");
+  assert.doesNotMatch(d.calls.at(-1)!.text,/botanists/);
+});
+
 test("Cut 10 replay: both audible question requests stay on the conversation floor",t=>{
   for(const [from,to,ask] of [["Codex","Claude","a question about what we should write on the board."],["Claude","Codex","one specific question about the rocket demo."]] as const){
     const d=discussion(true);t.after(()=>d.ui.close());
@@ -1040,6 +1054,8 @@ test("Cut 10 replay: both audible question requests stay on the conversation flo
     assert.equal(d.calls[0]?.intent,"conversation");
     assert.match(d.calls[0]!.text,/ask .* directly/i);
     d.answer(1,to+", should we show thrust?");
+    assert.match(d.calls[1]!.text,/should we show thrust/);
+    assert.doesNotMatch(d.calls[1]!.text,/ask (Claude|Codex) (a|one) /i);
     assert.deepEqual(d.calls.map(c=>[c.handle,c.intent]),[[from.toLowerCase(),"conversation"],[to.toLowerCase(),"conversation"]]);
     d.answer(2,"Yes, draw a diagram.");d.play();d.play();
     assert.equal(d.calls.length,2);
