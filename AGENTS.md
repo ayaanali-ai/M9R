@@ -34,6 +34,14 @@ Follow `BUILD_INSTALL_FLOW.md` for all builds, packaging, and installs. Read `HA
 6. **Separate source status from live status:** Passing unit tests != installed acceptance. Never claim a fix is live until the installed runtime's `/health` buildId matches HEAD and the live scenario is verified.
 7. **No real side effects while proving a failure:** Never execute real OS side effects, live auth CLIs, browser tabs, or real `~/.m9r` writes when proving a test fails against pre-fix code — stub external launchers/side effects first.
 
+## Definition of done (each item, including parallel work)
+
+- Before edits, record the user outcome, real entry points, positive and negative cases, measurable targets and independent evidence. Reuse the existing path. Remove proven duplication. Keep scope small enough to finish end to end.
+- Mark **feature complete** only after every requirement, caller, runtime connection, failure and recovery path is implemented and tested. A helper, mock, prompt change or isolated test alone cannot establish product behavior. List any gaps as open.
+- Then run installed acceptance through the requested surface on the exact build. Use unseen variations and an independent outcome witness. Keep fixtures, browser and full product timings separate. Never encode benchmark answers, read hidden state to drive actions, cherry-pick runs or substitute dubbed audio for measured latency. Respect paid-run and privacy limits.
+- On failure, reopen the item, isolate the cause, reproduce it before fixing, repeat the checks and rerun acceptance. If blocked, record the missing proof. Do not advance on an assumed pass.
+- After acceptance, review the diff and live evidence for regressions, missing wiring, unnecessary complexity, safety and misleading metrics. Fix findings and repeat affected checks. Only then mark **complete**. Keep the regression in the normal suite and update HANDOFF.md per item.
+
 ## 4. Required Completion Report (Every Task / Handoff)
 Always output these 5 items verbatim and update `HANDOFF.md`:
 1. Root cause (`file:line` and wrong assumption)

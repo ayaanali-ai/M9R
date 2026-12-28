@@ -1,5 +1,16 @@
 # M9R Handoff (single shared state for Claude Code <-> Codex)
 
+## Chrome marker audit — dev-tested, installed acceptance and review OPEN
+
+AGENTS.md defines completion for both agents via CLAUDE.md. T1278 on a5aef2ae had 23 calls totaling 23563.84 ms, six tool errors and 25 targets remaining after 116897 ms. Time outside calls is unattributed. No frame evidence establishes the Chrome failure cause.
+
+native-input-host/src/moving_marker.rs:33 discarded three of four pixels. subpixel_rings_are_stable_across_sampling_phases failed before (2 pass/1 fail/1 ignored), then passed with 2x2 coverage. Synthetic 30-frame detection 109 to 253 ms single samples. Fixture now rejects duplicate releases before redraw. It knows bounds, color and diameter, generates positions independently and checks actual window messages. No browser parity claim.
+
+- cargo test --release --lib --manifest-path native-input-host/Cargo.toml --jobs 2 marker:: -- --nocapture (3/0/1)
+- cargo test --release --lib --manifest-path native-input-host/Cargo.toml --jobs 2 live_marker_round -- --ignored --nocapture (1/0/0, 30/30 in 1442 ms)
+- node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/eyes.test.ts (21/0/0)
+- npx tsc --noEmit -p . and npm run check:guardrails passed. Three files including this log. Require installed Chrome 30/30 in <=7 s across five unseen rounds with independent visible evidence, then review. No paid huddles remaining.
+
 ## Cut 13 T1275 follow-up
 
 4708b57c installed run 2 (.workcache/13queue) reached 3682/5440 ms speech, 593/969 ms audio wait, 11 samples, lighter host load. Both Notepad tasks verified. Codex T1275 returned only {"kind":"act"} on an already acknowledged work turn in 2981 ms. No Chrome call or busy reuse. The persistent adapter sends the next prompt on the same thread. Scope conversation-reply.ts:54 to this turn and explicitly reset owner instructions in managed-provider-owner.ts:592. The managed-provider-owner-queue question promotion test failed before, then 200/200 and typecheck passed. This covers instructions, not guaranteed provider compliance. Third and last approved run evidence in .workcache/13work. No further paid runs without approval.

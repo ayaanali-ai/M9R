@@ -30,7 +30,12 @@ fn locate(m:&Marker,frame:&[u32],pitch:usize,mask:&mut Vec<u8>)->Result<Option<H
     mask.resize(w*h,0);
     for (row,dst) in mask.chunks_exact_mut(w).enumerate(){
         let start=(t+2*row)*pitch+l;
-        for (out,p) in dst.iter_mut().zip(frame[start..start+width].iter().step_by(2)){*out=matches(*p) as u8;}
+        // Preserve thin strokes in every sampling phase, including odd rows and columns.
+        for (col,out) in dst.iter_mut().enumerate(){
+            let i=start+2*col;
+            *out=(matches(frame[i])||matches(frame[i+1])||
+                matches(frame[i+pitch])||matches(frame[i+pitch+1])) as u8;
+        }
     }
     let mut result:Option<Hit>=None;
     let mut stack=Vec::new();
@@ -122,6 +127,7 @@ fn live_marker_round(){
         while start.elapsed()<Duration::from_secs(10){
             while PeekMessageW(&mut msg,None,0,0,PM_REMOVE).as_bool(){
                 if msg.message==WM_LBUTTONUP{
+                    assert!(!paint,"duplicate click before a new target was drawn");
                     let (x,y)=(msg.lParam.0 as i32&65535,msg.lParam.0 as i32>>16);
                     assert!((x-point.0).abs()<30&&(y-point.1).abs()<30);
                     score+=1;paint=true;
@@ -188,6 +194,20 @@ pub(super) fn run(p:&Program,v:&Value,attempted:&mut bool,details:&mut Value)->R
         dispatch(p.hwnd,p.pid,&Step::Click(x,y))?;
         clicks+=1;last=Some(h);since=Instant::now();
         details["marker"]=json!({"sent":clicks,"last":[x,y]});
+    }
+}
+
+#[test]
+fn subpixel_rings_are_stable_across_sampling_phases() {
+    let m=parse(&json!({"area":[0,0,320,180],"diameter":96,"color":"#ffffff","count":3})).unwrap();
+    let mut mask=Vec::new();
+    for x in [99.25,100.25,101.75] {
+        let mut frame=vec![0x224477;320*180];
+        for j in 0..180 {for i in 0..320 {
+            let r=(i as f64-x).hypot(j as f64-90.25);
+            if (46.5..48.).contains(&r) {frame[j*320+i]=0xffffff;}
+        }}
+        assert!(locate(&m,&frame,320,&mut mask).unwrap().is_some_and(|h| (h.x as f64-x).abs()<=1.5));
     }
 }
 
