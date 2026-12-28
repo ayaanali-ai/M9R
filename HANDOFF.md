@@ -3,6 +3,18 @@
 Read this at the start of every session; update it before ending every session.
 
 ## Current state
+### Cut 13 checkpoint, acceptance pending
+1. Root cause — scripts/bench/join-turns.mjs replaces 12track/joined.mjs:6–18 task-only joins. moving_marker.rs:44 lost diagonal outlines. cua-stage-driver.ts:2276 serialized browser popup reads. voice-floor.ts:352 and conversation-reply.ts:21,204 dropped named questions and old corrections. eleven.ts:107 discarded delayed commits. eyes-dispatch.ts:141 split every mixed step.
+2. Files changed + net lines added/deleted — see git show --stat for checkpoint, including both new bench modules. No dependency or ceiling changes.
+3. New regression test name + proof it failed before the fix — T1271 and reused IDs 0/2, thin outline 0/1, 13C popup overlap 0/1, 13D named peers 0/2, 13E delayed Scribe 0/1, 13G missing 30-turn correction and owner pipe split failure reproduced. Fixed context parameter shadowing and verified the actual recipient after 33 deliveries.
+4. Exact commands run + exact pass/fail/skip counts — npx tsc --noEmit -p . and -p pill, npm run check:guardrails passed. node --import ./scripts/register-alias.mjs --test --test-concurrency=1 groups in .workcache/12track/{tests-c,test-f,test-green}.log passed 204,46,221 with 0 failures or skips. cargo test --release --lib --manifest-path native-input-host/Cargo.toml --jobs 2 marker:: -- --nocapture 2/0/1 then live_marker_round -- --ignored --nocapture 1/0/0.
+5. Status — dev-tested, no parity claim. See .workcache/13live for subsequent installed results. Still isolate provider gaps, observation contention, stale aside races and comparable end-to-end trials.
+### Recovery audit at 05a2011c
+1. Root cause — .workcache/12track/joined.mjs:6–18 conflates completion and first clause. T1269 two post-observe gaps total 26,091 ms. Their cause and overlapping reads remain unisolated.
+2. Files changed + net lines added/deleted — HANDOFF.md +6/-0 and four local reports under .workcache/12track (recovery-plan.md, desktop-audit.md, voice-audit.md, infra-audit.md). No production edits.
+3. New regression test name + proof it failed before the fix — none, audit only. First replay T1271 attribution.
+4. Exact commands run + exact pass/fail/skip counts — git rev-parse HEAD, git status --short, rg, Get-Content and node -e trace analysis. No tests 0/0/0.
+5. Status — source-only audit. No new install or paid run. Start with evidence attribution and paired contention experiments before retiring paths.
 ### Cut 12 moving markers, shared voice context and lazy ACP
 1. Root cause — managed-provider-owner.ts:2024 started all profiles. conversation-reply.ts:150 scoped spoken context to one addressee. web-ui-bridge.ts:1234 echoed the ask instruction back to the respondent. program_runner.rs:118 required a new plan per moving visual target.
 2. Files changed + net lines added/deleted — 15 files +258/-9 including this note. See git show --stat. No dependency or ceiling change.

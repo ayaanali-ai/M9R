@@ -349,7 +349,10 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
       const roster=party.length===1?(audio?members:room.roster()):party;
       const peers=roster.filter(h=>h!==item.agent&&room!.roster().includes(h));
       // A question in metadata alone leaves the peer with nothing to answer.
-      if(reply.kind==="question"&&reply.nextSpeaker!=="user"&&!/[?？؟]/.test(audio?item.text:turn.text))reply={...reply,kind:"answer",nextSpeaker:undefined};
+      if(reply.kind==="question"&&reply.nextSpeaker!=="user"&&!/[?？؟]/.test(audio?item.text:turn.text)){
+        const {names,rest}=address(audio?item.text:turn.text,peers);
+        if(!rest||names.length!==1||names[0]!==reply.nextSpeaker)reply={...reply,kind:"answer",nextSpeaker:undefined};
+      }
       const {target,nextSpeaker}=replyTarget(reply,item.text,peers);
       if(nextSpeaker && target!=="user")limit=maxTurns;
       // A natural question on an independent review earns one answer. Its answer cannot extend the chain.

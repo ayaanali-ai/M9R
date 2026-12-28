@@ -1775,3 +1775,47 @@ test("A teammate's question can never unlock tools",t=>{
   d.answer(2,'{"kind":"act"}');
   assert.equal(d.calls.length,2);
 });
+
+for(const voice of [true,false])test("13D addressed peer question survives missing punctuation in "+(voice?"huddle":"Notch"),t=>{
+  const d=discussion(voice);t.after(()=>d.ui.close());
+  d.ask("Claude, ask Codex about the demo.");
+  assert.equal(d.calls[0]?.intent,"conversation");
+  d.answer(1,'Codex, what should we show first\n{"kind":"question","nextSpeaker":"codex"}');
+  assert.deepEqual(d.calls.map(c=>c.handle),["claude","codex"]);
+  d.answer(2,"The working prototype.");
+  assert.equal(d.calls.length,2);
+});
+
+test("13E late Scribe commit beats slow recovery exactly once within the same speech budget",async t=>{
+  const d=callRig(t,"v4",4000);
+  d.start();await d.tick();d.interrupt();await d.tick();
+  const source=sockets.at(-1)!;
+  for(let i=0;i<13;i++)d.workers[0]!.onmessage!({data:{audio:new Float32Array(512),score:0}} as MessageEvent);
+  await d.tick(650);
+  assert.equal(d.commands.filter(c=>c.whisper).length,1);
+  await d.tick(250);source.emit({message_type:"committed_transcript",text:"Codex, which number?"});
+  await d.tick();await d.tick(500);
+  assert.deepEqual(d.commands.filter(c=>c.transcript).map(c=>c.transcript),["Codex, which number?"]);
+  await d.tick(4000);
+  assert.equal(d.commands.filter(c=>c.transcript).length,1);
+  assert.equal((d.commands.find(c=>c.stt)?.stt as {backend:string}).backend,"scribe");
+});
+
+test("13G a superseding spoken instruction survives 30 intervening questions but expires with its call",t=>{
+  const d=discussion(true);t.after(()=>d.ui.close());
+  const say=(text:string)=>d.ui.handleExtensionMessage({type:"ui-command",requestId:"voice-"+crypto.randomUUID(),text,context:{}});
+  say("Claude, is this for pilots?");
+  say("Claude, actually the audience is botanists. How should we adapt?");
+  d.answer(2,"Use field examples.");d.play();
+  for(let i=0;i<30;i++){
+    say("Claude, what about example "+i+"?");
+    d.answer(d.calls.length,"Option "+i+".");d.play();
+  }
+  say("Codex, who is our audience?");
+  assert.equal(d.calls.length,33);assert.equal(d.calls.at(-1)!.handle,"codex");
+  assert.match(d.calls.at(-1)!.text,/botanists/);
+  assert.doesNotMatch(d.calls.at(-1)!.text,/pilots|example 12\?/);
+  d.ui.voice({mode:"off"});d.connect();
+  say("Claude, who is our audience?");
+  assert.doesNotMatch(d.calls.at(-1)!.text,/botanists/);
+});

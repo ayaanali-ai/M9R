@@ -2273,42 +2273,28 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
         return {...delta,visualFallback:"on-request",
           ...(popups?.length===0 ? {ownedPopupsClear:true as const} : {status:"partial" as const})};
       }
-      const semantic = preferStructureOnly && !browserWindow ? await readNativeElements().catch(() => undefined) : undefined;
-      const bounds = semantic?.structure.status === "complete" && !semantic.structure.truncated
-        && semantic.elements.length > 0 ? await manager.windowRect(pid, windowId.toString()).catch(() => undefined) : undefined;
-      const usableBounds = bounds && bounds.width > 0 && bounds.height > 0;
-      // A complete parent window tree may omit an owned dialog opened by the click.
-      const popups = usableBounds && preservePopupEvidence ? await captureOwnedPopups() : undefined;
-      // A full toolbar says nothing about coverage inside the browser document.
-      const structureOnly = !browserWindow && usableBounds && (!popups || (popups.popupCaptureStatus === "complete" && popups.ownedPopups.length === 0));
-      // Diagnostic only (does not affect the decision below): name why this
-      // read is falling back to pixels so broker.log shows a cause.
-      const fallbackReason = !preferStructureOnly ? "capture-requested"
-        : !semantic ? "tree-read-failed"
-        : browserWindow ? "browser-document"
-          : semantic.structure.status !== "complete" ? "tree-incomplete"
-            : semantic.structure.truncated ? "tree-truncated"
-              : semantic.elements.length === 0 ? "tree-empty"
-                : !usableBounds ? "window-rect-unavailable"
-                  : popups?.popupCaptureStatus !== "complete" ? "owned-popup-unreadable"
-                    : "owned-popup-present";
-      const { frame, observed, browserTab } = bounds && structureOnly
-        ? { frame: { width: bounds.width, height: bounds.height, windowBounds: bounds, capturedAt: now().toISOString() }, observed: semantic, browserTab: undefined }
-        : preferStructureOnly && !browserWindow ? { frame: await captureNativeFrame(fallbackReason), observed: semantic, browserTab: undefined }
-          : await captureNativeWindowWithStructure(fallbackReason, semantic);
-      const capturedAt = frame.capturedAt ?? now().toISOString();
-      const popupEvidence = popups?.popupCaptureStatus === "complete" && popups.ownedPopups.length === 0
-        ? { ownedPopupsClear: true as const } : {};
-      if (observed) {
-        return {
-          ...projectStructure(frame, observed),
-          ...popupEvidence,
-          ...("dataUrl" in frame ? { fallbackCapture: stageCapture(rememberVisualFrame({ ...frame, ...(popups ?? await captureOwnedPopups()) }, browserTab), now) } : {}),
-        };
+      if (browserWindow || !preferStructureOnly) {
+        const {structure,...pixels}=await capture();
+        return {...(structure ?? {status:"unavailable" as const,coverage:contentCoverage("window"),
+          capturedAt:pixels.capturedAt ?? now().toISOString(),screenRect:pixels.windowBounds,elements:[]}),
+          fallbackCapture:stageCapture(pixels,now)};
       }
-      return { status: "unavailable", coverage: contentCoverage("window"), capturedAt,
-        ...(frame.windowBounds ? { screenRect: frame.windowBounds } : {}),
-        elements: [], ...("dataUrl" in frame ? { fallbackCapture: stageCapture(rememberVisualFrame({ ...frame, ...await captureOwnedPopups() }, browserTab), now) } : {}) };
+      const semantic=await readNativeElements().catch(()=>undefined);
+      const bounds=semantic?.structure.status==="complete" && !semantic.structure.truncated && semantic.elements.length
+        ? await manager.windowRect(pid,windowId.toString()).catch(()=>undefined) : undefined;
+      const usable=bounds && bounds.width>0 && bounds.height>0;
+      const popups=usable && preservePopupEvidence ? await captureOwnedPopups() : undefined;
+      if(usable && semantic && (!popups || (popups.popupCaptureStatus==="complete" && !popups.ownedPopups.length))){
+        return {...projectStructure({width:bounds.width,height:bounds.height,windowBounds:bounds,capturedAt:now().toISOString()},semantic),
+          ...(popups ? {ownedPopupsClear:true as const} : {})};
+      }
+      const reason=!semantic ? "tree-read-failed" : semantic.structure.status!=="complete" ? "tree-incomplete"
+        : semantic.structure.truncated ? "tree-truncated" : !semantic.elements.length ? "tree-empty"
+        : !usable ? "window-rect-unavailable" : popups?.popupCaptureStatus!=="complete" ? "popup-check-unavailable" : "owned-popup-present";
+      const [frame,owned]=await Promise.all([captureNativeFrame(reason),popups ?? captureOwnedPopups()]);
+      return {...(semantic ? projectStructure(frame,semantic) : {status:"unavailable" as const,coverage:contentCoverage("window"),
+        capturedAt:frame.capturedAt ?? now().toISOString(),screenRect:frame.windowBounds,elements:[]}),
+        fallbackCapture:stageCapture(rememberVisualFrame({...frame,...owned}),now)};
     };
 
     const hitTarget = async (x: number, y: number, action?: "click" | "set_value") => timed("target-resolution", async () => {

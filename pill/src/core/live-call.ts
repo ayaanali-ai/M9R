@@ -435,6 +435,7 @@ class Call {
         // A paused utterance may resume while its partial local decode is still running.
         this.reconnected=true;
         this.decoding=undefined;
+        this.recognition.close(this.recognition.reason);
         this.recognition=undefined;
       }
       if(this.cloud?.voices && !this.recognition){
@@ -460,7 +461,7 @@ class Call {
       let localAt:number|undefined;
       const report=(error?:unknown)=>{
         const stt={utteranceId,speechEnd,commitAt:Date.now(),backend,fallbackReason:remote?.reason||null,audioMs:pcm.length/16,elapsedMs:Math.round(performance.now()-started),
-          scribeMs:remote?Math.round((localAt??performance.now())-started):0,
+          scribeMs:remote?Math.round((backend==="scribe"?performance.now():localAt??performance.now())-started):0,
           whisperMs:localAt===undefined?0:Math.round(performance.now()-localAt),
           ...(error===undefined?{}:{error:String(error).slice(0,300)})};
         void this.control({stt}).catch(e=>console.error("[voice-director] STT report failed",e));
@@ -468,7 +469,6 @@ class Call {
       const local=async()=>{
         localAt=performance.now();
         const data=new Uint8Array(bytes.buffer) as unknown as Record<string,unknown>;
-        if(!remote)return this.invoke("voice_transcribe",data);
         const ms=remaining(),timeout=Error("Local recognition timeout");
         if(!ms)throw timeout;
         let timer:ReturnType<typeof setTimeout>|undefined;
@@ -480,10 +480,20 @@ class Call {
         }finally{clearTimeout(timer);}
       };
       const remote=this.recognition;
-      const transcript=remote?remote.finish(remaining()).then(text=>{
-        if(text!==undefined || !remote.reason || live!==this || id!==this.version)return text;
-        this.retryStt=id;backend="whisper";this.reportFrame?.();return local();
-      }):local();
+      // Start recovery at 650ms without discarding a valid commit still in flight.
+      const transcript=remote?new Promise<unknown>((resolve,reject)=>{
+        const recover=()=>{
+          if(localAt!==undefined)return;
+          if(live!==this||id!==this.version)return resolve(undefined);
+          this.retryStt=id;backend="whisper";this.reportFrame?.();
+          void local().then(resolve,reject);
+        };
+        void remote.finish(remaining(),recover).then(text=>{
+          if(text===undefined)return recover();
+          if(remaining() && live===this && id===this.version){backend="scribe";resolve(text);}
+          else if(localAt===undefined)resolve(undefined);
+        },reject);
+      }).finally(()=>{if(remote.reason)remote.close(remote.reason);}):local();
       void transcript.then(value=>{
         if(live===this)report();
         if(live!==this || id!==this.version || this.muted || !this.speaking)return;

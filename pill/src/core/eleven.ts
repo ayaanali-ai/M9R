@@ -102,9 +102,13 @@ export function scribe(token:Token,prepare?:()=>void){
     };
   }).catch(()=>close("token"));
   return {push(frame:Float32Array){if(!closed)send(encode(frame));},close,get reason(){return reason;},
-    async finish(remainingMs=650){
+    async finish(remainingMs=650,stalled?:()=>void){
       if(closed)return;
-      clearTimeout(timer);timer=setTimeout(()=>close("commit-timeout"),Math.min(650,remainingMs));
+      clearTimeout(timer);timer=setTimeout(()=>{
+        if(!stalled)return close("commit-timeout");
+        reason="commit-timeout";
+        stalled();
+      },Math.min(650,remainingMs));
       return new Promise<string|undefined>(r=>{
         resolve=r;send(encode(new Float32Array(512)),true);
       });

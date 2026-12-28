@@ -18,17 +18,17 @@ export function assignments(text:string,members:string[]){
 
 // An unfamiliar spoken turn can request tools later. Keep explicit commands on
 // the direct path, including "ask Claude to ..." versus "ask Claude what ...".
-export function turnRoute(text:string, speaker:string|undefined, members:string[]|undefined, busy:boolean){
+export function turnRoute(text:string, speaker:string|undefined, members:string[]|undefined, busy:boolean, roster=members){
   const addressed=speaker && members?.includes(speaker);
-  const intent=ownerTurnIntent(text,busy||members?.length===1||!!addressed);
-  if(!addressed||!members||intent!=="conversation")return {intent};
+  const intent=ownerTurnIntent(addressed && !busy ? text.replace(/^actually\b[,\s]*/i,"") : text,busy||members?.length===1||!!addressed);
+  if(!speaker||!roster?.includes(speaker))return {intent};
   const words=text.trim().toLowerCase().split(/\s+/);
   if(words[0]==="please")words.shift();
   if(words.shift()!=="ask")return {intent};
-  const {names,rest}=opening(words.join(" "),members);
+  const {names,rest}=opening(words.join(" "),roster);
   if(names.length!==1||names[0]===speaker||!rest)return {intent};
   if(rest.startsWith("to "))return {intent:ownerTurnIntent(rest.slice(3))};
-  return {intent,peer:names[0]};
+  return {intent:"conversation" as const,peer:names[0]};
 }
 
 export function floorPrompt(text:string,agent:string|string[],live:boolean,mode:string,conversation:boolean,peers:string[],info:object,direct:boolean){
@@ -148,7 +148,8 @@ export function discussion(thread:Line[],owner:Line,participants:string[],roster
   const ids=[...new Set(owner.text.toUpperCase().match(/\bT[1-9]\d{0,11}\b/g))];
   const scope=!board||ids.length>1?owner.id:ids[0];
   const audience=[...participants];
-  const visible=(line:Line)=>line.dialogue && line.dialogue.scope===scope && audience.every(h=>line.dialogue!.audience.includes(h));
+  const visible=(line:Line)=>line.dialogue && line.dialogue.scope===scope &&
+    (!line.dialogue.huddle || line.dialogue.huddle===huddle) && audience.every(h=>line.dialogue!.audience.includes(h));
   const previous=thread.findLast(line=>line.agent==="you"&&visible(line));
   const conversationId=previous?.dialogue?.conversationId??owner.id;
   const supersedesMessageId=replacing||previous?.dialogue?.interrupted?previous?.id:undefined;
@@ -189,9 +190,9 @@ export function discussion(thread:Line[],owner:Line,participants:string[],roster
         for(const h of members)if(!audience.includes(h))audience.push(h);
       }
     },
-    context(parent:string,current?:string){
+    context(parent:string,playing?:string){
       const lines=thread.filter(t=>visible(t)&&t.dialogue!.conversationId===conversationId&&
-        (t.dialogue!.heard||t.id===current||t.id===parent));
+        (t.dialogue!.heard||t.id===playing||t.id===parent));
       const superseded=new Set(lines.map(t=>t.dialogue!.supersedesMessageId));
       const publicLines=lines.filter(t=>!superseded.has(t.id));
       const view=(line:Line)=>({id:line.id,agent:line.agent,kind:line.dialogue!.kind,text:spoken(line.text).slice(0,line.dialogue!.heardChars)});
@@ -199,11 +200,14 @@ export function discussion(thread:Line[],owner:Line,participants:string[],roster
       const rows=ids.length?board?.(ids[0]!,participants):undefined;
       // Never combine separate assignments. The board already filters by audience.
       const workspace=ids.length<=1||Array.isArray(rows)&&ids.every(id=>rows.some(row=>row.taskId===id))?rows:undefined;
+      const owners=thread.filter(t=>t.agent==="you" && t!==owner && (publicLines.includes(t)||
+        (huddle && scope===undefined && t.dialogue?.huddle===huddle && t.dialogue.scope===undefined &&
+         audience.every(h=>huddle.includes(h)) && !superseded.has(t.id))));
+      const topic=owners.slice(-4);
+      const correction=owners.findLast(t=>t.dialogue?.kind==="correction" && current(t.id));
+      if(correction && !topic.includes(correction))topic.unshift(correction);
       return {conversationId,replyToMessageId:parent,supersedesMessageId,workspace,
-        // Spoken owner context belongs to the current call even when only one peer owes an answer.
-        topic:thread.filter(t=>t.agent==="you"&&t!==owner&&(publicLines.includes(t)||
-          (huddle&&scope===undefined&&t.dialogue?.huddle===huddle&&t.dialogue.scope===undefined&&
-            audience.every(h=>huddle.includes(h))&&!superseded.has(t.id)))).slice(-4).map(view),
+        topic:topic.map(view),
         openQuestions:turns.filter(t=>t.dialogue!.kind==="question"&&!lines.some(a=>a.dialogue!.replyToMessageId===t.id)).slice(-2).map(view),
         decisions:turns.filter(t=>["correction","decision","evidence","resolved"].includes(t.dialogue!.kind)).slice(-3).map(view),
         last3SpokenTurns:turns.slice(-3).map(view)};

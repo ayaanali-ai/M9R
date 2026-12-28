@@ -335,6 +335,12 @@ test("owner pipe publishes peer cursor, isolates rooms, fences retries and stops
       {key:"button",name:"Save",role:"button",focus:true,rect:{x:5,y:10,width:40,height:20}}]});
     const numeric=await call(a.token,a.id,{operationId:"uia1",timeoutMs:500,steps:[{elementId:1}]});
     assert.ok(numeric.ok,JSON.stringify(numeric));
+    const burst=await call(a.token,a.id,{operationId:"uia-burst",timeoutMs:2500,
+      steps:[{elementId:1},{click:[25,20]},{waitForUrlMatch:"https://example.org/"}]});
+    assert.equal(Reflect.get(burst,"completedSteps"),2,JSON.stringify(burst));
+    assert.equal(Reflect.get(burst,"dispatchState"),"partial");
+    assert.equal(Reflect.get(burst,"failureReason"),"plan expired");
+    await fence.observeSurface(desktopWindowMutationTarget(target).surfaceId);
     host.foreground.update({window:{...target,title:"Test",bounds:[0,0,200,100]},controls:[
       {key:"[42,9]",name:"Compose",role:"edit",focus:true,rect:{x:5,y:10,width:40,height:20}}]});
     const typed=await call(a.token,a.id,{operationId:"uia2",timeoutMs:500,steps:[{elementId:2,text:"hello"}]});

@@ -1014,7 +1014,7 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
     const follow=assignee?floor.active(assignee)??(active?.agent===assignee?active:undefined):!mentioned.length?active:undefined;
     const addressed = floor.instruction(text) || (!typedMentions.length && plainAddress(text,known)?.instruction) || text;
     const members=floor.snapshot()?.members;
-    const {intent:route,peer}=turnRoute(roll.names.length&&!roll.rest?"":addressed,assignee,members,!!follow);
+    const {intent:route,peer}=turnRoute(roll.names.length&&!roll.rest?"":addressed,assignee,members,!!follow,members??known);
     const correction=["wrong video","not that one","no the latest","no the latest one","no the newest one"].includes(phrase);
     const recipient=follow?.agent??oneSelected??(lastAddressed.length===1?lastAddressed[0]:known.length===1?known[0]:undefined);
     // Only an unassigned group correction can open discussion. Keep redirects with the prior owner.
@@ -1227,7 +1227,7 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
     const group=selection??(intent==="conversation"&&port?.deliverOwnerTurn?{active:targets,addressed:true,discussion:false}:undefined);
     if(group && ownerLine){
       if(!port?.deliverOwnerTurn){system("Huddle delivery is unavailable.");return;}
-      const initial=peer?replyText+"\nAsk "+peer+" directly in this call. Say just the question.":replyText;
+      const initial=peer?replyText+"\nAsk "+peer+" directly. Say just the question.":replyText;
       floor.start(group,initial,async(handle,text,accepted,route,current)=>{
         const conversation=route!=="work",followup=route==="peer";
         if(!conversation&&!selection?.split)text=composeAgentMessage(message.text,message.context,targets,handle,known);

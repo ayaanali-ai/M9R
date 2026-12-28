@@ -41,8 +41,12 @@ fn locate(m:&Marker,frame:&[u32],pitch:usize,mask:&mut Vec<u8>)->Result<Option<H
         while let Some(k)=stack.pop(){
             let (x,y)=(k%w,k/w);
             a=a.min(x);b=b.min(y);c=c.max(x);d=d.max(y);
-            for j in [k.saturating_sub(w),k+w,k.saturating_sub(1),k+1]{
-                if j<mask.len()&&mask[j]!=0&&(j%w).abs_diff(x)<=1{mask[j]=0;stack.push(j);}
+            // Thin outlines often meet only diagonally after subsampling.
+            for row in y.saturating_sub(1)..=(y+1).min(h-1){
+                for col in x.saturating_sub(1)..=(x+1).min(w-1){
+                    let j=row*w+col;
+                    if mask[j]!=0{mask[j]=0;stack.push(j);}
+                }
             }
         }
         let size=c-a+d-b+2;
@@ -61,7 +65,7 @@ fn locate(m:&Marker,frame:&[u32],pitch:usize,mask:&mut Vec<u8>)->Result<Option<H
                 px<pitch&&py<frame.len()/pitch&&matches(frame[py*pitch+px])
             };
             let radius=size as f64/2.;
-            if (1..=4).any(|v|at(radius-v as f64)){outline+=1;}
+            if (-1..=4).any(|v|at(radius-v as f64)){outline+=1;}
             for r in [0.15,0.35,0.55,0.75]{pattern=pattern<<1|at(r*radius) as u64;}
         }
         if outline<14{continue}
@@ -184,5 +188,19 @@ pub(super) fn run(p:&Program,v:&Value,attempted:&mut bool,details:&mut Value)->R
         dispatch(p.hwnd,p.pid,&Step::Click(x,y))?;
         clicks+=1;last=Some(h);since=Instant::now();
         details["marker"]=json!({"sent":clicks,"last":[x,y]});
+    }
+}
+
+#[test]
+fn thin_outline_survives_diagonal_sampling() {
+    let m=parse(&json!({"area":[0,0,320,180],"diameter":80,"color":"#ffffff","count":3})).unwrap();
+    let mut mask=Vec::new();
+    for x in [99usize,100,101] {
+        let mut frame=vec![0x222244;320*180];
+        for j in 0usize..180 {for i in 0usize..320 {
+            let radius=((i.abs_diff(x).pow(2)+j.abs_diff(90).pow(2)) as f64).sqrt();
+            if (38.0..40.0).contains(&radius) {frame[j*320+i]=0xffffff;}
+        }}
+        assert!(locate(&m,&frame,320,&mut mask).unwrap().is_some_and(|h| h.x.abs_diff(x)<=1 && h.y.abs_diff(90)<=1));
     }
 }

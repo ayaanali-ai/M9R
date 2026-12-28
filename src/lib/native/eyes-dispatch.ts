@@ -138,7 +138,13 @@ export function eyesDispatch(deps:{
           const ready=await live.started;
           if(!ready.ok)return ready;
           let sent=0;
-          const parts=input.some(s=>"elementId" in s)?input.map(s=>[s]):[input];
+          // Only a numbered lookup needs to cross back into the broker.
+          const parts:Reflex["steps"][]=[];
+          for(const step of input){
+            const tail=parts.at(-1);
+            if(tail && !("elementId" in tail[0]!) && !("elementId" in step))tail.push(step);
+            else parts.push([step]);
+          }
           for(let steps of parts){
             recheck();
             const s=steps[0]!;
@@ -159,8 +165,8 @@ export function eyesDispatch(deps:{
               point);
             attempted ||= part.attempted!==false;
             if(parts.length===1)return part;
-            if(!part.ok)return {...part,sent,attempted};
-            sent++;
+            if(!part.ok)return {...part,sent:sent+Number(part.sent??0),attempted};
+            sent+=steps.length;
           }
           return {ok:true,sent,attempted};
         };

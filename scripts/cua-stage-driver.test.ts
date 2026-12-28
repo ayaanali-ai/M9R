@@ -3328,6 +3328,23 @@ test("a bounded control read never accepts a replaced control, a disabled contro
   await driver.shutdown();
 }));
 
+test("13C browser popup inspection starts before parent pixel capture settles",async()=>withRoot(async root=>{
+  await registerStage(root);
+  const stage=stageDependencies(root),invoke=stage.invokeNative!;
+  let settled=false,overlap=false;
+  stage.invokeNative=async request=>{
+    if(request.op==="listOwnedPopups")overlap=!settled;
+    const result=await invoke(request);
+    if(request.op==="captureWindow"){await new Promise<void>(resolve=>setImmediate(resolve));settled=true;}
+    return result;
+  };
+  const driver=createCuaStageDriver({stage,isBrowserWindow:()=>true});
+  try{
+    assert.ok((await driver.readStructure("stage",undefined,true)).fallbackCapture?.dataUrl);
+    assert.ok(settled && overlap);
+  }finally{await driver.shutdown();}
+}));
+
 test("T1124 complete browser toolbar with sparse document children needs paired pixels",async()=>withRoot(async root=>{
   await registerStage(root);
   const fixture=nativeFixture(root);
