@@ -371,7 +371,7 @@ test("an app observation requests capture only once when the broker returns no p
   } finally { t.done(); }
 });
 
-test("public app observation and edit reuse an explicitly attached background target after a refusal", async () => {
+for (const inline of [false,true]) test("public app observation and edit reuse an explicitly attached background target after a refusal"+(inline?" with inline evidence":""), async () => {
   const calls: Array<[string, string | undefined]> = [];
   const t = await setup({ web: {
     taskStageApp: async (_token, _task, app, mode) => {
@@ -397,10 +397,15 @@ test("public app observation and edit reuse an explicitly attached background ta
     const task = (await t.store.addTask({ from: "you", to: "codex", goal: "Append to Notepad", origin: "human_typed", idempotencyKey: "notepad-routing" })).task;
     await t.store.markDelivered([task.id], "x1");
     const scope = { token: t.codex, taskId: task.id };
-    const attached = JSON.parse(await t.call("m9r_stage_app", { ...scope, operation: "launch", appId: "notepad", mode: "background", operationId: "attach" })).result;
+    const stage = JSON.parse(await t.call("m9r_stage_app", { ...scope, operation: "launch", appId: "notepad",
+      mode: "background", operationId: "attach", ...(inline ? { representation:"structured" } : {}) }));
+    const attached=stage.result;
     assert.equal(attached.appWindowHandle, appWindowHandle);
     const target = { appWindowHandle: attached.appWindowHandle, mode: attached.mode };
-    const observed = JSON.parse(await t.call("m9r_computer_observe", { ...scope, ...target, target: "app-window" }));
+    const observed = inline ? stage : JSON.parse(await t.call("m9r_computer_observe", { ...scope, ...target, target: "app-window" }));
+    assert.ok(observed.target?.targetId && observed.target.revision && observed.observation);
+    assert.equal(stage.observationRequired, !inline);
+    assert.equal(calls.filter(([kind]) => kind==="read_structure").length,1);
     const base={targetId:observed.target.targetId,targetRevision:observed.target.revision};
     const key=await t.call("m9r_computer_action",{token:t.codex,action:{...base,kind:"key",operationId:"refused",key:"Enter"}});
     assert.match(key,/background|lease/i);

@@ -1,0 +1,207 @@
+use super::{locate, Hit, Marker};
+#[derive(Default)]
+pub(super) struct Track {
+    mask: Vec<u8>,
+    sample: Option<(Vec<u32>, [f32; 144])>,
+}
+impl Track {
+    pub(super) fn find(
+        &mut self,
+        m: &Marker,
+        p: &[u32],
+        w: usize,
+        first: Option<Hit>,
+        last: Option<Hit>,
+    ) -> Result<Option<Hit>, String> {
+        if let (Some(origin), Some(prev), Some((bg, reference))) = (first, last, &self.sample) {
+            if let Some((x, y, size, pattern)) = thumbnail(m, p, w, bg) {
+                if size == 0 {
+                    return Ok(None);
+                }
+                if x.abs_diff(prev.x) < 5 && y.abs_diff(prev.y) < 5 {
+                    return Ok(Some(prev));
+                }
+                // The entire field was clear outside one marker, which has now disappeared.
+                // Require a disjoint replacement and match the full silhouette at scale.
+                if size < origin.size
+                    && (x.abs_diff(prev.x) > origin.size || y.abs_diff(prev.y) > origin.size)
+                    && pattern
+                        .iter()
+                        .zip(reference)
+                        .map(|(a, b)| a * b)
+                        .sum::<f32>()
+                        >= 0.85
+                {
+                    return Ok(Some(Hit { x, y, ..origin }));
+                }
+                if size + 2 < m.diameter / 2 {
+                    return Ok(None);
+                }
+            }
+        }
+        let hit = locate(m, p, w, &mut self.mask, first)?;
+        if let (None, Some(h)) = (first, hit) {
+            let bg = vec![p[m.area[1] * w + m.area[0]]; m.area[2]];
+            if let Some((x, y, size, pattern)) = thumbnail(m, p, w, &bg) {
+                if x.abs_diff(h.x) <= 2 && y.abs_diff(h.y) <= 2 && size.abs_diff(h.size) <= 4 {
+                    self.sample = Some((bg, pattern));
+                }
+            }
+        }
+        Ok(hit)
+    }
+}
+
+// Integrate fractional pixel coverage into a normalized 12x12 image.
+// Clutter, competing markers and low contrast stay on the component detector.
+fn thumbnail(
+    m: &Marker,
+    p: &[u32],
+    w: usize,
+    blank: &[u32],
+) -> Option<(usize, usize, usize, [f32; 144])> {
+    let bg = blank[0];
+    let [l, t, width, height] = m.area;
+    if w < l + width || p.len() / w < t + height {
+        return None;
+    }
+    let (mut a, mut b, mut c, mut d) = (l + width, t + height, 0, 0);
+    for y in t..t + height {
+        let row = &p[y * w + l..y * w + l + width];
+        if row == blank {
+            continue;
+        }
+        if let Some(x) = row.iter().position(|v| *v != bg) {
+            a = a.min(l + x);
+            b = b.min(y);
+            d = y;
+            c = c.max(l + row.iter().rposition(|v| *v != bg)?);
+            if c - a > m.diameter * 4 / 3 || d - b > m.diameter * 4 / 3 {
+                return None;
+            }
+        }
+    }
+    if a > c || (c - a < 12 && d - b < 12) {
+        return Some((0, 0, 0, [0.; 144]));
+    }
+    if a >= c || b >= d || a == l || b == t || c + 1 == l + width || d + 1 == t + height {
+        return None;
+    }
+    let (dx, dy) = (c - a + 1, d - b + 1);
+    if dx.abs_diff(dy) > 2 || dx.min(dy) < 12 {
+        return None;
+    }
+    let fg = u32::from_str_radix(&m.color[1..], 16).ok()?;
+    let diff =
+        |v: u32| [0, 8, 16].map(|s| ((v >> s) & 255u32) as f32 - ((bg >> s) & 255u32) as f32);
+    let dir = diff(fg);
+    let norm = dir.iter().map(|v| v * v).sum::<f32>();
+    if norm < 10000. {
+        return None;
+    }
+    let mut mass = 0.;
+    let mut sx = 0.;
+    let mut sy = 0.;
+    let mut moment = 0.;
+    let mut samples = Vec::with_capacity(dx * dy / 4);
+    let mut peak = 0f32;
+    for y in 0..dy {
+        for x in 0..dx {
+            let v = p[(y + b) * w + a + x];
+            if v == bg {
+                continue;
+            }
+            let rgb = diff(v);
+            let alpha = rgb.iter().zip(dir).map(|(a, b)| a * b).sum::<f32>() / norm;
+            if alpha > 1.15
+                || rgb
+                    .iter()
+                    .zip(dir)
+                    .any(|(a, b)| (a - alpha * b).abs() > 24.)
+            {
+                return None;
+            }
+            peak = peak.max(alpha);
+            let weight = alpha.max(0.);
+            let (i, j) = (x as f32, y as f32);
+            mass += weight;
+            sx += weight * i;
+            sy += weight * j;
+            moment += weight * (i * i + j * j);
+            samples.push((i, j, weight));
+        }
+    }
+    if peak < 0.4 {
+        return None;
+    }
+    // Normalize by contrast centroid and RMS radius. A single antialiased
+    // edge pixel otherwise shifts the whole grid on a small growing icon.
+    let (cx, cy) = (sx / mass, sy / mass);
+    let radius = (moment / mass - cx * cx - cy * cy).sqrt();
+    if (cx - (dx - 1) as f32 / 2.).abs() > 1.5
+        || (cy - (dy - 1) as f32 / 2.).abs() > 1.5
+        || radius <= 2.
+    {
+        return None;
+    }
+    let mut bins = [0f32; 144];
+    for (x, y, w) in samples {
+        let x = 5.5 + 4.0 * (x - cx) / radius;
+        let y = 5.5 + 4.0 * (y - cy) / radius;
+        for j in [y.floor(), y.floor() + 1.] {
+            for i in [x.floor(), x.floor() + 1.] {
+                if (0.0..12.).contains(&i) && (0.0..12.).contains(&j) {
+                    bins[j as usize * 12 + i as usize] +=
+                        w * (1. - (i - x).abs()) * (1. - (j - y).abs());
+                }
+            }
+        }
+    }
+    let mean = bins.iter().sum::<f32>() / 144.;
+    let length = bins.iter().map(|v| (v - mean).powi(2)).sum::<f32>().sqrt();
+    if length <= 0. {
+        return None;
+    }
+    Some((
+        (a + c + 1) / 2,
+        (b + d + 1) / 2,
+        dx.max(dy),
+        bins.map(|v| (v - mean) / length),
+    ))
+}
+
+#[test]
+fn new_antialiased_outline_on_clear_field_matches_before_full_scale() {
+    let m = Marker {
+        area: [0, 0, 400, 200],
+        diameter: 100,
+        color: "#ffffff".into(),
+        count: 2,
+    };
+    let mut px = vec![0; 400 * 200];
+    let paint = |p: &mut [u32], x: usize, r: f64, filled: bool| {
+        for j in 0usize..200 {
+            for i in x - 55..=x + 55 {
+                let d = (i.abs_diff(x) as f64).hypot(j.abs_diff(100) as f64);
+                let a = if filled {
+                    r - d
+                } else {
+                    r * 0.04 - (r - d).abs()
+                };
+                p[j * 400 + i] = 0x10101 * ((a + 0.5).clamp(0., 1.) * 255.) as u32;
+            }
+        }
+    };
+    paint(&mut px, 90, 50., false);
+    let mut state = Track::default();
+    let first = state.find(&m, &px, 400, None, None).unwrap().unwrap();
+    px.fill(0);
+    paint(&mut px, 290, 10., false);
+    let find = |s: &mut Track, p: &[u32]| s.find(&m, p, 400, Some(first), Some(first)).unwrap();
+    assert_eq!(find(&mut state, &px).map(|h| h.x), Some(290));
+    paint(&mut px, 90, 10., false);
+    assert!(find(&mut state, &px).is_none());
+    px.fill(0);
+    paint(&mut px, 290, 10., true);
+    assert!(find(&mut state, &px).is_none());
+}

@@ -199,7 +199,7 @@ fn live_marker_round(){
 
 fn fresh(hit:Option<Hit>,first:&mut Option<Hit>,last:Option<Hit>,finished:bool,prior:Option<Hit>)->bool{
     let Some(h)=hit else{return true};
-    // Only accept a smaller icon after observing growth at a stable new center.
+    // Component-only evidence needs growth. Full-field matches are scale normalized.
     !last.is_some_and(|prev|prev.x.abs_diff(h.x)<5&&prev.y.abs_diff(h.y)<5)
         && (finished || {
             let origin=first.get_or_insert(h);
@@ -230,6 +230,7 @@ fn transition_frames_never_dispatch_or_replace_the_original_marker(){
 }
 
 #[path="marker_frame.rs"] mod frame;
+#[path="marker_scale.rs"] mod scale;
 use frame::screen_point;
 
 pub(super) fn run(p:&Program,v:&Value,attempted:&mut bool,details:&mut Value)->Result<(),String>{
@@ -238,7 +239,7 @@ pub(super) fn run(p:&Program,v:&Value,attempted:&mut bool,details:&mut Value)->R
     m.area=frame::visible_area(m.area,rect,bounds(p.hwnd).ok_or("window lost")?)?;
     let (tx,rx)=std::sync::mpsc::sync_channel(1);
     let mut stream=Capture::new(p.hwnd,tx).map_err(|e|e.to_string())?;
-    let mut mask=Vec::new();
+    let mut track=scale::Track::default();
     let mut first:Option<Hit>=None;
     let mut last:Option<Hit>=None;
     let mut prior=None;
@@ -253,7 +254,7 @@ pub(super) fn run(p:&Program,v:&Value,attempted:&mut bool,details:&mut Value)->R
         stream.read(None).map_err(|e|e.to_string())?;
         let (pixels,pitch)=stream.pixels();
         if pixels.is_empty(){continue}
-        let hit=locate(&m,pixels,pitch,&mut mask,first)?;
+        let hit=track.find(&m,pixels,pitch,first,last)?;
         let finished=clicks==m.count;
         if !fresh(hit,&mut first,last,finished,prior){prior=hit;continue}
         prior=None;
