@@ -1,5 +1,9 @@
 # M9R Handoff (single shared state for Claude Code <-> Codex)
 
+## Chrome round T1281 — acceptance open
+
+4292d08a passed push (168) and install (+90), matched health, hashes restored. .workcache/13aim Windows witness showed 24 remaining, 6/30 in ~130 s, uncertain. Provider reported marker appearance changed. moving_marker.rs:74 sampled exact edge pixels. translated_rings_retain_identity_but_a_different_icon_does_not failed at (117,87) before band coverage, then passed all 64 translations and different-icon negatives. Same Cargo commands below now 4/0/1 and 1/0/0 (1289 ms). Root tsc and guardrails passed. Single Codex-only runs via pwsh.exe -NoProfile -NonInteractive -File .workcache/13aim/run-proof.ps1 solo. One of five used. Continue in .workcache/13bands. Count visible page outcome, never infer from sent clicks.
+
 ## Chrome marker audit — dev-tested, installed acceptance and review OPEN
 
 AGENTS.md defines completion for both agents via CLAUDE.md. T1278 on a5aef2ae had 23 calls totaling 23563.84 ms, six tool errors and 25 targets remaining after 116897 ms. Time outside calls is unattributed. No frame evidence establishes the Chrome failure cause.

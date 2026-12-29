@@ -17,7 +17,15 @@ pub(super) fn parse(v:&Value)->Result<Marker,String>{
     Ok(m)
 }
 #[derive(Clone,Copy)]
-struct Hit {x:usize,y:usize,size:usize,pattern:u64}
+struct Hit {x:usize,y:usize,size:usize,pattern:[u8;64]}
+
+impl Hit {
+    fn resembles(&self, other:&Self)->bool {
+        // Same 10/64 mismatch budget, measured over bands instead of individual pixels.
+        self.size.abs_diff(other.size)<=4 &&
+            self.pattern.iter().zip(other.pattern).map(|(a,b)|a.abs_diff(b) as usize).sum::<usize>()<=10*8
+    }
+}
 
 // Segment connected components at half resolution. Compare the outline and interior
 // against the first frame so an unrelated control cannot replace the original icon.
@@ -60,7 +68,7 @@ fn locate(m:&Marker,frame:&[u32],pitch:usize,mask:&mut Vec<u8>)->Result<Option<H
         if result.is_some_and(|h|h.x.abs_diff(x)<5&&h.y.abs_diff(y)<5){continue}
         let corner=size*2/5;
         if [x-corner,x+corner].iter().any(|px|[y-corner,y+corner].iter().any(|py|matches(frame[py*pitch+px]))){continue}
-        let mut pattern=0u64;
+        let mut pattern=[0u8;64];
         let mut outline=0;
         for n in 0..16{
             let (sin,cos)=(n as f64*std::f64::consts::TAU/16.).sin_cos();
@@ -71,7 +79,10 @@ fn locate(m:&Marker,frame:&[u32],pitch:usize,mask:&mut Vec<u8>)->Result<Option<H
             };
             let radius=size as f64/2.;
             if (-1..=4).any(|v|at(radius-v as f64)){outline+=1;}
-            for r in [0.15,0.35,0.55,0.75]{pattern=pattern<<1|at(r*radius) as u64;}
+            // Sample eight points per radial band so a translated edge cannot flip a whole band.
+            for k in 0..32{
+                pattern[n*4+k/8]+=at((k as f64+0.5)*radius/36.) as u8;
+            }
         }
         if outline<14{continue}
         if result.is_some(){return Err("multiple matching markers".into());}
@@ -178,7 +189,7 @@ pub(super) fn run(p:&Program,v:&Value,attempted:&mut bool,details:&mut Value)->R
         let hit=locate(&m,pixels,pitch,&mut mask)?;
         if let Some(h)=hit{
             let template=first.get_or_insert(h);
-            if template.size.abs_diff(h.size)>4||(template.pattern^h.pattern).count_ones()>10{return Err("marker appearance changed".into())}
+            if !template.resembles(&h){return Err("marker appearance changed".into())}
             if last.is_some_and(|prev|prev.x.abs_diff(h.x)<5&&prev.y.abs_diff(h.y)<5){continue}
         }
         if clicks==m.count{
@@ -194,6 +205,26 @@ pub(super) fn run(p:&Program,v:&Value,attempted:&mut bool,details:&mut Value)->R
         dispatch(p.hwnd,p.pid,&Step::Click(x,y))?;
         clicks+=1;last=Some(h);since=Instant::now();
         details["marker"]=json!({"sent":clicks,"last":[x,y]});
+    }
+}
+
+#[test]
+fn translated_rings_retain_identity_but_a_different_icon_does_not() {
+    let m=parse(&json!({"area":[0,0,320,180],"diameter":96,"color":"#ffffff","count":30})).unwrap();
+    let hit=|x:f64,y:f64,filled:bool|{
+        let mut frame=vec![0x3875b9;320*180];
+        for j in 0..180 {for i in 0..320 {
+            let r=(i as f64-x).hypot(j as f64-y);
+            if r<48. && (filled||r>=45.||(33.5..36.).contains(&r)||r<17.) {frame[j*320+i]=0xffffff;}
+        }}
+        locate(&m,&frame,320,&mut Vec::new()).unwrap().unwrap()
+    };
+    let template=hit(100.,90.,false);
+    for i in 0..64 {
+        let x=117.+(i%8) as f64/4.;
+        let y=87.+(i/8) as f64/4.;
+        assert!(template.resembles(&hit(x,y,false)),"{x} {y}");
+        assert!(!template.resembles(&hit(x,y,true)));
     }
 }
 
