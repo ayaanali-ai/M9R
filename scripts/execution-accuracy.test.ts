@@ -16,7 +16,7 @@ type Reply = { structuredContent: Json; content: Array<{ type: string; text?: st
 const appWindowHandle = "10c9f8a7-b654-4321-89ab-000000000001";
 const PNG = "data:image/png;base64,eA==";
 
-async function harness(state: { chrome?:Json; browserWindow?:boolean; elements: Json[]; postStatus?: "complete" | "partial"; postImage?: boolean; outcome?: Json; capture?: Json; batch?: Json; lockWaitMs?: number; onAction?: (action: Json, root: string) => void }) {
+async function harness(state: { chrome?:Json; browserWindow?:boolean; elements: Json[]; postStatus?: "complete" | "partial"; postImage?: boolean; outcome?: Json; missingDispatch?: boolean; capture?: Json; batch?: Json; lockWaitMs?: number; onAction?: (action: Json, root: string) => void }) {
   const temp = resolve(".test-tmp"); mkdirSync(temp, { recursive: true });
   const root = mkdtempSync(join(temp, "execution-accuracy-"));
   const store = createLocalStore(root, { lockWaitMs: state.lockWaitMs });
@@ -39,7 +39,7 @@ async function harness(state: { chrome?:Json; browserWindow?:boolean; elements: 
       const status = state.postStatus ?? "complete";
       const pixels = state.postImage ?? status === "partial";
       return { ok: true, result: { capture: state.capture ?? { dataUrl: pixels ? PNG : "", width: pixels ? 800 : 0, height: pixels ? 600 : 0, capturedAt: new Date().toISOString(), structure: structure(status) },
-        outcome: state.outcome ?? { status: "unverified" }, operationReceipt: { status: "applied" }, actionExecuted: true, ...(state.batch ? { batchOutcome: state.batch } : {}) } };
+        outcome: state.outcome ?? { status: "unverified" }, ...(!state.missingDispatch && { operationReceipt: { status: "applied" }, actionExecuted: true }), ...(state.batch ? { batchOutcome: state.batch } : {}) } };
     },
   };
   registerComputerUseTools({ registerTool(name: string, _d: unknown, handler: (input: Json) => Promise<Reply>) { handlers.set(name, handler); } } as never,
@@ -181,6 +181,19 @@ test("a database lock that outlasts one write cannot leave a finished computer a
     const saved = competing!.prepare("SELECT json_extract(value,'$.state') AS state FROM operation_receipts WHERE kind='computerOperations'").all();
     assert.deepEqual(saved.map(row => row.state), ["applied"]);
   } finally { await unlocked; competing?.close(); f.close(); }
+});
+
+test("an exact native read-back cannot verify an edit with unknown dispatch", async () => {
+  const f = await harness({ elements: [field(), list, button("Save","3")], missingDispatch: true, outcome: { status: "confirmed", valueConfirmed: true } });
+  try {
+    const seen = await f.observe();
+    const reply = result(await f.act({ kind: "text", mode: "replace", text: "draft.txt", operationId: "lost-receipt", targetId: seen.targetId, targetRevision: seen.revision,
+      locator: { kind: "element", ref: numberOf(seen.tree, /File name/), snapshotId: seen.revision } }));
+    assert.equal(reply.dispatchStatus, "unknown");
+    assert.ok(reply.observation);
+    assert.deepEqual(reply.deliveryReceipt, { delivery: "uncertain", verification: "unverified", retry: "same-operation-id" });
+    assert.equal(reply.effectStatus, "unknown");
+  } finally { f.close(); }
 });
 
 test("a set-value the native host read back as exact is reported verified, not unverified", async () => {

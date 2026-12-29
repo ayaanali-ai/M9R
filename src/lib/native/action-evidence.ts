@@ -52,7 +52,7 @@ export function ordinaryActionEffectStatus(input: {
 }): ComputerUseResult["effectStatus"] {
   if (input.dispatchStatus === "not-dispatched") return "not-checked";
   if (input.contradiction) return "mismatch";
-  if (input.verified) return "verified";
-  if (input.dispatchStatus === "dispatched" && input.hasFreshObservation) return "observed";
-  return "unknown";
+  // A matching value may predate this action. Keep the observation for reconciliation.
+  if (input.dispatchStatus !== "dispatched" || !input.hasFreshObservation) return "unknown";
+  return input.verified ? "verified" : "observed";
 }

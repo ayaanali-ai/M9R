@@ -7,8 +7,8 @@ import {address} from "./conversation-reply";
 // provider prose, page context or the room transcript to infer success.
 export function missingEffect(task:Task,store:{
   mutationReceipts:readonly {status:string;handle:string;detail?:string}[];
-  stageOperations:readonly {taskId:string;state:string}[];
-  computerOperations:readonly {taskId?:string;state:string}[];
+  stageOperations:readonly {taskId:string;handle:string;state:string}[];
+  computerOperations:readonly {taskId?:string;handle:string;state:string}[];
 }){
   if(task.origin!=="human_typed"||!speechId(task.ownerRequestId))return;
   const line=task.goal.split("\n",1)[0]!;
@@ -22,7 +22,7 @@ export function missingEffect(task:Task,store:{
   if(command.includes("youtube")&&command.includes("play"))
     return "Playback is unverified. Use playFirstVideo with the requested search and verify main-video advancement, or report incomplete.";
   if(first==="open"||first==="launch"||first==="navigate"||first==="go"&&command[1]==="to"){
-    const applied=(row:{taskId?:string;state:string})=>row.taskId===task.id&&row.state==="applied";
+    const applied=(row:{taskId?:string;handle:string;state:string})=>row.taskId===task.id&&row.handle===task.to&&row.state==="applied";
     if(!committed("program")&&!store.stageOperations.some(applied)&&!store.computerOperations.some(applied))
       return "No desktop operation was confirmed for this request. Check the target or report incomplete.";
   }

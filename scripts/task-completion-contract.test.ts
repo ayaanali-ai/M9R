@@ -6,6 +6,36 @@ import { createLocalStore, rmSync } from "./test-store-cleanup";
 import { taskCompletionReport } from "../src/lib/native/task-completion-contract";
 import { nextLogicalTaskContext, logicalTaskHandoff, ownerBroadcastProgress } from "../src/lib/native/logical-task-context";
 
+for (const kind of ["computer", "stage"] as const) test(`another handle's applied ${kind} operation cannot complete an owner command`, async () => {
+  const temp = resolve(".test-tmp"); mkdirSync(temp, { recursive: true });
+  const root = mkdtempSync(join(temp, "effect-"));
+  const store = createLocalStore(root);
+  try {
+    const who = await store.issueIdentity("codex", "codex", "effect-session");
+    const { task } = await store.addTask({ from: "you", to: "codex", origin: "human_typed", goal: "Open Calculator",
+      idempotencyKey: "open", ownerRequestId: "voice-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", targetSession: who.sessionId });
+    await store.markDelivered([task.id], who.sessionId);
+    const done = { status: "completed" as const, remainingWork: [] };
+    const report = () => store.recordTaskResult(who.token, task.id, "Opened", done);
+    async function apply(handle: string, sessionId: string) {
+      const input = { handle, sessionId, taskId: task.id, targetId: "app", operationId: handle, fingerprint: "a".repeat(64) };
+      if (kind === "computer") {
+        assert.equal((await store.claimComputerOperation(input)).state, "claimed");
+        assert.equal(await store.settleComputerOperation({ ...input, state: "applied" }), true);
+      } else {
+        assert.equal((await store.claimStageOperation(input)).state, "claimed");
+        assert.equal(await store.settleStageOperation({ ...input, state: "applied" }), true);
+      }
+    }
+    await apply("claude", "other-session");
+    assert.notEqual((await store.setResult(task.id, "Opened", done))?.receipt?.state, "completed");
+    assert.equal((await report()).ok, false);
+    await apply("codex", who.sessionId);
+    assert.equal((await report()).ok, true);
+    assert.equal(store.getTask(task.id)?.receipt?.state, "completed");
+  } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
 test("10A T1236 and T1237 cannot complete on narration, other tasks or mere dispatch",async()=>{
   const temp=resolve(".test-tmp"); mkdirSync(temp,{recursive:true});
   const root=mkdtempSync(join(temp,"effect-"));

@@ -115,11 +115,12 @@ test("Unified cold voice dispatch durably prepares owner work and claims it in a
 });
 
 test("each fresh owner work turn reasserts its task boundary on the same provider generation", async () => {
+  const observedGoals: string[] = [];
   const root = mkdtempSync(join(tmpdir(), "m9r-owner-task-grounding-"));
   const store = createLocalStore(root);
   let gated: ReturnType<typeof gatedConnection> | undefined;
   const owner = createManagedProviderOwner({ agents: [{ handle: "codex", provider: "codex", folder: root }], storeRoot: root,
-    repoRoot: root, brokerPort: 0, store, env: {}, worldHeader: () => "Live world [1] Save", createConnection: (profile) => (gated = gatedConnection(profile)).connection });
+    repoRoot: root, brokerPort: 0, store, env: {}, worldHeader: ({goal}) => { observedGoals.push(goal); return "Live world [1] Save"; }, createConnection: (profile) => (gated = gatedConnection(profile)).connection });
   try {
     assert.equal((await owner.deliver("codex", "Inspect the first document.")).ok, true);
     await waitForOwnerTurn(() => gated?.sent.length === 1);
@@ -129,6 +130,7 @@ test("each fresh owner work turn reasserts its task boundary on the same provide
     assert.equal((await owner.deliver("codex", "Inspect the second document.")).ok, true);
     await waitForOwnerTurn(() => gated?.sent.length === 2);
     const [first, second] = gated!.sent;
+    assert.deepEqual(observedGoals, ["Inspect the first document.", "Inspect the second document."]);
     assert.equal(first?.generation, 1);
     assert.equal(second?.generation, 1, "the regression requires a reused provider process generation");
     for (const turn of [first,second]) assert.match(turn?.prompt ?? "", /Live world \[1\] Save/);

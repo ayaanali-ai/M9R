@@ -152,7 +152,12 @@ export function discussion(thread:Line[],owner:Line,participants:string[],roster
     (!line.dialogue.huddle || line.dialogue.huddle===huddle) && audience.every(h=>line.dialogue!.audience.includes(h));
   const previous=thread.findLast(line=>line.agent==="you"&&visible(line));
   const conversationId=previous?.dialogue?.conversationId??owner.id;
-  const supersedesMessageId=replacing||previous?.dialogue?.interrupted?previous?.id:undefined;
+  // A barge-in can redirect the spoken correction to another participant.
+  // A pending reply alone does not supersede another speaker's question.
+  const sharedOwner=(line:Line)=>line.agent==="you" && huddle && scope===undefined &&
+    line.dialogue?.huddle===huddle && line.dialogue.scope===undefined && audience.every(h=>huddle.includes(h));
+  const prior=huddle?thread.findLast(line=>line===previous||sharedOwner(line)):previous;
+  const supersedesMessageId=prior?.dialogue?.interrupted?prior.id:replacing?previous?.id:undefined;
   // Keep routing on the existing entry, out of client snapshots and exported transcripts.
   function attach(line:Line,value:NonNullable<Line["dialogue"]>){
     Object.defineProperty(line,"dialogue",{value,configurable:true});
@@ -191,7 +196,7 @@ export function discussion(thread:Line[],owner:Line,participants:string[],roster
       }
     },
     context(parent:string,playing?:string){
-      const lines=thread.filter(t=>visible(t)&&t.dialogue!.conversationId===conversationId&&
+      const lines=thread.filter(t=>sharedOwner(t)||visible(t)&&t.dialogue!.conversationId===conversationId&&
         (t.dialogue!.heard||t.id===playing||t.id===parent));
       const superseded=new Set(lines.map(t=>t.dialogue!.supersedesMessageId));
       const publicLines=lines.filter(t=>!superseded.has(t.id));
@@ -200,9 +205,7 @@ export function discussion(thread:Line[],owner:Line,participants:string[],roster
       const rows=ids.length?board?.(ids[0]!,participants):undefined;
       // Never combine separate assignments. The board already filters by audience.
       const workspace=ids.length<=1||Array.isArray(rows)&&ids.every(id=>rows.some(row=>row.taskId===id))?rows:undefined;
-      const owners=thread.filter(t=>t.agent==="you" && t!==owner && (publicLines.includes(t)||
-        (huddle && scope===undefined && t.dialogue?.huddle===huddle && t.dialogue.scope===undefined &&
-         audience.every(h=>huddle.includes(h)) && !superseded.has(t.id))));
+      const owners=publicLines.filter(t=>t.agent==="you" && t!==owner);
       const topic=owners.slice(-4);
       const correction=owners.findLast(t=>t.dialogue?.kind==="correction" && current(t.id));
       if(correction && !topic.includes(correction))topic.unshift(correction);

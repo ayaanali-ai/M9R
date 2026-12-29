@@ -1835,3 +1835,31 @@ for(const answer of [true,false])test("T1274 keep a late work report behind its 
   assert.equal(d.ui.snapshot().voice?.turn,undefined);
   assert.deepEqual(d.stops,[]);
 });
+
+test("14D a spoken correction changing addressee reaches the next peer without the old premise",t=>{
+  const d=discussion(false);t.after(()=>d.ui.close());
+  const say=(text:string)=>d.ui.handleExtensionMessage({type:"ui-command",requestId:"voice-"+crypto.randomUUID(),text,context:{}});
+  d.ask("@opencode is private-example ready?");d.answer(1,"Yes.");d.play();
+  assert.equal(d.calls[0]?.handle,"opencode");d.connect();
+  say("Claude, is this for engineers?");
+  d.ui.voice({user:true});d.ui.voice({user:false});
+  say("Codex, actually our audience is gardeners. What changes?");
+  d.answer(3,"Use seeds.");d.play();
+  say("Claude, what do we demonstrate?");
+  assert.doesNotMatch(d.calls[3]!.text,/engineers|private-example/);
+  assert.match(d.calls[3]!.text,/gardeners/);
+  d.answer(4,"Germination.");d.play();
+  for(let i=0;i<5;i++){
+    say("Claude, what about option "+i+"?");
+    d.answer(d.calls.length,"Example "+i+".");d.play();
+  }
+  say("Claude, ask Codex what audience we chose.");
+  d.answer(10,'Codex, who is attending?\n{"kind":"question","nextSpeaker":"codex"}');
+  assert.equal(d.calls[10]?.handle,"codex");
+  assert.match(d.calls[10]!.text,/gardeners/);
+  d.answer(11,"Gardeners.");d.play();d.play();
+  assert.equal(d.calls.length,11);
+  d.ui.voice({mode:"off"});d.connect();
+  say("Claude, who is attending?");
+  assert.doesNotMatch(d.calls.at(-1)!.text,/gardeners|private-example/);
+});

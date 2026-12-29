@@ -43,9 +43,21 @@ impl Track {
         let hit = locate(m, p, w, &mut self.mask, first)?;
         if let (None, Some(h)) = (first, hit) {
             let [l, t, width, height] = m.area;
-            let bg = vec![p[h.y * w + l]; width];
-            // A selected window may include a toolbar above the canvas. Only
-            // ignore those rows while they are byte-identical to the first frame.
+            // Use a row clear of the initial marker. A selection can include
+            // static side strips as well as a toolbar above the canvas.
+            let clearance = h.size / 2 + 3;
+            let below = h.y + clearance;
+            let y = if below < t + height {
+                below
+            } else {
+                h.y.saturating_sub(clearance)
+            };
+            let bg = if y >= t && y.abs_diff(h.y) >= clearance {
+                p[y * w + l..y * w + l + width].to_vec()
+            } else {
+                vec![p[h.y * w + l]; width]
+            };
+            // Ignore toolbar rows only while they match the initial frame.
             for y in t..(t + (height / 4).min(192)).min(h.y.saturating_sub(h.size / 2)) {
                 let row = &p[y * w + l..y * w + l + width];
                 if row == bg {
@@ -72,9 +84,15 @@ fn thumbnail(
     blank: &[u32],
     header: &[u32],
 ) -> Option<(usize, usize, usize, [f32; 144])> {
-    let bg = blank[0];
     let [l, t, width, height] = m.area;
     if w < l + width || p.len() / w < t + height {
+        return None;
+    }
+    let bg = blank[width / 2];
+    let left = blank.iter().position(|v| *v == bg)?;
+    let right = blank.iter().rposition(|v| *v == bg)? + 1;
+    // Only a single flat playfield qualifies. Never mask activity in a border.
+    if left.max(width - right) > width / 8 || blank[left..right].iter().any(|v| *v != bg) {
         return None;
     }
     let (mut a, mut b, mut c, mut d) = (l + width, t + height, 0, 0);
@@ -88,11 +106,15 @@ fn thumbnail(
         if row == blank {
             continue;
         }
-        if let Some(x) = row.iter().position(|v| *v != bg) {
-            a = a.min(l + x);
+        if row[..left] != blank[..left] || row[right..] != blank[right..] {
+            return None;
+        }
+        let field = &row[left..right];
+        if let Some(x) = field.iter().position(|v| *v != bg) {
+            a = a.min(l + left + x);
             b = b.min(y);
             d = y;
-            c = c.max(l + row.iter().rposition(|v| *v != bg)?);
+            c = c.max(l + left + field.iter().rposition(|v| *v != bg)?);
             if c - a > m.diameter * 4 / 3 || d - b > m.diameter * 4 / 3 {
                 return None;
             }
@@ -101,7 +123,7 @@ fn thumbnail(
     if a > c || (c - a < 12 && d - b < 12) {
         return Some((0, 0, 0, [0.; 144]));
     }
-    if a >= c || b >= d || a == l || b == t || c + 1 == l + width || d + 1 == t + height {
+    if a >= c || b >= d || a == l + left || b == t || c + 1 == l + right || d + 1 == t + height {
         return None;
     }
     let (dx, dy) = (c - a + 1, d - b + 1);
@@ -233,4 +255,26 @@ fn new_antialiased_outline_on_clear_field_matches_before_full_scale() {
     assert_eq!(find(&mut bordered, &px).map(|h| h.x), Some(290));
     px[0] = 0xffffff;
     assert!(find(&mut bordered, &px).is_none());
+
+    // A few extra pixels on either side of the selected surface must not
+    // require waiting for full-scale animation. Any changed edge invalidates it.
+    let frame = |x, r| {
+        let mut p = vec![0; 400 * 200];
+        paint(&mut p, x, r, false);
+        for row in p.chunks_exact_mut(400) {
+            row[..3].fill(0x222222);
+            row[397..].fill(0x333333);
+        }
+        p
+    };
+    let mut edged = Track::default();
+    let start = edged
+        .find(&m, &frame(90, 50.), 400, None, None)
+        .unwrap()
+        .unwrap();
+    let mut next = frame(290, 10.);
+    let detect = |s: &mut Track, p: &[u32]| s.find(&m, p, 400, Some(start), Some(start)).unwrap();
+    assert_eq!(detect(&mut edged, &next).map(|h| h.x), Some(290));
+    next[400 * 100 + 399] = 0xffffff;
+    assert!(detect(&mut edged, &next).is_none());
 }
