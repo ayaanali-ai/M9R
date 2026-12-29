@@ -169,6 +169,34 @@ fn live_marker_round(){
     assert_eq!(fixture.join().unwrap(),30);result.unwrap();
 }
 
+fn fresh(hit:Option<Hit>,first:&mut Option<Hit>,last:Option<Hit>)->bool{
+    let Some(h)=hit else{return true};
+    // A repaint can shrink the old marker or grow the next one. Never click either
+    // transition frame or extend the existing deadline while waiting for a match.
+    !last.is_some_and(|prev|prev.x.abs_diff(h.x)<5&&prev.y.abs_diff(h.y)<5)
+        && first.get_or_insert(h).resembles(&h)
+}
+
+#[test]
+fn transition_frames_never_dispatch_or_replace_the_original_marker(){
+    let m=parse(&json!({"area":[0,0,400,200],"diameter":100,"color":"#ffffff","count":2})).unwrap();
+    let mut first=None;
+    let mut last=None;
+    let mut clicks=vec![];
+    for (x,r) in [(80usize,50usize),(80,44),(290,39),(290,50)] {
+        let mut frame=vec![0;400*200];
+        for j in 0usize..200 {for i in 0usize..400 {
+            if i.abs_diff(x).pow(2)+j.abs_diff(100).pow(2)<r*r{frame[j*400+i]=0xffffff;}
+        }}
+        let hit=locate(&m,&frame,400,&mut Vec::new()).unwrap();
+        if fresh(hit,&mut first,last){
+            let h=hit.unwrap();clicks.push(h.x);last=hit;
+        }
+    }
+    assert_eq!(clicks.len(),2);
+    assert!(clicks[0].abs_diff(80)<=1 && clicks[1].abs_diff(290)<=1);
+}
+
 pub(super) fn run(p:&Program,v:&Value,attempted:&mut bool,details:&mut Value)->Result<(),String>{
     let m=parse(v)?;
     let rect=bounds(p.hwnd).ok_or("window lost")?;
@@ -181,17 +209,15 @@ pub(super) fn run(p:&Program,v:&Value,attempted:&mut bool,details:&mut Value)->R
     let mut since=Instant::now();
     loop{
         p.ready()?;
-        if since.elapsed()>Duration::from_millis(if clicks==0{1800}else{950}){return Err("no verified marker transition".into())}
+        if since.elapsed()>Duration::from_millis(if clicks==0{1800}else{950}){
+            return Err(format!("no verified marker transition after {clicks} dispatched clicks; check visible progress before resuming"))
+        }
         if rx.recv_timeout(Duration::from_millis(20)).is_err(){continue}
         stream.read(None).map_err(|e|e.to_string())?;
         let (pixels,pitch)=stream.pixels();
         if pixels.is_empty(){continue}
         let hit=locate(&m,pixels,pitch,&mut mask)?;
-        if let Some(h)=hit{
-            let template=first.get_or_insert(h);
-            if !template.resembles(&h){return Err("marker appearance changed".into())}
-            if last.is_some_and(|prev|prev.x.abs_diff(h.x)<5&&prev.y.abs_diff(h.y)<5){continue}
-        }
+        if !fresh(hit,&mut first,last){continue}
         if clicks==m.count{
             details["marker"]["disappeared"]=json!(hit.is_none());
             return Ok(());

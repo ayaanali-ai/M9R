@@ -1,5 +1,11 @@
 # M9R Handoff (single shared state for Claude Code <-> Codex)
 
+## Chrome transition recovery — acceptance OPEN
+
+503eac52 passed push, install and hash checks. T1282 uncertain (agent said 5, independent URL check unavailable). T1283 and T1284 failed on marker appearance change with 30 and 29 remaining respectively. Starting separately did not solve it. Prior sent=0 counted complete steps, not clicks within one failed step. The independent witness now checks all visible document URLs.
+
+moving_marker.rs:181 on 503eac52 aborted at the first intermediate frame. transition_frames_never_dispatch_or_replace_the_original_marker reproduced that exact error (4/1/1). Retain the template, bounds and deadline while ignoring transient mismatches. Commands below now 5/0/1 Rust plus 1/0/0 Windows (1281 ms), 21/0/0 TS, tsc and guardrails passed. Four rounds used. Final approved attempt in .workcache/13transition via run-proof.ps1 solo. No paid huddle or further rounds assumed. Do not claim browser acceptance on a fixture.
+
 ## Chrome round T1281 — acceptance open
 
 4292d08a passed push (168) and install (+90), matched health, hashes restored. .workcache/13aim Windows witness showed 24 remaining, 6/30 in ~130 s, uncertain. Provider reported marker appearance changed. moving_marker.rs:74 sampled exact edge pixels. translated_rings_retain_identity_but_a_different_icon_does_not failed at (117,87) before band coverage, then passed all 64 translations and different-icon negatives. Same Cargo commands below now 4/0/1 and 1/0/0 (1289 ms). Root tsc and guardrails passed. Single Codex-only runs via pwsh.exe -NoProfile -NonInteractive -File .workcache/13aim/run-proof.ps1 solo. One of five used. Continue in .workcache/13bands. Count visible page outcome, never infer from sent clicks.
