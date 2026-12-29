@@ -229,26 +229,13 @@ fn transition_frames_never_dispatch_or_replace_the_original_marker(){
     assert!(clicks[0].abs_diff(80)<=1 && clicks[1].abs_diff(290)<=1);
 }
 
-fn screen_point(frame:RECT,h:Hit)->(i32,i32){
-    (frame.left+h.x as i32,frame.top+h.y as i32)
-}
-
-#[test]
-fn capture_points_exclude_invisible_resize_borders(){
-    let m=parse(&json!({"area":[0,0,320,180],"diameter":64,"color":"#ffffff","count":1})).unwrap();
-    let pixels:Vec<_>=(0..320*180usize).map(|i|
-        if (i%320).abs_diff(120).pow(2)+(i/320).abs_diff(90).pow(2)<32*32 {0xffffff}else{0}
-    ).collect();
-    let h=locate(&m,&pixels,320,&mut vec![],None).unwrap().unwrap();
-    for left in [0,-1920,1920]{
-        let pt=screen_point(RECT{left,top:0,right:left+320,bottom:180},h);
-        assert!(pt.0.abs_diff(left+120)<=1 && pt.1.abs_diff(90)<=1,"{pt:?}");
-    }
-}
+#[path="marker_frame.rs"] mod frame;
+use frame::screen_point;
 
 pub(super) fn run(p:&Program,v:&Value,attempted:&mut bool,details:&mut Value)->Result<(),String>{
-    let m=parse(v)?;
+    let mut m=parse(v)?;
     let rect=capture_bounds(p.hwnd).map_err(|e|plan_error("marker bounds",e))?;
+    m.area=frame::visible_area(m.area,rect,bounds(p.hwnd).ok_or("window lost")?)?;
     let (tx,rx)=std::sync::mpsc::sync_channel(1);
     let mut stream=Capture::new(p.hwnd,tx).map_err(|e|e.to_string())?;
     let mut mask=Vec::new();

@@ -1,5 +1,13 @@
 # M9R Handoff (single shared state for Claude Code <-> Codex)
 
+## 14A installed diagnostics and capture-region fix — acceptance open
+
+963ae6cb installed via pwsh.exe -NoProfile -NonInteractive -File .workcache/14a/install.ps1 (verify:push 168/168, affected 90/90, health matched and six hashes restored). pwsh.exe -NoProfile -NonInteractive -File .workcache/14a/run-proof.ps1 solo x3: real typed Notch, randomized offline Chrome, no published score. Independent visible hits/misses 30/0 each. T1286 Codex 1798ms/33702ms page/receipt, T1287 animated Codex 7235/28662, T1288 smaller Claude 2015/33864. Two first program attempts had canvas outside capture; 1938x1038 Win32 vs 1920x1020 DWM. Exact rejected request sizes unavailable. No Arena score or background acceptance.
+
+marker_frame.rs:5 trims only invisible overflow before moving_marker.rs:237. cargo test --release --lib --manifest-path native-input-host/Cargo.toml --jobs 2 outer_window_request_tracks_only_visible_pixels reproduced canvas outside capture, then marker:: -- --nocapture passed 9, 1 interactive ignored; live_marker_round -- --ignored --nocapture 1/1 (1.401s). npx tsc --noEmit -p . and npm run check:guardrails passed. Repeat installed testing after local tag. No push until accepted.
+
+Manual verified cleanup .workcache/14a/retention.ps1 -Apply removed 7786711994 bytes of generated copies from 13 older dev builds; retained receipts, symbols and both previous builds. Removed 248325120 bytes of PNG-identical replay derivatives. Dev artifacts remain distinct from end-user runtime transaction retention.
+
 ## 14A local acceptance checkpoint — open, no 14B/14C signoff
 
 moving_marker.rs:70,198 missed animation until near full size. Extended animated_outline_keeps_identity_across_scale_and_subpixel_shifts failed at growing outline in extracted detector before growth evidence. Two frames require aligned centers, increasing diameter and matching pattern. Cargo.toml:26 z -> 2. build.rs:13 bins-only manifest let lib test see 1536 for a 1920 capture at 125%. Native fixture failed owner input then wrong point. Same assertions passed at 1.139s after manifest fix.
