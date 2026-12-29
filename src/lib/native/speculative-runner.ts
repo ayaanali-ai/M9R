@@ -10,11 +10,9 @@ export const deadline={timeoutMs:z.number().int().min(1).max(30000).optional()};
 const offset=z.number().int().min(0).max(16384),span=z.number().int().min(24).max(8192);
 const marker={area:z.tuple([offset,offset,span,span]),color:z.string().regex(/^#[0-9a-fA-F]{6}$/),diameter:z.number().int().min(24).max(320)};
 export const extended=z.union([
- z.object({followMarker:z.union([
-   z.object({...marker,targetsAfterStart:z.number().int().min(1).max(63)}).strict()
-     .transform(({targetsAfterStart,...appearance})=>({...appearance,count:targetsAfterStart+1})),
-   z.object({...marker,count:z.number().int().min(1).max(64)}).strict()
- ]),...deadline}).strict(),
+ z.object({startAndFollowMarker:z.object({...marker,targets:z.number().int().min(1).max(63)}).strict(),...deadline}).strict()
+   .transform(({startAndFollowMarker:{targets,...appearance},...rest})=>({...rest,followMarker:{...appearance,count:targets+1}})),
+ z.object({followMarker:z.object({...marker,count:z.number().int().min(1).max(64)}).strict(),...deadline}).strict(),
  z.object({uiaFocus:target,...deadline}).strict(),z.object({uiaInvoke:target,...deadline}).strict(),
  z.object({uiaSetValue:target,text,...deadline}).strict(),z.object({typeText:text,...deadline}).strict(),
  z.object({doubleClick:z.tuple([z.number().int().min(-32768).max(32767),z.number().int().min(-32768).max(32767)]),...deadline}).strict(),

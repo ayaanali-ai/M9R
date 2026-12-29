@@ -27,13 +27,16 @@ test("marker start is separate from subsequent targets and total clicks stay exa
  const base={area:[0,100,900,520],color:"#fcfbff",diameter:86};
  const plan=(counts:object)=>({operationId:"moving",appWindowHandle:crypto.randomUUID(),steps:[{followMarker:{...base,...counts}}]});
  for(const n of [1,17,30,63]){
-   const v=reflexSchema.parse(plan({targetsAfterStart:n}));
+   const v=reflexSchema.parse({...plan({}),steps:[{startAndFollowMarker:{...base,targets:n}}]});
    assert.deepEqual(v.steps,[{followMarker:{...base,count:n+1}}]);
    assert.deepEqual(reflexSchema.parse(v),v);
    assert.deepEqual(reflexSchema.parse(plan({count:n})).steps,[{followMarker:{...base,count:n}}]);
  }
  for(const counts of [{},{count:1,targetsAfterStart:2},{targetsAfterStart:0},{targetsAfterStart:64}])
    assert.equal(reflexSchema.safeParse(plan(counts)).success,false);
+ for(const targets of [0,64]){
+   assert.equal(reflexSchema.safeParse({...plan({}),steps:[{startAndFollowMarker:{...base,targets}}]}).success,false);
+ }
 });
 test("12 moving markers require one bounded visual plan with an explicit region and appearance",()=>{
  const followMarker={area:[10,100,1100,490],color:"#fcfbff",diameter:86,count:24};

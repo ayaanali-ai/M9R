@@ -1,5 +1,9 @@
 # M9R Handoff (single shared state for Claude Code <-> Codex)
 
+## 14A count follow-up
+- e0674d7f installed, verify:push 168/168 + affected 90/90, 183 artifacts and six hashes verified. T1299 narrow offset Chrome 30 hits 1 miss 42925 ms. T1300/1301 maximized 30/30 but both started separately then requested 31, native sent 30 and timed out. The previous mcp-server.ts:954 wording explicitly said separate start click, causing overcount. No extra click on stale pixels.
+- Replaced the ambiguous unreleased targetsAfterStart field with startAndFollowMarker (performs start plus N), retaining followMarker exact counts and same native execution. scripts/eyes.test.ts marker start failed before, then same 109 tests and tsc passed. Installed proof pending.
+
 ## 14A count and frame checkpoint — dev-tested
 - T1298 reported count=30 sent=30 including start. speculative-runner.ts:12 now accepts explicit targetsAfterStart, keeping total count exact. marker_scale.rs:42 previously disabled fast matching on unchanged header rows. moving_marker.rs:254 skips unchanged captures. computer-use-latency.ts records only bounded requested/sent counts.
 - Red: scripts/eyes.test.ts marker start rejected the new shape, scripts/mcp-call-error-fingerprint.test.ts lacked both counts, marker_scale.rs bordered example returned None vs Some(290) in rustc replay. Green: npx tsc --noEmit -p . and npm run check:guardrails. `node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/mcp-inbox.test.ts scripts/eyes.test.ts scripts/mcp-call-error-fingerprint.test.ts scripts/task-stage-notice.test.ts` 109 pass. Same Rust commands below 10+1 passed, interactive native 1583ms. Installed timing remains open.
