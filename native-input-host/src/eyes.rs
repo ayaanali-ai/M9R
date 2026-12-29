@@ -302,6 +302,14 @@ use windows::Win32::{
 pub(crate) fn plan_error(op:&str,e:windows::core::Error)->String {
     if e.code().0==0 {format!("{op} returned no result (HRESULT 0)")} else {format!("{op}: {e}")}
 }
+fn capture_bounds(hwnd: HWND) -> windows::core::Result<RECT> {
+    let mut rect = RECT::default();
+    unsafe {
+        DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut rect as *mut _ as _, std::mem::size_of::<RECT>() as _)?;
+    }
+    Ok(rect)
+}
 fn focus(hwnd: HWND, pid: u32) -> Option<usize> {
     unsafe {
         let mut actual = 0;
@@ -487,15 +495,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
         let focused = focus(hwnd, pid);
-        let mut rect = RECT::default();
-        unsafe {
-            DwmGetWindowAttribute(
-                hwnd,
-                DWMWA_EXTENDED_FRAME_BOUNDS,
-                &mut rect as *mut _ as _,
-                std::mem::size_of::<RECT>() as _,
-            )?;
-        }
+        let rect = capture_bounds(hwnd)?;
         let mut title = [0u16; 100];
         let n = unsafe { GetWindowTextW(hwnd, &mut title) };
         let state = json!({"title":String::from_utf16_lossy(&title[..n as usize]),"bounds":[rect.left,rect.top,rect.right-rect.left,rect.bottom-rect.top],"foreground":focused.is_some()});

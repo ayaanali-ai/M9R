@@ -22,14 +22,16 @@ struct Hit {x:usize,y:usize,size:usize,pattern:[u8;64]}
 impl Hit {
     fn resembles(&self, other:&Self)->bool {
         // Same 10/64 mismatch budget, measured over bands instead of individual pixels.
-        self.size.abs_diff(other.size)<=4 &&
-            self.pattern.iter().zip(other.pattern).map(|(a,b)|a.abs_diff(b) as usize).sum::<usize>()<=10*8
+        self.size.abs_diff(other.size)<=(self.size/12).max(4) && self.same_pattern(other)
+    }
+    fn same_pattern(&self,other:&Self)->bool {
+        self.pattern.iter().zip(other.pattern).map(|(a,b)|a.abs_diff(b) as usize).sum::<usize>()<=10*32
     }
 }
 
 // Segment connected components at half resolution. Compare the outline and interior
 // against the first frame so an unrelated control cannot replace the original icon.
-fn locate(m:&Marker,frame:&[u32],pitch:usize,mask:&mut Vec<u8>)->Result<Option<Hit>,String>{
+fn locate(m:&Marker,frame:&[u32],pitch:usize,mask:&mut Vec<u8>,template:Option<Hit>)->Result<Option<Hit>,String>{
     let [l,t,width,height]=m.area;
     if pitch<l+width || frame.len()/pitch<t+height{return Err("canvas outside capture".into());}
     let color=u32::from_str_radix(&m.color[1..],16).map_err(|e|e.to_string())?;
@@ -62,31 +64,57 @@ fn locate(m:&Marker,frame:&[u32],pitch:usize,mask:&mut Vec<u8>)->Result<Option<H
                 }
             }
         }
-        let size=c-a+d-b+2;
-        if size.abs_diff(m.diameter)>m.diameter/3||(c-a).abs_diff(d-b)>3||a==0||b==0||c+1==w||d+1==h{continue}
-        let (x,y)=(l+a+c,t+b+d);
-        if result.is_some_and(|h|h.x.abs_diff(x)<5&&h.y.abs_diff(y)<5){continue}
-        let corner=size*2/5;
-        if [x-corner,x+corner].iter().any(|px|[y-corner,y+corner].iter().any(|py|matches(frame[py*pitch+px]))){continue}
-        let mut pattern=[0u8;64];
-        let mut outline=0;
-        for n in 0..16{
-            let (sin,cos)=(n as f64*std::f64::consts::TAU/16.).sin_cos();
-            let at=|r:f64|{
-                let px=(x as f64+cos*r).round() as usize;
-                let py=(y as f64+sin*r).round() as usize;
-                px<pitch&&py<frame.len()/pitch&&matches(frame[py*pitch+px])
-            };
-            let radius=size as f64/2.;
-            if (-1..=4).any(|v|at(radius-v as f64)){outline+=1;}
-            // Sample eight points per radial band so a translated edge cannot flip a whole band.
-            for k in 0..32{
-                pattern[n*4+k/8]+=at((k as f64+0.5)*radius/36.) as u8;
+        if a==0||b==0||c+1==w||d+1==h{continue}
+        let (dx,dy)=(c-a,d-b);
+        let delta=dx.abs_diff(dy);
+        let partial=delta>3;
+        let size=if partial{2*(dx.max(dy)+1)}else{dx+dy+2};
+        let min_size=if template.is_some(){(m.diameter/2).max(20)}else{m.diameter-m.diameter/3};
+        if size>m.diameter+m.diameter/3 || size<min_size{continue}
+        // A clipped outline can continue a known track, never establish one.
+        // Fit both possible centers along the shortened axis and check the remaining arc.
+        if partial && (template.is_none() || delta*5>dx.max(dy)+1){continue}
+        let inside=|x,y| (l+2*a..=l+2*c+1).contains(&x)&&(t+2*b..=t+2*d+1).contains(&y);
+        for direction in 0..=usize::from(partial){
+            let offset=|z:usize|if direction==0{z+delta}else{z-delta};
+            let (mut x,mut y)=(l+a+c,t+b+d);
+            if partial {
+                if dx<dy{x=offset(x)}else{y=offset(y)}
+                if x<l+size/2||y<t+size/2||x+size/2>=l+width||y+size/2>=t+height{continue}
+                if !matches(frame[y*pitch+x]){continue}
             }
+            if result.is_some_and(|h|h.x.abs_diff(x)<5&&h.y.abs_diff(y)<5){continue}
+            let corner=size*2/5;
+            if [x-corner,x+corner].into_iter().any(|px|[y-corner,y+corner].into_iter()
+                .any(|py|inside(px,py)&&matches(frame[py*pitch+px]))){continue}
+            let mut pattern=[0u8;64];
+            let mut outline=0;
+            let mut visible=0;
+            // Pool four directions per sector so a thin spoke can't dominate its signature.
+            for n in 0..64{
+                let (sin,cos)=(n as f64*std::f64::consts::TAU/64.).sin_cos();
+                let at=|r:f64|{
+                    let px=(x as f64+cos*r).round() as usize;
+                    let py=(y as f64+sin*r).round() as usize;
+                    px<pitch&&py<frame.len()/pitch&&matches(frame[py*pitch+px])
+                };
+                let radius=size as f64/2.;
+                let edge=|z:usize,dir:f64| (z as f64+dir*(radius-2.)).round() as usize;
+                if !partial || inside(edge(x,cos),edge(y,sin)){
+                    visible+=1;
+                    if (-1..=4).any(|v|at(radius-v as f64)){outline+=1;}
+                }
+                // Sample eight points per radial band so a translated edge cannot flip a whole band.
+                for k in 0..32{
+                    pattern[n/4*4+k/8]+=at((k as f64+0.5)*radius/36.) as u8;
+                }
+            }
+            if visible<44 || outline*8<visible*7{continue}
+            let hit=Hit{x,y,size,pattern};
+            if partial && !template.is_some_and(|v|v.resembles(&hit)){continue}
+            if result.is_some(){return Err("multiple matching markers".into());}
+            result=Some(hit);
         }
-        if outline<14{continue}
-        if result.is_some(){return Err("multiple matching markers".into());}
-        result=Some(Hit{x,y,size,pattern});
     }
     Ok(result)
 }
@@ -104,18 +132,18 @@ fn tracks_moving_icons_from_pixels_without_guessing_between_candidates(){
             if (39*39..=43*43).contains(&d)||(27*27..=31*31).contains(&d)||d<15*15{frame[j*1920+i]=0xe6f9e0;}
         }}
     };
-    assert!(locate(&m,&px,1920,&mut mask).unwrap().is_none());
+    assert!(locate(&m,&px,1920,&mut mask,None).unwrap().is_none());
     let start=Instant::now();
     for k in 0..30{
         px.fill(0x152050);
         let (x,y)=(120+k*367%1650,100+k*173%815);
         paint(&mut px,x,y);
-        let h=locate(&m,&px,1920,&mut mask).unwrap().unwrap();
+        let h=locate(&m,&px,1920,&mut mask,None).unwrap().unwrap();
         assert!(h.x.abs_diff(x)<=1&&h.y.abs_diff(y)<=1);
     }
     println!("30 synthetic 1080p frame detections including redraw: {:?}",start.elapsed());
     paint(&mut px,300,300);
-    assert!(locate(&m,&px,1920,&mut mask).is_err());
+    assert!(locate(&m,&px,1920,&mut mask,None).is_err());
 }
 
 #[test]
@@ -169,12 +197,16 @@ fn live_marker_round(){
     assert_eq!(fixture.join().unwrap(),30);result.unwrap();
 }
 
-fn fresh(hit:Option<Hit>,first:&mut Option<Hit>,last:Option<Hit>)->bool{
+fn fresh(hit:Option<Hit>,first:&mut Option<Hit>,last:Option<Hit>,finished:bool,prior:Option<Hit>)->bool{
     let Some(h)=hit else{return true};
-    // A repaint can shrink the old marker or grow the next one. Never click either
-    // transition frame or extend the existing deadline while waiting for a match.
+    // Only accept a smaller icon after observing growth at a stable new center.
     !last.is_some_and(|prev|prev.x.abs_diff(h.x)<5&&prev.y.abs_diff(h.y)<5)
-        && first.get_or_insert(h).resembles(&h)
+        && (finished || {
+            let origin=first.get_or_insert(h);
+            origin.resembles(&h) || (h.size<origin.size && origin.same_pattern(&h)
+                && prior.is_some_and(|a| a.size+4<h.size && a.x.abs_diff(h.x)<=2
+                    && a.y.abs_diff(h.y)<=2 && a.same_pattern(&h)))
+        })
 }
 
 #[test]
@@ -188,8 +220,8 @@ fn transition_frames_never_dispatch_or_replace_the_original_marker(){
         for j in 0usize..200 {for i in 0usize..400 {
             if i.abs_diff(x).pow(2)+j.abs_diff(100).pow(2)<r*r{frame[j*400+i]=0xffffff;}
         }}
-        let hit=locate(&m,&frame,400,&mut Vec::new()).unwrap();
-        if fresh(hit,&mut first,last){
+        let hit=locate(&m,&frame,400,&mut Vec::new(),None).unwrap();
+        if fresh(hit,&mut first,last,false,None){
             let h=hit.unwrap();clicks.push(h.x);last=hit;
         }
     }
@@ -197,14 +229,32 @@ fn transition_frames_never_dispatch_or_replace_the_original_marker(){
     assert!(clicks[0].abs_diff(80)<=1 && clicks[1].abs_diff(290)<=1);
 }
 
+fn screen_point(frame:RECT,h:Hit)->(i32,i32){
+    (frame.left+h.x as i32,frame.top+h.y as i32)
+}
+
+#[test]
+fn capture_points_exclude_invisible_resize_borders(){
+    let m=parse(&json!({"area":[0,0,320,180],"diameter":64,"color":"#ffffff","count":1})).unwrap();
+    let pixels:Vec<_>=(0..320*180usize).map(|i|
+        if (i%320).abs_diff(120).pow(2)+(i/320).abs_diff(90).pow(2)<32*32 {0xffffff}else{0}
+    ).collect();
+    let h=locate(&m,&pixels,320,&mut vec![],None).unwrap().unwrap();
+    for left in [0,-1920,1920]{
+        let pt=screen_point(RECT{left,top:0,right:left+320,bottom:180},h);
+        assert!(pt.0.abs_diff(left+120)<=1 && pt.1.abs_diff(90)<=1,"{pt:?}");
+    }
+}
+
 pub(super) fn run(p:&Program,v:&Value,attempted:&mut bool,details:&mut Value)->Result<(),String>{
     let m=parse(v)?;
-    let rect=bounds(p.hwnd).ok_or("window lost")?;
+    let rect=capture_bounds(p.hwnd).map_err(|e|plan_error("marker bounds",e))?;
     let (tx,rx)=std::sync::mpsc::sync_channel(1);
     let mut stream=Capture::new(p.hwnd,tx).map_err(|e|e.to_string())?;
     let mut mask=Vec::new();
     let mut first:Option<Hit>=None;
     let mut last:Option<Hit>=None;
+    let mut prior=None;
     let mut clicks=0;
     let mut since=Instant::now();
     loop{
@@ -216,22 +266,87 @@ pub(super) fn run(p:&Program,v:&Value,attempted:&mut bool,details:&mut Value)->R
         stream.read(None).map_err(|e|e.to_string())?;
         let (pixels,pitch)=stream.pixels();
         if pixels.is_empty(){continue}
-        let hit=locate(&m,pixels,pitch,&mut mask)?;
-        if !fresh(hit,&mut first,last){continue}
-        if clicks==m.count{
-            details["marker"]["disappeared"]=json!(hit.is_none());
+        let hit=locate(&m,pixels,pitch,&mut mask,first)?;
+        let finished=clicks==m.count;
+        if !fresh(hit,&mut first,last,finished,prior){prior=hit;continue}
+        prior=None;
+        if finished{
+            details["marker"]["disappeared"]=json!(!hit.is_some_and(|h|first.is_some_and(|t|t.resembles(&h))));
             return Ok(());
         }
         let Some(h)=hit else{continue};
         p.ready()?;
-        if bounds(p.hwnd)!=Some(rect){return Err("canvas moved".into())}
-        let (x,y)=(rect[0]+h.x as i32,rect[1]+h.y as i32);
+        if capture_bounds(p.hwnd).ok()!=Some(rect){return Err("canvas moved".into())}
+        let (x,y)=screen_point(rect,h);
         waypoint::direct(x,y,"click");
         *attempted=true;
         dispatch(p.hwnd,p.pid,&Step::Click(x,y))?;
         clicks+=1;last=Some(h);since=Instant::now();
         details["marker"]=json!({"sent":clicks,"last":[x,y]});
     }
+}
+
+#[test]
+fn animated_outline_keeps_identity_across_scale_and_subpixel_shifts(){
+    let m=parse(&json!({"area":[0,0,400,200],"diameter":120,"color":"#ffffff","count":2})).unwrap();
+    let icon=|cx:f64,cy:f64,r:f64,solid:bool|{
+        let mut frame=vec![0x3875b9;400*200];
+        for j in 0..200 {for i in 0..400 {
+            let (x,y)=(i as f64-cx,j as f64-cy);
+            let d=x.hypot(y);
+            if d<r && (solid || x.abs()<1.25 || y.abs()<1.25 ||
+                [r,r*0.66,r*0.33].iter().any(|a| (a-d).abs()<1.5)) {
+                frame[j*400+i]=0xffffff;
+            }
+        }}
+        locate(&m,&frame,400,&mut vec![],None).unwrap().unwrap()
+    };
+    let initial=icon(100.,90.,60.,false);
+    let growing=icon(260.,100.,48.,false);
+    let early=icon(260.,100.,41.,false);
+    assert!(fresh(Some(growing),&mut Some(initial),Some(initial),false,Some(early)),"growing outline");
+    assert!(!fresh(Some(growing),&mut Some(initial),Some(initial),false,Some(growing)));
+    assert!(!fresh(Some(growing),&mut Some(initial),Some(initial),false,Some(icon(210.,100.,41.,false))));
+    assert!(!fresh(Some(early),&mut Some(initial),Some(initial),false,None));
+    for (x,y,r) in [(259.5,101.75,63.),(255.25,99.5,60.),(260.,100.,64.)]{
+        let moved=icon(x,y,r,false);
+        assert!(fresh(Some(moved),&mut Some(initial),Some(initial),false,None));
+        assert!(!initial.resembles(&icon(x,y,r,true)));
+    }
+    assert!(!initial.resembles(&icon(269.,93.,73.,false)));
+    // A different icon on a new screen must never authorize another click.
+    // After the requested count, it does establish that the old marker left.
+    let other=icon(262.,96.,50.,false);
+    assert!(!fresh(Some(other),&mut Some(initial),Some(initial),false,None));
+    assert!(!fresh(Some(initial),&mut Some(initial),Some(initial),true,None));
+    assert!(fresh(Some(other),&mut Some(initial),Some(initial),true,None));
+}
+
+#[test]
+fn cropped_edge_requires_a_known_marker_and_visible_center(){
+    let m=parse(&json!({"area":[0,0,400,200],"diameter":120,"color":"#ffffff","count":3})).unwrap();
+    let draw=|px:&mut[u32],x:usize,cut:usize|{
+        for j in 0usize..cut {for i in x-60..=x+60 {
+            let (dx,dy)=(i.abs_diff(x),j.abs_diff(100));
+            let d=dx*dx+dy*dy;
+            if d<3600 && (dx<=1||dy<=1||d>=58*58||(38*38..40*40).contains(&d)) {px[j*400+i]=0xffffff;}
+        }}
+    };
+    let mut px=vec![0x3977aa;80000];
+    draw(&mut px,100,200);
+    let find=|p:&[u32],t|locate(&m,p,400,&mut vec![],t);
+    let first=find(&px,None).unwrap().unwrap();
+    px.fill(0x3977aa);
+    draw(&mut px,260,145);
+    assert!(find(&px,None).unwrap().is_none());
+    let h=find(&px,Some(first)).unwrap().expect("known outline");
+    assert!(h.x.abs_diff(260)<=1&&h.y.abs_diff(100)<=1);
+    draw(&mut px,100,145);
+    assert!(find(&px,Some(first)).is_err());
+    px.fill(0x3977aa);
+    draw(&mut px,260,145);
+    for row in px.chunks_exact_mut(400).skip(95).take(11){row[255..266].fill(0);}
+    assert!(find(&px,Some(first)).unwrap().is_none());
 }
 
 #[test]
@@ -243,7 +358,7 @@ fn translated_rings_retain_identity_but_a_different_icon_does_not() {
             let r=(i as f64-x).hypot(j as f64-y);
             if r<48. && (filled||r>=45.||(33.5..36.).contains(&r)||r<17.) {frame[j*320+i]=0xffffff;}
         }}
-        locate(&m,&frame,320,&mut Vec::new()).unwrap().unwrap()
+        locate(&m,&frame,320,&mut Vec::new(),None).unwrap().unwrap()
     };
     let template=hit(100.,90.,false);
     for i in 0..64 {
@@ -264,7 +379,7 @@ fn subpixel_rings_are_stable_across_sampling_phases() {
             let r=(i as f64-x).hypot(j as f64-90.25);
             if (46.5..48.).contains(&r) {frame[j*320+i]=0xffffff;}
         }}
-        assert!(locate(&m,&frame,320,&mut mask).unwrap().is_some_and(|h| (h.x as f64-x).abs()<=1.5));
+        assert!(locate(&m,&frame,320,&mut mask,None).unwrap().is_some_and(|h| (h.x as f64-x).abs()<=1.5));
     }
 }
 
@@ -278,6 +393,6 @@ fn thin_outline_survives_diagonal_sampling() {
             let radius=((i.abs_diff(x).pow(2)+j.abs_diff(90).pow(2)) as f64).sqrt();
             if (38.0..40.0).contains(&radius) {frame[j*320+i]=0xffffff;}
         }}
-        assert!(locate(&m,&frame,320,&mut mask).unwrap().is_some_and(|h| h.x.abs_diff(x)<=1 && h.y.abs_diff(90)<=1));
+        assert!(locate(&m,&frame,320,&mut mask,None).unwrap().is_some_and(|h| h.x.abs_diff(x)<=1 && h.y.abs_diff(90)<=1));
     }
 }

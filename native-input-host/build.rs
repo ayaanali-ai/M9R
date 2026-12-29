@@ -10,9 +10,10 @@ fn main() {
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("manifest dir"))
         .join("m9r-native-input-host.manifest");
     println!("cargo:rerun-if-changed={}", manifest.display());
-    println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
+    // The interactive lib test host also maps physical capture pixels to window messages.
+    println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
     println!(
-        "cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}",
+        "cargo:rustc-link-arg=/MANIFESTINPUT:{}",
         manifest.display()
     );
 }

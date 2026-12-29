@@ -1,5 +1,41 @@
 # M9R Handoff (single shared state for Claude Code <-> Codex)
 
+## 14A local acceptance checkpoint — open, no 14B/14C signoff
+
+moving_marker.rs:70,198 missed animation until near full size. Extended animated_outline_keeps_identity_across_scale_and_subpixel_shifts failed at growing outline in extracted detector before growth evidence. Two frames require aligned centers, increasing diameter and matching pattern. Cargo.toml:26 z -> 2. build.rs:13 bins-only manifest let lib test see 1536 for a 1920 capture at 125%. Native fixture failed owner input then wrong point. Same assertions passed at 1.139s after manifest fix.
+
+Local test only, provided area/appearance. Public timing01 stopped 24/30, growth01 25/30 with one additional attempt at y762, potential moving ad. Avoid automating ad surfaces. Random Chrome canvas score clock flat01/02 1610/1604ms, animated01/02 4577/4253ms. flatbg01/03 1544/1496ms both lost focus despite unchanged pointer; flatbg02 DPI refusal. No claim of independent background input. WGC timestamps sometimes ahead of QPC, no proven rendering split. No hidden target data. No accepted agent result.
+
+Commands: pwsh.exe -NoProfile -NonInteractive -File .workcache/14a/chrome.ps1 timing01 or growth01 (2 failed), local.ps1 flat01 anim01 flatbg01 flatbg02 flatbg03 anim02 flat02 individually (6 scores, 1 DPI refusal). npm run verify:push 168/168, 293 lint warnings, 0 errors. node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/eyes.test.ts scripts/runtime-install-transaction.test.ts 38/38. npx tsc --noEmit -p . and npm run check:guardrails passed after temporary hooks removed. cargo test --release --lib --manifest-path native-input-host/Cargo.toml --jobs 2 marker:: -- --nocapture 8 pass 1 interactive ignored, live_marker_round -- --ignored --nocapture 1 pass, physical_input_monitor_tests 1 pass.
+
+## 14A input review — no production change
+
+program_runner.rs:108–110 runs followMarker locally. eyes.rs:353 -> win32.rs:1033 posts mouse messages. No system-pointer injection in that click path. main01 trace reanalysis across 17 completed intervals: mean 112.95ms to candidate after blank + 31.72ms to acceptance. Dispatch timing excludes browser handling. Measure render/capture age and actual owner cursor/focus independently before changing transports. No additional live rounds.
+
+## 14A reopened — regular Chrome main01 17/30, hold 14B
+
+One visible regular Chrome native round, no provider. Temporary timing probe removed. cargo test --release --lib --manifest-path native-input-host/Cargo.toml --jobs 2 observe_chrome14 --no-run compiled. pwsh.exe -NoProfile -NonInteractive -File .workcache/14a/main.ps1 main01 (0 pass, 1 fail, 0 ignored). 13 remaining, 18 sent including start, 3.767s. Upper medians from main01/trace.txt: dispatch 0.047ms, locate 8.568ms, first candidate after blank 112.561ms, accepted 141.456ms. Last frame at +254ms before 950ms timeout (moving_marker.rs:252). No contemporaneous failure pixels. Later verified same remaining count via .workcache/14a/crop.ps1. Initial PrintWindow offset ignored, discarded miscrop. Offline .workcache/14a/inspect.exe r1/f0 main01/crop main01/simulated from .workcache/14a: later clear center (678,498) recognized, applying d3 banner rows from y484 obscures center and blocks detection (simulation only). Never click covered centers. Next capture frame timestamps, early small shapes and failed crops in the same round. No install, no new production change.
+
+## Earlier 14A dev-tested — installed acceptance still open, hold 14B
+
+Native Chrome visual tracking only, supplied area/appearance/count, no provider, DOM, voice, score submission or installed change. Both sets of five used. moving_marker.rs:23,67–112,197 and eyes.rs:305. Animated scale and thin spokes broke identity (20/32 rejects before, 0/32 after on r1 replay). Invisible resize borders offset clicks by 9px. Final results icon wrongly required original identity. d3/f19 showed a banner clipping a 126x108 visible marker. Recovered center (960,438) only with a prior matching template. No proof of exact prior T1285 or r5 cause.
+
+Chronological browser outcomes: r1/r2 site results but native timeout, r3/r4 completed 4.635/5.541s, r5 28/30. d1/d2 completed 6.205/5.743s, d3 18/30. After clipping fix d4/d5 completed 6.001/6.856s (site 183/198ms). Local diagnostic hooks removed. No installed Notch or Arena score. Need fresh permission for paid acceptance.
+
+Failing first: animated_outline_keeps_identity_across_scale_and_subpixel_shifts (identity and terminal icon), capture_points_exclude_invisible_resize_borders (110,80 vs 120,90), cropped_edge_requires_a_known_marker_and_visible_center (no detection). Commands: cargo test --release --lib --manifest-path native-input-host/Cargo.toml --jobs 2 marker:: -- --nocapture (8 pass, 0 fail, 1 interactive ignored). Native Chrome harness pwsh.exe -NoProfile -NonInteractive -File .workcache/14a/chrome.ps1 d4 then d5. Offline rustc --edition=2021 -O inspect.rs in .workcache/14a.
+
+Checks: npx tsc --noEmit -p . and npm run check:guardrails passed. node --import ./scripts/register-alias.mjs --test --test-concurrency=1 scripts/eyes.test.ts 21/21. cargo test --release --lib --manifest-path native-input-host/Cargo.toml --jobs 2 live_marker_round -- --ignored --nocapture 1/1, 1.264s synthetic only. No failures or skips in those two suites.
+
+## Earlier 14A research and capture only
+
+Removed the scratch probe include from moving_marker.rs:284. Isolated Chrome was gray via both capture paths. Normal Chrome PrintWindow crop .workcache/14a/normal.png showed a target. Not a scored native WGC replay. Check window-to-frame mapping before assuming a cause. No new production fix or paid round. Arena has 13 distinct tasks, no Aim Trainer. Keep reaction-loop, end-to-end and Arena scores separate.
+
+## dc79ae07 diagnostic follow-up — Chrome acceptance FAILED, five rounds used
+
+Read-only runtime audit. T1281–85 had 19 observe images and zero images returned by 19 programs. T1285 took 55256 ms through receipt polling, 7318.73 ms in tools, 42799 ms between tools (30009 ms from observe responses to program requests), ~5138 ms outside the first/last tool span. No attribution of gaps to model alone. At moving_marker.rs:213 the initial match timed out with zero dispatched clicks. Cannot separate frame delivery from rejected pixels in existing logs. Program_runner.rs:150 counts finished steps. task-completion-contract.ts:13 excludes typed non-speech requests from missingEffect. Never score task completion as target success.
+
+Next isolate native frames and rejections with bounded diagnostics and independent visible outcome, then reduce observe/plan round trips. No new paid test authorized. No source change or test run in this diagnostic pass.
+
 ## Chrome transition recovery — acceptance OPEN
 
 503eac52 passed push, install and hash checks. T1282 uncertain (agent said 5, independent URL check unavailable). T1283 and T1284 failed on marker appearance change with 30 and 29 remaining respectively. Starting separately did not solve it. Prior sent=0 counted complete steps, not clicks within one failed step. The independent witness now checks all visible document URLs.

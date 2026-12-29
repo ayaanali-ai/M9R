@@ -23,7 +23,8 @@ windows = { version = "0.62", features = ["Graphics_Capture","Graphics_DirectX_D
 windows-numerics = "0.3"
 
 [profile.release]
-opt-level = "z"
+# Pixel scans run for every captured frame. Keep the host optimized for throughput.
+opt-level = 2
 lto = true
 codegen-units = 1
 panic = "abort"
