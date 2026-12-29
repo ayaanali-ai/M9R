@@ -112,6 +112,18 @@ function diagnostic(cause: unknown, result: CallToolResult | undefined, input: R
     errorMessage: sanitize(text).trim().slice(0,512) || fallback,
   };
 }
+function markerCounts(tool:string,steps:unknown,result?:CallToolResult){
+  if(tool!=="m9r_computer_program"||!Array.isArray(steps))return {};
+  const markerRequested=fields(fields(steps[0])?.followMarker)?.count;
+  const bounded=(n:unknown)=>typeof n==="number"&&Number.isInteger(n)&&n>=0&&n<=64;
+  if(!bounded(markerRequested))return {};
+  const block=result?.content[0];
+  if(block?.type==="text")try{
+    const markerSent:unknown=JSON.parse(block.text)?.timings?.marker?.sent;
+    if(bounded(markerSent))return {markerRequested,markerSent};
+  }catch{/* Failure text may be plain. Never log the raw tool response. */}
+  return {markerRequested};
+}
 export async function traceMcpCall(tool: string, args: unknown, run: () => Promise<CallToolResult>,
   log?: (line: string) => void): Promise<CallToolResult> {
   const callId = `mcp-${randomUUID()}`;
@@ -163,7 +175,7 @@ export async function traceMcpCall(tool: string, args: unknown, run: () => Promi
           ...phaseSplit(receivedAt, trace.firstBrokerRequestAt, trace.lastBrokerResponseAt),
           outcome: !result ? "handler-error" : result.isError ? refusalCode ? "refused" : "tool-error" : "ok",
           ...(!result || (result.isError && !refusalCode) ? diagnostic(failure,result,input) : {}),
-          refusalCode: refusalCode ?? null, responseTextBytes, imageBlocks, imageBase64Bytes,
+          refusalCode: refusalCode ?? null, responseTextBytes, imageBlocks, imageBase64Bytes, ...markerCounts(tool,input?.steps,result),
           ...(result?.isError && actionKind ? { actionKind } : {}), ...(result?.isError && targetMode ? { requestedMode: targetMode } : {}),
           ...(result?.isError && errorText ? { errorFingerprint: errorFingerprint(errorText) } : {}),
           ...(dispatchStatus ? { dispatchStatus } : {}), ...(effectStatus ? { effectStatus } : {}),

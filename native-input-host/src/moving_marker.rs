@@ -251,7 +251,7 @@ pub(super) fn run(p:&Program,v:&Value,attempted:&mut bool,details:&mut Value)->R
             return Err(format!("no verified marker transition after {clicks} dispatched clicks; check visible progress before resuming"))
         }
         if rx.recv_timeout(Duration::from_millis(20)).is_err(){continue}
-        stream.read(None).map_err(|e|e.to_string())?;
+        if stream.read(None).map_err(|e|e.to_string())?.0.is_none(){continue}
         let (pixels,pitch)=stream.pixels();
         if pixels.is_empty(){continue}
         let hit=track.find(&m,pixels,pitch,first,last)?;

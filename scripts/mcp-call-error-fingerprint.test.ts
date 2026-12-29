@@ -5,6 +5,14 @@ import { markMcpBrokerRequest, markMcpBrokerResponse, phaseSplit, traceMcpCall }
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+test("marker diagnostics distinguish requested clicks from native sends without coordinates",async()=>{
+ const logs:string[]=[];
+ await traceMcpCall("m9r_computer_program",{steps:[{followMarker:{count:18,area:[12345,0,900,400]}}]},
+   async()=>({content:[{type:"text",text:JSON.stringify({timings:{marker:{sent:17,last:[12345,1]}}})}]}),line=>logs.push(line));
+ assert.match(logs[0],/"markerRequested":18/);
+ assert.match(logs[0],/"markerSent":17/);
+ assert.doesNotMatch(logs[0],/"area"|"last"|\[12345,/);
+});
 import { appendCappedLog } from "../src/lib/native/capped-log";
 
 // Section 3B-2: the observe tool-error rate could not be root-caused from mcp-calls.log because a failing call recorded only its

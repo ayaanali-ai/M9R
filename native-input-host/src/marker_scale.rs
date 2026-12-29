@@ -3,6 +3,7 @@ use super::{locate, Hit, Marker};
 pub(super) struct Track {
     mask: Vec<u8>,
     sample: Option<(Vec<u32>, [f32; 144])>,
+    header: Vec<u32>,
 }
 impl Track {
     pub(super) fn find(
@@ -14,7 +15,7 @@ impl Track {
         last: Option<Hit>,
     ) -> Result<Option<Hit>, String> {
         if let (Some(origin), Some(prev), Some((bg, reference))) = (first, last, &self.sample) {
-            if let Some((x, y, size, pattern)) = thumbnail(m, p, w, bg) {
+            if let Some((x, y, size, pattern)) = thumbnail(m, p, w, bg, &self.header) {
                 if size == 0 {
                     return Ok(None);
                 }
@@ -41,8 +42,18 @@ impl Track {
         }
         let hit = locate(m, p, w, &mut self.mask, first)?;
         if let (None, Some(h)) = (first, hit) {
-            let bg = vec![p[m.area[1] * w + m.area[0]]; m.area[2]];
-            if let Some((x, y, size, pattern)) = thumbnail(m, p, w, &bg) {
+            let [l, t, width, height] = m.area;
+            let bg = vec![p[h.y * w + l]; width];
+            // A selected window may include a toolbar above the canvas. Only
+            // ignore those rows while they are byte-identical to the first frame.
+            for y in t..(t + (height / 4).min(192)).min(h.y.saturating_sub(h.size / 2)) {
+                let row = &p[y * w + l..y * w + l + width];
+                if row == bg {
+                    break;
+                }
+                self.header.extend_from_slice(row);
+            }
+            if let Some((x, y, size, pattern)) = thumbnail(m, p, w, &bg, &self.header) {
                 if x.abs_diff(h.x) <= 2 && y.abs_diff(h.y) <= 2 && size.abs_diff(h.size) <= 4 {
                     self.sample = Some((bg, pattern));
                 }
@@ -59,6 +70,7 @@ fn thumbnail(
     p: &[u32],
     w: usize,
     blank: &[u32],
+    header: &[u32],
 ) -> Option<(usize, usize, usize, [f32; 144])> {
     let bg = blank[0];
     let [l, t, width, height] = m.area;
@@ -66,7 +78,12 @@ fn thumbnail(
         return None;
     }
     let (mut a, mut b, mut c, mut d) = (l + width, t + height, 0, 0);
-    for y in t..t + height {
+    for (y, row) in header.chunks_exact(width).enumerate() {
+        if &p[(t + y) * w + l..(t + y) * w + l + width] != row {
+            return None;
+        }
+    }
+    for y in t + header.len() / width..t + height {
         let row = &p[y * w + l..y * w + l + width];
         if row == blank {
             continue;
@@ -204,4 +221,16 @@ fn new_antialiased_outline_on_clear_field_matches_before_full_scale() {
     px.fill(0);
     paint(&mut px, 290, 10., true);
     assert!(find(&mut state, &px).is_none());
+
+    px.fill(0);
+    paint(&mut px, 90, 50., false);
+    px[..400 * 12].fill(0x303030);
+    let mut bordered = Track::default();
+    bordered.find(&m, &px, 400, None, None).unwrap().unwrap();
+    px[400 * 12..].fill(0);
+    paint(&mut px, 290, 10., false);
+    px[..400 * 12].fill(0x303030);
+    assert_eq!(find(&mut bordered, &px).map(|h| h.x), Some(290));
+    px[0] = 0xffffff;
+    assert!(find(&mut bordered, &px).is_none());
 }
