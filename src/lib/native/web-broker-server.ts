@@ -963,7 +963,10 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
       if (request.method === "POST" && request.path === "/web/mcp/eyes" && options.eyes) {
         const v=request.body as {token?:unknown;id?:unknown;request?:unknown};
         if(typeof v?.token!=="string"||typeof v.id!=="string")return ownerReply(false,{error:"Missing session or task"});
-        return options.eyes(v.token,v.id,v.request).catch(e=>ownerReply(false,{error:String(e).slice(0,512)}));
+        const {token,id}=v;
+        const eyes=options.eyes;
+        return callMonitor.run(request.callId, request.path, v, () =>
+          eyes(token,id,v.request).catch(e=>ownerReply(false,{error:String(e).slice(0,512)})));
       }
       if (request.method === "POST" && request.path === "/web/mcp/store") return callMonitor.run(request.callId, request.path, request.body, async () => {
         if (!options.agentMcpStore) return { status: 503, diagnosticCode: "store-unavailable", body: { ok: false, error: "Owner-brokered M9R task state writes are unavailable." } };

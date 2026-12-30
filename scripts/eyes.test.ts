@@ -268,7 +268,8 @@ test("Cut 3 verified search compiles a parameterized skill, drops the home detou
   }finally{removeTestFixtureRoot(root);}
 });
 
-test("owner pipe publishes peer cursor, isolates rooms, fences retries and stops on cancellation",async()=>{
+import {traceMcpCall,currentMcpCallId} from "../src/lib/native/computer-use-latency";
+test("owner pipe publishes peer cursor, isolates rooms, fences retries and stops on cancellation",async context=>{
   const root=createTestFixtureRoot("m9r-eyes-");
   const store=createLocalStore(root);
   let approved=false, prompts=0;
@@ -315,7 +316,21 @@ test("owner pipe publishes peer cursor, isolates rooms, fences retries and stops
     assert.doesNotMatch(summaries.join(" "),/operationId|appWindowHandle|\{"|PID /);
     const missing=await call(a.token,a.id,{appId:"chrome",operationId:"absent",timeoutMs:500,steps:[{elementId:99}]});
     assert.equal(Reflect.get(missing,"dispatchState"),"not-dispatched");
-    const result=await plan();
+    const writes=context.mock.method(process.stderr,"write");
+    const result=await traceMcpCall("m9r_computer_program",{},async()=>{
+      const callId=currentMcpCallId();
+      const reply=await plan();
+      const line=writes.mock.calls.map(c=>String(c.arguments[0])).find(s=>s.startsWith("[broker-call] ")&&s.includes(callId!));
+      assert.ok(line,"missing owner-pipe eyes timing");
+      assert.ok(!line.includes(a.token)&&!line.includes("mars"));
+      const event=JSON.parse(line.slice(line.indexOf("{")));
+      assert.equal(event.route,"/web/mcp/eyes");
+      assert.equal(event.taskId,a.id);
+      const p=event.eyesOffsetsMs;
+      assert.ok(p.queued<=p.acquired&&p.acquired<=p.fenced&&p.fenced<=p.start&&p.start<=p.ready&&p.ready<=p.submit&&p.submit<=p.reply&&p.reply<=event.durationMs);
+      return {content:[],...reply};
+    },()=>{});
+    writes.mock.restore();
     assert.ok(result.ok && "sent" in result && result.sent===4,JSON.stringify(result));
     assert.equal((await plan()).ok,false);
     const mixed=()=>call(a.token,a.id,{appId:"chrome",operationId:"mixed",timeoutMs:4800,

@@ -1,5 +1,7 @@
 [
   "usage-normalization.test.ts",
+  "join-turns.test.mjs",
+  "verify.test.mjs",
   "capped-log.test.ts",
   "rule-engine.test.ts",
   "trace-upload.test.ts",

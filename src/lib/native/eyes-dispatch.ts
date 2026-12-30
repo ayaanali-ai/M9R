@@ -2,6 +2,7 @@ import {compileTrace} from "./jit-skills";
 import {generic,receipt as summarize} from "./speculative-runner";
 import { notchPulse, type CursorEmergence } from "./cursor-notch-spawn";
 import { prepareSkill } from "./jit-skill-cache";
+import { eyesTiming } from "./computer-use-latency";
 import {speechTiming} from "./latency-telemetry";
 import { desktopEffect } from "./computer-use-policy";
 import { desktopWindowMutationTarget, type MultiplayerDispatchFence } from "./multiplayer-dispatch-fence";
@@ -117,7 +118,10 @@ export function eyesDispatch(deps:{
     if(!ready.ok)return ready;
     return {ok:true,...await live.world.read()};
   }
+  const mark=eyesTiming();
+  mark("queued");
   return deps.queue(window.stageName,async()=>{
+    mark("acquired");
     recheck();
     if(!once && host.session(task)!==session)throw Error("Observation ended");
     const writer=deps.beginWrite(identity,id,target.surfaceId);
@@ -125,6 +129,7 @@ export function eyesDispatch(deps:{
     try{
       const begun=await fence.begin({agent:identity.handle,provider:identity.provider,sessionId:identity.sessionId,
         operationId:v.operationId,target,expectedMutationRevision:revision,expectedSurfaceMutationRevision:epoch});
+      mark("fenced");
       if(!begun.ok)throw Error(begun.error);
       if(begun.duplicate)throw Error("Operation already claimed. Inspect before retrying.");
       const tx=begun.transaction;
@@ -132,10 +137,12 @@ export function eyesDispatch(deps:{
         recheck();
         let live=session, attempted=false;
         const end=Date.now()+v.timeoutMs;
-        const point:import("./eyes").PresentPoint=(x,y,motion)=>{void deps.cursor?.(identity,x,y,motion,id).catch(()=>undefined);};
+        const point:import("./eyes").PresentPoint=(x,y,motion)=>{mark("firstPoint");void deps.cursor?.(identity,x,y,motion,id).catch(()=>undefined);};
         const native=async (input:Reflex["steps"])=>{
+          mark("start");
           live??=host.start(task,window,app,!v.pixel && !v.control);
           const ready=await live.started;
+          mark("ready");
           if(!ready.ok)return ready;
           let sent=0;
           // Only a numbered lookup needs to cross back into the broker.
@@ -161,8 +168,10 @@ export function eyesDispatch(deps:{
               }catch(error){return {ok:false,error:String(error),attempted,sent};}
             }
             speechTiming(task.ownerRequestId,"native_submit",id);
+            mark("submit");
             const part=await live.submit({...v,steps,pixel:sent?undefined:v.pixel,control:sent?undefined:v.control,timeoutMs:Math.max(0,end-Date.now())},id,
               point);
+            mark("reply");
             attempted ||= part.attempted!==false;
             if(parts.length===1)return part;
             if(!part.ok)return {...part,sent:sent+Number(part.sent??0),attempted};

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {joinTurns} from "./join-turns.mjs";
+import {joinTurns} from "./bench/join-turns.mjs";
 
 test("T1271 completion and ack cannot claim first clause or peer audio",()=>{
  const mark=(ms,stage)=>({ms,stage,taskId:"T1271",runId:"r",utteranceId:"u"});

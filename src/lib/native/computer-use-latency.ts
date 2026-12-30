@@ -26,7 +26,17 @@ interface McpCallTrace {
 }
 
 const mcpCalls = new AsyncLocalStorage<McpCallTrace>();
-const brokerCalls = new AsyncLocalStorage<{ callId: string; operationStoreMs: number; operationStoreCalls: number }>();
+type EyesPhase = "queued"|"acquired"|"fenced"|"start"|"ready"|"submit"|"firstPoint"|"reply";
+type EyesTrace = { started: number; offsets: Partial<Record<EyesPhase,number>> };
+const brokerCalls = new AsyncLocalStorage<{ callId: string; operationStoreMs: number; operationStoreCalls: number; eyes?: EyesTrace }>();
+
+// First occurrence only, including programs that split across multiple submissions.
+export function eyesTiming() {
+  const trace = brokerCalls.getStore()?.eyes;
+  return (phase: EyesPhase) => {
+    if (trace) trace.offsets[phase] ??= milliseconds(performance.now() - trace.started);
+  };
+}
 const stamp = () => new Date().toISOString();
 const milliseconds = (value: number) => Math.round(value * 100) / 100;
 const revision = (value: unknown) => typeof value === "string" && revisionPattern.test(value) ? value : undefined;
@@ -215,13 +225,14 @@ export function createBrokerCallMonitor() {
     async run<T>(callId: unknown, route: string, body: unknown, operation: () => T | Promise<T>): Promise<T> {
       if (!isMcpCallId(callId)) return operation();
       const request = fields(body);
-      const taskId = request?.taskId;
+      const taskId = route === "/web/mcp/eyes" ? request?.id : request?.taskId;
       const operationName = route === "/web/mcp/store"
         ? (typeof request?.action === "string" && brokerStoreOperations.has(request.action) ? request.action : "unknown")
         : undefined;
-      const trace = { callId, operationStoreMs: 0, operationStoreCalls: 0 };
       const receivedAt = stamp();
       const started = performance.now();
+      const eyes = route === "/web/mcp/eyes" ? { started, offsets: {} } : undefined;
+      const trace = { callId, operationStoreMs: 0, operationStoreCalls: 0, eyes };
       let outcome: "ok" | "error" = "error";
       let status: number | undefined;
       let diagnosticCode: string | undefined;
@@ -240,6 +251,7 @@ export function createBrokerCallMonitor() {
             maxMs: milliseconds(histogram.max / 1e6) } : null;
           process.stderr.write(`[broker-call] ${JSON.stringify({ callId, route,
             operation: operationName, status, diagnosticCode,
+            eyesOffsetsMs: eyes?.offsets,
             taskId: typeof taskId === "string" && taskPattern.test(taskId) ? taskId : null,
             receivedAt, handledAt: stamp(), durationMs: milliseconds(now - started), outcome,
             operationStoreMs: milliseconds(trace.operationStoreMs), operationStoreCalls: trace.operationStoreCalls,
