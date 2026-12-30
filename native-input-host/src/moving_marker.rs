@@ -244,31 +244,43 @@ pub(super) fn run(p:&Program,v:&Value,attempted:&mut bool,details:&mut Value)->R
     let mut last:Option<Hit>=None;
     let mut prior=None;
     let mut clicks=0;
+    let mut profile=scale::Profile::default();
     let mut since=Instant::now();
     loop{
+        let tick=Instant::now();
         p.ready()?;
+        profile.ready+=tick.elapsed().as_micros();
         if since.elapsed()>Duration::from_millis(if clicks==0{1800}else{950}){
             return Err(format!("no verified marker transition after {clicks} dispatched clicks; check visible progress before resuming"))
         }
-        if rx.recv_timeout(Duration::from_millis(20)).is_err(){continue}
-        if stream.read(None).map_err(|e|e.to_string())?.0.is_none(){continue}
+        if !profile.arrived(&rx){continue}
+        let tick=Instant::now();
+        let changed=stream.read(None).map_err(|e|e.to_string())?.0.is_some();
+        profile.read+=tick.elapsed().as_micros();
+        if !changed{continue}
         let (pixels,pitch)=stream.pixels();
         if pixels.is_empty(){continue}
+        let tick=Instant::now();
         let hit=track.find(&m,pixels,pitch,first,last)?;
+        profile.detect+=tick.elapsed().as_micros();
+        profile.frames+=1;
         let finished=clicks==m.count;
         if !fresh(hit,&mut first,last,finished,prior){prior=hit;continue}
         prior=None;
         if finished{
+            details["marker"]["profile"]=profile.report(track.scaled);
             details["marker"]["disappeared"]=json!(!hit.is_some_and(|h|first.is_some_and(|t|t.resembles(&h))));
             return Ok(());
         }
         let Some(h)=hit else{continue};
+        let tick=Instant::now();
         p.ready()?;
         if capture_bounds(p.hwnd).ok()!=Some(rect){return Err("canvas moved".into())}
         let (x,y)=screen_point(rect,h);
         waypoint::direct(x,y,"click");
         *attempted=true;
         dispatch(p.hwnd,p.pid,&Step::Click(x,y))?;
+        profile.input+=tick.elapsed().as_micros();
         clicks+=1;last=Some(h);since=Instant::now();
         details["marker"]=json!({"sent":clicks,"last":[x,y]});
     }

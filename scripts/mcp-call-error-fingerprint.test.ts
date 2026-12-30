@@ -8,9 +8,11 @@ import { join } from "node:path";
 test("marker diagnostics distinguish requested clicks from native sends without coordinates",async()=>{
  const logs:string[]=[];
  await traceMcpCall("m9r_computer_program",{steps:[{followMarker:{count:18,area:[12345,0,900,400]}}]},
-   async()=>({content:[{type:"text",text:JSON.stringify({timings:{marker:{sent:17,last:[12345,1]}}})}]}),line=>logs.push(line));
+   async()=>({content:[{type:"text",text:JSON.stringify({timings:{marker:{sent:17,last:[12345,1],profile:{frames:64,waitUs:73219,readUs:231,detectUs:117,scaled:13,private:"omit",inputUs:-5}}}})}]}),line=>logs.push(line));
  assert.match(logs[0],/"markerRequested":18/);
  assert.match(logs[0],/"markerSent":17/);
+ assert.deepEqual(JSON.parse(logs[0].slice(logs[0].indexOf("{"))).markerProfile,
+   {frames:64,waitUs:73219,readUs:231,detectUs:117,scaled:13});
  assert.doesNotMatch(logs[0],/"area"|"last"|\[12345,/);
 });
 import { appendCappedLog } from "../src/lib/native/capped-log";

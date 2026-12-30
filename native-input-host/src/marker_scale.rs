@@ -1,6 +1,29 @@
 use super::{locate, Hit, Marker};
+
+#[derive(Default)]
+pub(super) struct Profile {
+    pub frames: usize,
+    pub wait: u128,
+    pub read: u128,
+    pub detect: u128,
+    pub input: u128,
+    pub ready: u128,
+}
+impl Profile {
+    pub(super) fn report(&self, scaled:usize) -> serde_json::Value {
+        serde_json::json!({"frames":self.frames,"waitUs":self.wait,"readUs":self.read,
+            "detectUs":self.detect,"scaled":scaled,"inputUs":self.input,"readyUs":self.ready})
+    }
+    pub(super) fn arrived(&mut self, rx:&std::sync::mpsc::Receiver<()>) -> bool {
+        let tick=std::time::Instant::now();
+        let arrived=rx.recv_timeout(std::time::Duration::from_millis(20)).is_ok();
+        self.wait+=tick.elapsed().as_micros();
+        arrived
+    }
+}
 #[derive(Default)]
 pub(super) struct Track {
+    pub(super) scaled: usize,
     mask: Vec<u8>,
     sample: Option<(Vec<u32>, [f32; 144])>,
     header: Vec<u32>,
@@ -33,6 +56,7 @@ impl Track {
                         .sum::<f32>()
                         >= 0.85
                 {
+                    self.scaled += 1;
                     return Ok(Some(Hit { x, y, ..origin }));
                 }
                 if size + 2 < m.diameter / 2 {
