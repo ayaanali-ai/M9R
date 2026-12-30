@@ -1672,6 +1672,22 @@ test("a fresh explicitly selected observation can act despite an older task's op
   } finally { t.done(); }
 });
 
+test("visual stage advertises bounded tracking at decision time without acting",async()=>{
+  const t=await setup({web:{prepareTaskStage:async()=>({ok:true}),
+    taskStageApp:async()=>({ok:true,result:{appWindowHandle}}),
+    taskStageAction:async()=>({ok:true,result:{capture:{dataUrl:"data:image/png;base64,AQID",width:1,height:1,capturedAt:new Date().toISOString()}}})}});
+  try{
+    const task=(await t.store.addTask({from:"you",to:"codex",goal:"Inspect the window",origin:"human_typed",idempotencyKey:"stage-affordance"})).task;
+    await t.store.markDelivered([task.id],"x1");
+    const stage=(representation?:string)=>(t.server as unknown as ToolServer)._registeredTools.m9r_stage_app.handler(
+      {token:t.codex,taskId:task.id,operation:"select",appId:"chrome",representation},{requestId:1});
+    assert.doesNotMatch((await stage()).content[0]!.text,/startAndFollowMarker/);
+    const result=await stage("visual");
+    assert.ok(result.content.some(c=>c.type==="image"));
+    assert.match(JSON.parse(result.content[0]!.text).localTracking??"",/startAndFollowMarker.*followMarker/);
+  }finally{t.done();}
+});
+
 test("attached visual tracking returns final evidence without replay on capture failure",async()=>{
   let calls=0, captures=0, available=true, accepted=true;
   const t=await setup({web:{
