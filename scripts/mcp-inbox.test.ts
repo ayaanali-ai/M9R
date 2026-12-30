@@ -1672,6 +1672,35 @@ test("a fresh explicitly selected observation can act despite an older task's op
   } finally { t.done(); }
 });
 
+test("attached visual tracking returns final evidence without replay on capture failure",async()=>{
+  let calls=0, captures=0, available=true, accepted=true;
+  const t=await setup({web:{
+    eyes:async()=>{ calls++;return {ok:accepted,sent:accepted?3:0}; },
+    prepareTaskStage:async()=>({ok:true}),
+    taskStageAction:async()=>{
+      captures++;
+      if(!available)throw Error("window closed");
+      return {ok:true,result:{capture:{dataUrl:"data:image/png;base64,AQID",width:1,height:1,capturedAt:new Date().toISOString()}}};
+    }
+  }});
+  try{
+    const task=(await t.store.addTask({from:"you",to:"codex",goal:"Track moving markers",origin:"human_typed",idempotencyKey:"track-proof"})).task;
+    await t.store.markDelivered([task.id],"x1");
+    const run=()=> (t.server as unknown as ToolServer)._registeredTools.m9r_computer_program!.handler({
+      token:t.codex,taskId:task.id,operationId:"run-"+calls,appWindowHandle,
+      steps:[{followMarker:{area:[0,100,900,520],color:"#fcfbff",diameter:86,count:3}}]});
+    assert.ok((await run()).content.some(c=>c.type==="image"));
+    available=false;
+    const lost=await run();
+    assert.equal(JSON.parse(lost.content[0]!.text).sent,3);
+    assert.equal(lost.content.some(c=>c.type==="image"),false);
+    accepted=false;
+    assert.equal((await run()).isError,true);
+    assert.equal(captures,2);
+    assert.equal(calls,3);
+  }finally{t.done();}
+});
+
 test("visual desktop observation image attachments are counted separately from generated captures", async () => {
   const t = await setup({ web: { prepareTaskStage:async()=>({ok:true}), taskStageAction: async () => ({ ok: true, result: { capture: {
     dataUrl: "data:image/png;base64,AQID", width: 1, height: 1, capturedAt: new Date().toISOString(),

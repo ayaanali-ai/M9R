@@ -10,7 +10,8 @@ import { readM9rMcpConnectionConfig } from "@/lib/native/mcp-connection-env";
 
 function tempStore() {
   const root = mkdtempSync(join(tmpdir(), "m9r-identity-"));
-  return { store: createLocalStore(root), done: () => rmSync(root, { recursive: true, force: true }) };
+  const store = createLocalStore(root);
+  return { store, done: () => { store.close(); rmSync(root, { recursive: true, force: true }); } };
 }
 
 test("newToken makes distinct, sufficiently long tokens", () => {
@@ -52,6 +53,7 @@ test("sessionsWithIdentity drops an un-revoked identity once its session has gon
   clock = new Date(clock.getTime() + 3 * 60 * 60_000);
   assert.deepEqual(store.sessionsWithIdentity("codex"), [],
     "a token nobody revoked but whose session has been silent for hours is no longer a routing candidate");
+  store.close();
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -307,10 +309,9 @@ test("m9r_send creates a real inbox task the recipient can see, m9r_result recor
   const server = createM9rMcpServer({ store });
 
   const sent = await callTool(server, "m9r_send", { token: codex.token, to: "claude", goal: "check the build" });
-  assert.match(sent.content[0].text, /awaiting owner approval and has not been sent yet/);
+  assert.match(sent.content[0].text, /Sent to @claude as task T1/);
   assert.equal(store.getTask("T1")?.from, "codex");
-  assert.equal(store.getTask("T1")?.approval, "pending");
-  store.setApproval("T1", "approved");
+  assert.equal(store.getTask("T1")?.approval, "not_needed");
 
   await assert.rejects(() => callTool(server, "m9r_result", { token: codex.token, taskId: "T1", summary: "done" }), /not sent to you/);
   const inbox = await callTool(server, "m9r_inbox", { token: claude.token });

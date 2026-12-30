@@ -403,11 +403,6 @@
       "reason": "Both fail with ENOENT reading .m9r/sync/<id>.json after store.addTask: the sync metadata file the test expects is no longer written at that path (stale since the async store migration). Root cause not isolated."
     },
     {
-      "file": "scripts/native-identity.test.ts",
-      "category": "D",
-      "reason": "Historical provider-hook / extension delivery contract, retired; previously skipped by a hard-coded list in run-test-suite.mjs, now recorded here instead."
-    },
-    {
       "file": "scripts/native-same-window-streams.test.ts",
       "category": "C",
       "reason": "Live desktop / real OS or built-artifact / child-process dependent: needs a real interactive Windows desktop, native-input-host, a built engine, or real processes; not headless-safe."

@@ -1,6 +1,7 @@
 [
   "usage-normalization.test.ts",
   "join-turns.test.mjs",
+  "native-identity.test.ts",
   "verify.test.mjs",
   "capped-log.test.ts",
   "rule-engine.test.ts",

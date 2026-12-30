@@ -1,4 +1,5 @@
 # M9R current state
+T1315/16 first clicks 13987/10923ms. Target remove one redundant post-program provider round trip. Witness Chrome title and MCP tool sequence. Only successful attached marker programs may return final window evidence. Preserve receipt if observation fails and never replay.
 14A dev trace, uninstalled. T1313/14 Notch to stage request 6099/11113 ms, stage 2327/8353, gap to program 8045/9151, program to page start click 1402/23314. Broker span includes unobserved eyes. New /web/mcp/eyes offsets cover queue, fence, native start/ready, submit, first point and reply. Match callId to MCP and independent page timestamp. A point is not a hit. Repeat installed before attributing delays. Owner pipe regression red then green. Registered verify and join-turns tests, restored Codex single-action tool guidance. Full rerun 4079 passed after transient T1174 fixture cleanup EPERM, cause unresolved.
 Replace superseded entries here. Search [earlier evidence](docs/handoff-history.md) by task ID only as needed.
 
