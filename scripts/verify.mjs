@@ -8,7 +8,25 @@ import { testSummary, skippedTestNames, unexpectedSkippedTests } from "./test-su
 
 const git = (...args) => execFileSync("git", args, { encoding:"utf8", maxBuffer:32*1024*1024 }).split("\0").filter(Boolean);
 const inventory = () => git("ls-files","-z","--cached","--others","--exclude-standard","--","src","scripts");
-const isTest = name => /^scripts\/[\w.-]+\.test\.(ts|mjs|js)$/.test(name);
+// Use the same allowlist as run-test-suite all, including for edited tests.
+const approved = new Set(JSON.parse(readFileSync(new URL("./test-files.json",import.meta.url),"utf8")).map(name=>"scripts/"+name));
+const isTest = name => approved.has(name);
+
+// Independent Chrome score and one isolated renderer trace, never task self-report.
+export function assessRound(score, events) {
+  const m=/^30 hits 0 misses (\d+)ms (\d+)$/.exec(score);
+  if (!m) return {pass:false,reason:"missing perfect score"};
+  const ms=Number(m[1]), start=Number(m[2]);
+  const clicks=events.filter(e=>e.action==="click" && e.phase==="waypoint");
+  const last=clicks.at(-1);
+  const rendered=events.filter(e=>e.action==="click" && e.phase==="rendered").at(-1);
+  if (clicks.length!==31 || !rendered || !clicks.every(e=>e.agentId===rendered.agentId)
+      || last.x!==rendered.x || last.y!==rendered.y || rendered.at<last.at
+      || Math.abs(clicks[0].at-start)>500 || Math.abs(last.at-start-ms)>500)
+    return {pass:false,reason:"incomplete or unmatched click trace"};
+  const tailMs=rendered.at-start-ms;
+  return {ms,tailMs,pass:ms>0 && ms<2000 && tailMs<100 && rendered.at-last.at<100};
+}
 
 export function plan(changed) {
   if (!changed.length || changed.some(f=>!existsSync(f) || !(isTest(f) || /^src\/lib\/native\/[\w-]+\.ts$/.test(f)))) return null;
@@ -39,7 +57,7 @@ export function plan(changed) {
 
 function run(label, args, checkTests=false) {
   const start = performance.now();
-  const path = ".workcache/verify/"+label+".log";
+  const path = ".workcache/verify/"+label+"-"+process.pid+"-"+Date.now()+".log";
   const fd = openSync(path,"w");
   let result;
   try { result=spawnSync(process.execPath,args,{stdio:["ignore",fd,fd],windowsHide:true}); }

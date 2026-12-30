@@ -197,6 +197,25 @@ test("an exited cursor renderer only fails requests that were sent to that rende
   } finally { await host.close(); }
 });
 
+test("a click burst keeps only the latest waiting visual per agent and respects hide", async () => {
+  const child = new FakeOverlayChild();
+  const host = createTestOverlayHost({ logRoot: TEST_LOG_ROOT, executablePath: "fixture.exe", pathExists: () => true, spawnProcess: (() => child) as never });
+  const click = (id: string, x: number) => host.upsert({ id, label: id, action: "click", x, y: 20, color: [1, 2, 3] });
+  try {
+    const first = click("a", 1);
+    await Promise.resolve();
+    const burst = Array.from({ length: 29 }, (_, i) => click("a", i + 2));
+    const peer = click("b", 99);
+    const hiding = host.hide("a");
+    const next = click("a", 31);
+    await Promise.all([first, ...burst, peer, hiding, next]);
+    assert.deepEqual(child.commands.filter(c => c.id === "a").map(c => c.x ?? c.cmd), [1, 30, "hide", 31]);
+    assert.deepEqual(child.commands.filter(c => c.id === "b").map(c => c.x), [99]);
+    assert.equal(await burst[0], false);
+    assert.equal(await burst.at(-1), true);
+  } finally { await host.close(); }
+});
+
 test("hide during initial startup follows its upsert instead of preceding it", async () => {
   const child = new FakeOverlayChild();
   const host = createTestOverlayHost({ logRoot: TEST_LOG_ROOT, executablePath: "fixture.exe", pathExists: () => true, spawnProcess: (() => child) as never });

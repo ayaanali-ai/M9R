@@ -246,7 +246,7 @@ pub fn apply_command_at(state: &SharedState, line: &str, now: Instant) -> bool {
                 .unwrap_or(&id)
                 .to_string();
             let dark = darken(color, 0.62);
-            let motion=motion::Motion::parse(&value);
+            let mut motion=motion::Motion::parse(&value);
             let has_action_cue = matches!(value.get("cue").and_then(Value::as_str), Some("edit" | "click")) || matches!(motion.action.as_str(),"click"|"type"|"scroll"|"reflex");
             if value.get("prime").and_then(Value::as_bool) == Some(true) && guard.contains_key(&id) {
                 return true;
@@ -255,10 +255,15 @@ pub fn apply_command_at(state: &SharedState, line: &str, now: Instant) -> bool {
             guard
                 .entry(id)
                 .and_modify(|a| {
-                    if drag_sample || a.target_x != x || a.target_y != y || idle_offset(a, now) != (0.0, 0.0) {
+                    // Within one glide + cue interval, present the actual new click
+                    // on the next frame. ACK still requires painted ink.
+                    motion.rapid_click = motion.action == "click" && a.motion.action == "click"
+                        && now.saturating_duration_since(a.last_action_at) < Duration::from_millis(360);
+                    let immediate = drag_sample || motion.rapid_click;
+                    if immediate || a.target_x != x || a.target_y != y || idle_offset(a, now) != (0.0, 0.0) {
                         // Drag samples follow the in-progress stroke at its actual position.
-                        let (current_x, current_y) = if drag_sample { (x, y) } else { presented_position(a, now) };
-                        let (control_x, control_y, duration_ms) = if drag_sample { (x, y, 0.0) }
+                        let (current_x, current_y) = if immediate { (x, y) } else { presented_position(a, now) };
+                        let (control_x, control_y, duration_ms) = if immediate { (x, y, 0.0) }
                             else { movement_profile(current_x, current_y, x, y) };
                         a.x = current_x;
                         a.y = current_y;
@@ -1413,6 +1418,26 @@ mod movement_tests {
 
         upsert(&state, "a", 500.0, 0.0, dispatched);
         assert_eq!(state.lock().unwrap()["a"].action_cue_at, None);
+    }
+
+    #[test]
+    fn consecutive_clicks_follow_input_on_the_next_painted_frame() {
+        let state: SharedState = Arc::new(Mutex::new(HashMap::new()));
+        let now = Instant::now();
+        for (ms,x) in [(0,50),(60,700),(110,20),(800,500)] {
+            let at=now+Duration::from_millis(ms);
+            let cmd=serde_json::json!({"cmd":"upsert","id":"a","x":x,"y":50,"action":"click"});
+            assert!(apply_command_at(&state, &cmd.to_string(), at));
+            let guard=state.lock().unwrap();
+            let agent=&guard["a"];
+            if ms==60 || ms==110 {
+                assert_eq!(animated_position(agent,at),(x as f32,50.0));
+                assert!(!agent.awaiting_frame(at));
+                assert_eq!(agent.action_cue_at,Some(at));
+            } else {
+                assert!(agent.awaiting_frame(at));
+            }
+        }
     }
 
     #[test]

@@ -236,14 +236,29 @@ export function createAgentCursorOverlayHost(input: {
   // blank renderer apart from the one they last successfully primed.
   let hostGeneration = 0;
   const markerQueues = new Map<string, Promise<void>>();
-  async function forMarker<T>(id: string, run: () => Promise<T>): Promise<T> {
-    const previous = markerQueues.get(id) ?? Promise.resolve();
-    let release!: () => void;
-    const tail = new Promise<void>(resolve => { release = resolve; });
-    markerQueues.set(id, tail);
-    await previous;
-    try { return await run(); }
-    finally { release(); if (markerQueues.get(id) === tail) markerQueues.delete(id); }
+  type Frame = { run: () => Promise<boolean>; done: (ok: boolean) => void; fail: (error: unknown) => void };
+  const waitingClicks = new Map<string, Frame>();
+  function forMarker(id: string, run: Frame["run"], click = false): Promise<boolean> {
+    // Only replace unsent visual samples. A hide, pulse or ordinary placement is a barrier.
+    return new Promise<boolean>((done, fail) => {
+      const slot = waitingClicks.get(id);
+      if (click && slot) {
+        slot.done(false);
+        Object.assign(slot, { run, done, fail });
+        return;
+      }
+      const frame = { run, done, fail };
+      if (click) waitingClicks.set(id, frame);
+      else waitingClicks.delete(id);
+      const previous = markerQueues.get(id) ?? Promise.resolve();
+      const tail = previous.then(async () => {
+        if (waitingClicks.get(id) === frame) waitingClicks.delete(id);
+        try { frame.done(await frame.run()); }
+        catch (error) { frame.fail(error); }
+        finally { if (markerQueues.get(id) === tail) markerQueues.delete(id); }
+      });
+      markerQueues.set(id, tail);
+    });
   }
   const hide = async (id: string): Promise<boolean> => {
     if (!visible.has(id) && !possiblyVisible.has(id)) return true;
@@ -445,11 +460,12 @@ export function createAgentCursorOverlayHost(input: {
       const event=point.action?{agentId:point.id,agentLabel:point.label,action:point.action,x:point.x,y:point.y,rect:point.rect}:undefined;
       if(event)frames.write(JSON.stringify({phase:"waypoint",at:Date.now(),...event})+"\n");
       return forMarker(point.id, async () => {
+        possiblyVisible.add(point.id);
         const ok = await send({ cmd: "upsert", ...point,...event });
         if(event)frames.write(JSON.stringify({phase:ok?"rendered":"dropped",at:Date.now(),...event})+"\n");
         if (ok) visible.add(point.id);
         return ok;
-      });
+      }, point.action === "click" && !point.prime && !point.cue && !point.dragSample);
     },
     async pulse(id, point) {
       if (!possiblyVisible.has(id)) return false;

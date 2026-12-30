@@ -5,6 +5,28 @@ import { ESLint } from "eslint";
 
 const scripts = JSON.parse(readFileSync("package.json","utf8")).scripts;
 
+test("local selection never auto-runs opt-in owner desktop probes",async()=>{
+  const { plan } = await import("./verify.mjs");
+  const approved=new Set(JSON.parse(readFileSync("scripts/test-files.json","utf8")));
+  assert.equal(plan(["scripts/falsifying-test-gmail.test.ts"]),null);
+  const affected=plan(["src/lib/native/agent-cursor-overlay-host.ts"]);
+  assert.ok(affected.includes("scripts/agent-cursor-overlay-host.test.ts"));
+  for(const path of affected) assert.ok(approved.has(path.slice(8)),path);
+});
+
+test("round proof rejects late rendering, missing clicks, missed targets and slow rounds",async()=>{
+  const { assessRound } = await import("./verify.mjs");
+  const clicks=Array.from({length:31},(_,x)=>({at:10000+x*60,x,y:4,agentId:"a",action:"click",phase:"waypoint"}));
+  const end={...clicks.at(-1),phase:"rendered",at:11900};
+  const check=(score="30 hits 0 misses 1800ms 10000",events=[...clicks,end])=>assessRound(score,events).pass;
+  assert.equal(check(),false);
+  const fast={...end,at:11870};
+  assert.equal(check(undefined,[...clicks,fast]),true);
+  assert.equal(check(undefined,[...clicks.slice(1),fast]),false);
+  assert.equal(check("30 hits 1 misses 1800ms 10000",[...clicks,fast]),false);
+  assert.equal(check("30 hits 0 misses 2000ms 10000",[...clicks,{...fast,at:12010}]),false);
+});
+
 test("startup handoff links to preserved history without loading it", () => {
   const head = readFileSync("HANDOFF.md","utf8");
   assert.match(head,/docs\/handoff-history\.md/);
