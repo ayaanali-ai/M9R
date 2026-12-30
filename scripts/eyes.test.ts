@@ -532,6 +532,21 @@ test("Cut7 watch controls round trip without replaying search or inheriting its 
    assert.ok(reflexSchema.safeParse({...batch,steps:mixed}).success);
 });
 
+test("marker observation refreshes a stale foreground once and refuses a different window",async()=>{
+ const root=createTestFixtureRoot("marker-refresh-"),store=createLocalStore(root);
+ const win={windowId:"22",pid:7,bounds:[0,0,1280,720],title:"Canvas"};
+ const host=createEyesHost("fixture",store,()=>spawn(process.execPath,["-e",`
+  require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
+    if(JSON.parse(line).refresh) console.log(JSON.stringify({window:${JSON.stringify(win)},controls:[],refreshed:true}));
+  })`],{windowsHide:true}));
+ try {
+   host.follow();
+   assert.equal((await host.observeCanvas(win)).window?.windowId,"22");
+   await assert.rejects(host.observeCanvas({...win,pid:9}),/foreground canvas/);
+   await assert.rejects(host.observeCanvas({...win,windowId:"23"}),/foreground canvas/);
+ }finally{host.close();store.close();removeTestFixtureRoot(root);}
+});
+
 test("DXGI demand follows first and last task while the voice pipe stays warm",async()=>{
  const root=createTestFixtureRoot("eyes-demand-"),store=createLocalStore(root);
  const host=createEyesHost("fixture",store,()=>spawn(process.execPath,["-e",`
@@ -539,23 +554,35 @@ test("DXGI demand follows first and last task while the voice pipe stays warm",a
    require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
      const {visualDemand,id,command}=JSON.parse(line);
      if(typeof visualDemand==='boolean')sampling=visualDemand;
-     if(id)console.log(JSON.stringify({id,ok:command===(sampling?'active':'idle')}));
+     if(id && command)console.log(JSON.stringify({id,ok:command===(sampling?'play':'pause')}));
    })`],{windowsHide:true}));
  try{
    host.follow();
-   assert.equal(await host.local("idle"),true);
+   assert.equal(await host.local("pause"),true);
    const add=async(to:string,key:string)=>{
      const {task}=await store.addTask({to,from:"you",origin:"human_typed",goal:"observe",idempotencyKey:key});
      return task.id;
    };
    const first=await add("codex","one");
-   assert.equal(await host.local("active"),true);
+   assert.equal(await host.local("play"),true);
+   const tracking=host.start(store.getTask(first)!,{pid:1,windowId:"7",processGeneration:"test"},"fixture",true);
+   const plan=reflexSchema.parse({operationId:"tracking",appWindowHandle:crypto.randomUUID(),steps:[{followMarker:{area:[0,0,500,500],count:4,color:"#ffffff",diameter:40}}],timeoutMs:5000});
+   const pending=tracking.submit(plan,first);
+   assert.equal(await host.local("pause"),true);
+   tracking.stop();
+   await pending;
+   assert.equal(await host.local("play"),true);
+   const another=host.start(store.getTask(first)!,{pid:1,windowId:"7",processGeneration:"test"},"fixture",true);
+   const pendingAgain=another.submit(plan,first);
+   assert.equal(await host.local("pause"),true);
    const second=await add("claude","two");
+   assert.equal(await host.local("play"),true);
    await store.cancelTask(first,"finished");
-   assert.equal(await host.local("active"),true);
+   await pendingAgain;
+   assert.equal(await host.local("play"),true);
    await store.cancelTask(second,"finished");
-   assert.equal(await host.local("idle"),true);
+   assert.equal(await host.local("pause"),true);
    await add("codex","three");
-   assert.equal(await host.local("active"),true);
+   assert.equal(await host.local("play"),true);
  }finally{host.close();store.close();removeTestFixtureRoot(root);}
 });

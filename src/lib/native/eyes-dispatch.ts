@@ -62,7 +62,8 @@ export function eyesDispatch(deps:{
   const target=desktopWindowMutationTarget(window);
   const [revision,epoch]=once ? [fence.surfaceRevision(target.surfaceId),fence.surfaceMutationRevision(target.surfaceId)] : deps.revision(window,target.surfaceId);
   if(revision===undefined || epoch===undefined)throw Error("Observe this app window before capture or input");
-  const {controls,window:front}=host.foreground.snapshot();
+  const {controls,window:front}=!start && v.steps.some(s=>"followMarker" in s)
+    ? await host.observeCanvas(window) : host.foreground.snapshot();
   const visible=front?.pid===window.pid && BigInt(front.windowId)===BigInt(window.windowId) ? controls : [];
   const risk=start ? undefined : v.steps.map(s=>{
     if("followMarker" in s){

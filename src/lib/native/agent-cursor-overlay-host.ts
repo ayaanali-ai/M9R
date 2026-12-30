@@ -459,9 +459,10 @@ export function createAgentCursorOverlayHost(input: {
       possiblyVisible.add(point.id);
       const event=point.action?{agentId:point.id,agentLabel:point.label,action:point.action,x:point.x,y:point.y,rect:point.rect}:undefined;
       if(event)frames.write(JSON.stringify({phase:"waypoint",at:Date.now(),...event})+"\n");
+      const rapidClick = point.action === "click" && markerQueues.has(point.id) && waitingClicks.has(point.id);
       return forMarker(point.id, async () => {
         possiblyVisible.add(point.id);
-        const ok = await send({ cmd: "upsert", ...point,...event });
+        const ok = await send({ cmd: "upsert", ...point,...event, ...(rapidClick ? {rapidClick} : {}) });
         if(event)frames.write(JSON.stringify({phase:ok?"rendered":"dropped",at:Date.now(),...event})+"\n");
         if (ok) visible.add(point.id);
         return ok;

@@ -211,6 +211,7 @@ test("a click burst keeps only the latest waiting visual per agent and respects 
     await Promise.all([first, ...burst, peer, hiding, next]);
     assert.deepEqual(child.commands.filter(c => c.id === "a").map(c => c.x ?? c.cmd), [1, 30, "hide", 31]);
     assert.deepEqual(child.commands.filter(c => c.id === "b").map(c => c.x), [99]);
+    assert.deepEqual(child.commands.filter(c => c.id === "a" && c.cmd==="upsert").map(c=>!!c.rapidClick),[false,true,false]);
     assert.equal(await burst[0], false);
     assert.equal(await burst.at(-1), true);
   } finally { await host.close(); }

@@ -19,13 +19,26 @@ export function createEyesHost(executable:string,store:LocalStore,
   let closed=false, request:{id:string;finish:(ok?:boolean,motion?:unknown)=>void}|undefined;
   const refreshed=new Set<()=>void>();
   function resolveControl(id:number,target:{pid:number;windowId:string},editor:boolean,budget:number){
-    return foreground.resolve(id,target,editor,()=>new Promise<void>((resolve,reject)=>{
+    return foreground.resolve(id,target,editor,()=>refresh(budget));
+  }
+  function refresh(budget:number){
+    return new Promise<void>((resolve,reject)=>{
       if(!monitor?.stdin.writable || budget<=0){reject(Error("Foreground refresh unavailable"));return;}
       const done=()=>{clearTimeout(timer);refreshed.delete(done);resolve();};
       const timer=setTimeout(()=>{refreshed.delete(done);reject(Error("Foreground refresh timed out"));},Math.min(budget,900));
       refreshed.add(done);
       monitor.stdin.write('{"prep":true,"refresh":true}\n');
-    }));
+    });
+  }
+  async function observeCanvas(target:{pid:number;windowId:string}){
+    const matches=(w?:{pid:number;windowId:string})=>w?.pid===target.pid && BigInt(w.windowId)===BigInt(target.windowId);
+    let current=foreground.snapshot();
+    if(!matches(current.window)){
+      await refresh(900);
+      current=foreground.snapshot();
+    }
+    if(!matches(current.window))throw Error("Observe the foreground canvas first");
+    return current;
   }
   function follow(){
     if(closed || monitor)return;
@@ -59,11 +72,17 @@ export function createEyesHost(executable:string,store:LocalStore,
     }
     child.stdin.on("error",()=>child.kill());
     child.once("error",lost).once("exit",lost);
-    if(active.size) demand(true);
+    sampling=false;
+    demand();
   }
   const active=new Map<string,Task>();
-  function demand(visualDemand:boolean){
-    if(monitor?.stdin.writable)monitor.stdin.write(JSON.stringify({visualDemand})+"\n");
+  const tracking=new Set<string>();
+  let sampling=false;
+  function demand(){
+    const visualDemand=active.size>0 && !(active.size===1 && tracking.size===1 && active.has([...tracking][0]!));
+    if(closed || !monitor?.stdin.writable || sampling===visualDemand)return;
+    sampling=visualDemand;
+    monitor.stdin.write(JSON.stringify({visualDemand})+"\n");
     if(!visualDemand)desktop.event({visual:null});
   }
   function update(){
@@ -76,7 +95,6 @@ export function createEyesHost(executable:string,store:LocalStore,
   const unsubscribe=store.lifecycleEvents.subscribe({
     initialize({activeTaskIds}){for(const id of activeTaskIds){const task=store.getTask(id);if(task)active.set(id,task);}},
     committed({events}){
-      const busy=active.size>0;
       for(const event of events){
         const t=store.getTask(event.taskId);
         if(event.kind==="task-ended"||event.kind==="authorization-revoked"||!t||!isTaskLifecycleActive(t)){
@@ -84,7 +102,7 @@ export function createEyesHost(executable:string,store:LocalStore,
           for(const w of windows.values())if(w.owner===event.taskId || w.pendingTask()===event.taskId)w.stop();
         }else active.set(event.taskId,t);
       }
-      if(busy!==(active.size>0)) demand(!busy);
+      demand();
       update();
     }
   });
@@ -126,14 +144,21 @@ export function createEyesHost(executable:string,store:LocalStore,
       const id=randomUUID();
       return new Promise<Reply>(resolve=>{
         const timer=setTimeout(stop,v.timeoutMs+1000);
-        pending={id,task:taskId,point,finish(reply){clearTimeout(timer);pending=undefined;resolve(reply);}};
+        // A one-shot visual tracker already owns a fresh window stream.
+        const dedicated=once && v.steps.some(s=>"followMarker" in s) && !tracking.has(taskId);
+        if(dedicated){tracking.add(taskId);demand();}
+        pending={id,task:taskId,point,finish(reply){
+          clearTimeout(timer);pending=undefined;
+          if(dedicated){tracking.delete(taskId);demand();}
+          resolve(reply);
+        }};
         child.stdin.write(JSON.stringify({...v,id,pixel})+"\n");
       });
     }
     return {world,once,owner:task.id,room,app,target,started,stop,submit,present:()=>pending?.point,pendingTask:()=>pending?.task};
   }
   return {
-    desktop,foreground,resolveControl,follow,root:store.root,pendingTask,
+    desktop,foreground,resolveControl,observeCanvas,follow,root:store.root,pendingTask,
     async local(command:string,target?:{pid:number;windowId:string},present?:PresentPoint){
       const child=monitor;
       if(closed || !child || request || !child.stdin.writable)return false;

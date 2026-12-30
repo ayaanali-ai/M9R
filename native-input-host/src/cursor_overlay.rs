@@ -258,7 +258,8 @@ pub fn apply_command_at(state: &SharedState, line: &str, now: Instant) -> bool {
                     // Within one glide + cue interval, present the actual new click
                     // on the next frame. ACK still requires painted ink.
                     motion.rapid_click = motion.action == "click" && a.motion.action == "click"
-                        && now.saturating_duration_since(a.last_action_at) < Duration::from_millis(360);
+                        && (value["rapidClick"] == true ||
+                            now.saturating_duration_since(a.last_action_at) < Duration::from_millis(360));
                     let immediate = drag_sample || motion.rapid_click;
                     if immediate || a.target_x != x || a.target_y != y || idle_offset(a, now) != (0.0, 0.0) {
                         // Drag samples follow the in-progress stroke at its actual position.
