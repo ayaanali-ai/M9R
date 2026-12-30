@@ -33,10 +33,12 @@ function createLocalStore(root: string, deps?: Parameters<typeof createLocalStor
   testStores.set(root, stores);
   return store;
 }
-function rmSync(path: Parameters<typeof removePath>[0], options: Parameters<typeof removePath>[1]) {
-  const root = String(path);
+function closeStores(root:string) {
   for (const store of testStores.get(root) ?? []) store.close();
   testStores.delete(root);
+}
+function rmSync(path: Parameters<typeof removePath>[0], options: Parameters<typeof removePath>[1]) {
+  closeStores(String(path));
   removePath(path, {maxRetries:5,retryDelay:100,...options});
 }
 
@@ -314,7 +316,10 @@ test("T1174 binds direct desktop MCP tools while a separate warm Codex aside has
     const {model,effort}=sessions.mock.calls[1]!.arguments[0].assignment;
     assert.deepEqual({model,effort},{model:"fake-model",effort:"low"},"T1182 aside must start on the selected desktop model");
   }finally{
-    ui.close();await owner.shutdown();await client.close();await server.close();rmSync(root,{recursive:true,force:true});
+    ui.close();await owner.shutdown();await client.close();await server.close();
+    closeStores(root);
+    // Let pending child-process close events run during Windows directory cleanup.
+    await (await import("node:fs/promises")).rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:100});
   }
 });
 

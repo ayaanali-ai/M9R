@@ -255,7 +255,7 @@ pub(super) fn run(p:&Program,v:&Value,attempted:&mut bool,details:&mut Value)->R
         }
         if !profile.arrived(&rx){continue}
         let tick=Instant::now();
-        let changed=stream.read(None).map_err(|e|e.to_string())?.0.is_some();
+        let changed=stream.read_tracking(m.area).map_err(|e|e.to_string())?;
         profile.read+=tick.elapsed().as_micros();
         if !changed{continue}
         let (pixels,pitch)=stream.pixels();

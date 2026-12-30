@@ -1,4 +1,38 @@
 use super::*;
+
+#[test]
+fn tracking_readback_only_copies_dirty_playfield_rows() {
+    let field = [1,1,3,2];
+    assert_eq!(tracking_area([0,0,5,1],field), None);
+    assert_eq!(tracking_area([0,0,3,4],field), Some([1,1,3,3]));
+    let mut old=vec![7;20];
+    let bytes=[1,0,0,0, 2,0,0,0, 99,99,99,99, 3,0,0,0, 4,0,0,0, 99,99,99,99];
+    let area=[1,1,3,3];
+    assert!(tracking_patch(&mut old,&bytes,12,5,4,area));
+    assert_eq!(old,[7,7,7,7,7,7,1,2,7,7,7,3,4,7,7,7,7,7,7,7]);
+    assert!(!tracking_patch(&mut old,&bytes,12,5,4,area));
+    assert!(tracking_patch(&mut old,&bytes,12,5,5,area));
+    assert_eq!(old.len(),25);
+}
+fn tracking_area([l,t,r,b]:[usize;4],[x,y,w,h]:[usize;4])->Option<[usize;4]> {
+    let clip=[l.max(x),t.max(y),r.min(x+w),b.min(y+h)];
+    (clip[0]<clip[2] && clip[1]<clip[3]).then_some(clip)
+}
+fn tracking_patch(old:&mut Vec<u32>,bytes:&[u8],pitch:usize,w:usize,h:usize,area:[usize;4])->bool {
+    let [l,t,r,b]=area;
+    let mut changed=old.len()!=w*h;
+    if changed {old.clear();old.resize(w*h,0);}
+    for (y,row) in bytes.chunks_exact(pitch).take(b-t).enumerate() {
+        let offset=(y+t)*w;
+        let span=&mut old[offset+l..offset+r];
+        // A u32 has no padding and all bit patterns are valid. The view stays
+        // within this exclusively borrowed span, independent of GPU row pitch.
+        let prior=unsafe{std::slice::from_raw_parts_mut(span.as_mut_ptr().cast::<u8>(),span.len()*4)};
+        let pixels=&row[..prior.len()];
+        if pixels!=prior {prior.copy_from_slice(pixels);changed=true;}
+    }
+    changed
+}
 use windows::{
     core::{factory, Interface, Result as WinResult},
     Foundation::TypedEventHandler,
@@ -91,6 +125,14 @@ impl Capture {
             .any(|row| row.iter().skip(x as usize).take(w as usize).any(|v| *v & 0xffffff == color))
     }
     pub(super) fn read(&mut self, watch: Option<Watch>) -> WinResult<(Option<[usize; 4]>, bool)> {
+        self.read_frame(watch,None)
+    }
+    // Only used on a dedicated, fixed-region marker stream. All other
+    // consumers need the full cache and exact per-pixel dirty bounds.
+    pub(super) fn read_tracking(&mut self, field:[usize;4]) -> WinResult<bool> {
+        Ok(self.read_frame(None,Some(field))?.0.is_some())
+    }
+    fn read_frame(&mut self, watch:Option<Watch>, field:Option<[usize;4]>) -> WinResult<(Option<[usize;4]>,bool)> {
         let mut frame = match self.pool.TryGetNextFrame() {
             Ok(frame) => frame,
             // WinRT returns S_OK with a null frame if the notification was already drained.
@@ -134,6 +176,13 @@ impl Capture {
                 area = b;
             }
         }
+        if let Some(field)=field {
+            let Some(clip)=tracking_area(area,field) else {
+                frame.Close()?;
+                return Ok((None,false));
+            };
+            area=clip;
+        }
         let [l, t, r, b] = area;
         let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
         unsafe {
@@ -155,7 +204,9 @@ impl Capture {
             self.ctx.Map(dst, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
             let pitch = map.RowPitch as usize;
             let bytes = std::slice::from_raw_parts(map.pData as *const u8, pitch * (b - t));
-            let result = patch(&mut self.cached, bytes, pitch, w, h, area, watch);
+            let result = if field.is_some() {
+                (tracking_patch(&mut self.cached,bytes,pitch,w,h,area).then_some([l,t,r-l,b-t]),false)
+            } else { patch(&mut self.cached, bytes, pitch, w, h, area, watch) };
             self.ctx.Unmap(dst, 0);
             frame.Close()?;
             Ok(result)
