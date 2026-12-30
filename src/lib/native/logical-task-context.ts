@@ -21,6 +21,17 @@ function directiveText(text: string): string {
   return text.trim().replace(/^(?:@[\w-]+[\s,:]*)+/, "").trim();
 }
 
+/** Bind a named correction only to an exact subject in the active owner instruction. */
+export function correctsActiveSubject(text: string, activeGoal?: string): boolean {
+  if (!activeGoal) return false;
+  const line = directiveText(text).split("\n", 1)[0]!.toLowerCase();
+  const prefix = "correction for ";
+  const end = line.indexOf(":");
+  if (!line.startsWith(prefix) || end <= prefix.length || !line.slice(end + 1).trim()) return false;
+  const words = (s: string) => " " + s.trim().replace(/\s+/g, " ") + " ";
+  return words(directiveText(activeGoal).split("\n", 1)[0]!.toLowerCase()).includes(words(line.slice(prefix.length, end)));
+}
+
 export function isLogicalContinuation(text: string): boolean {
   const trimmed = directiveText(text);
   // The strict "continue/resume [task/work]" grammar missed ordinary natural

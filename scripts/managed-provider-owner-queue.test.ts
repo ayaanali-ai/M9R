@@ -806,6 +806,35 @@ test("the pill routes ordinary mixed requests and status as owner turns while pr
   }
 });
 
+test("typed correction for the active subject supersedes only its own draft", async () => {
+  const root = mkdtempSync(join(tmpdir(), "m9r-owner-correction-"));
+  const store = createLocalStore(root), ui = createWebUiBridge();
+  let gated: ReturnType<typeof gatedConnection> | undefined;
+  const interrupted: string[] = [];
+  const owner = createManagedProviderOwner({ agents: [{ handle: "codex", provider: "codex", folder: root }],
+    storeRoot: root, repoRoot: root, brokerPort: 0, store, env: {}, onEvent: ui.onSessionEvent, createConnection: profile => {
+      gated = gatedConnection(profile);
+      gated.connection.interrupt = async id => { interrupted.push(id); };
+      return gated.connection;
+    } });
+  ui.attachSessions(owner);
+  const send = (text: string, requestId: string) => ui.handleExtensionMessage({type:"ui-command",text:"@codex "+text,requestId,context:{}});
+  try {
+    send("Open the schedule editor window East 42 and type Draft then Morning.", "draft");
+    await waitForOwnerTurn(() => !!gated?.sent.length);
+    send("Correction for the schedule editor window East 4: replace the second line with Noon instead. Verify both lines.", "other");
+    await waitForOwnerTurn(() => !!store.getTask("T2"));
+    assert.deepEqual(interrupted, []);
+    send("Correction for the schedule editor window East 42: replace the second line with Evening instead. Verify both lines.", "replace");
+    await waitForOwnerTurn(() => !!store.getTask("T3"));
+    assert.deepEqual(interrupted, ["T1"]);
+    gated!.release();
+    await waitForOwnerTurn(() => gated?.sent.length === 2);
+    assert.equal(gated!.sent[1].taskId,"T3");
+    assert.equal(store.getTask("T3")?.logicalContext?.workId,"T1");
+  } finally { gated?.release(); await owner.shutdown(); rmSync(root,{recursive:true,force:true}); }
+});
+
 test("owner steering changes the exact active work while independent work waits without pausing it", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-owner-turn-steer-"));
   const store = createLocalStore(root);

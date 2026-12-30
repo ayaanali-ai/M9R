@@ -1,4 +1,4 @@
-import { isLogicalContinuation, shouldReusePausedTask, isResumableLogicalTask, logicalTaskHandoff, ownerBroadcastProgress, COMPLETION_DISCIPLINE } from "./logical-task-context";
+import { correctsActiveSubject, isLogicalContinuation, shouldReusePausedTask, isResumableLogicalTask, logicalTaskHandoff, ownerBroadcastProgress, COMPLETION_DISCIPLINE } from "./logical-task-context";
 import { passiveRoomItem, isTeammateNote, linkedOwnerTask, openOwnerTaskReminder } from "./teammate-delegation";
 import { retryProviderStart } from "./provider-start-retry";
 import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
@@ -1338,8 +1338,9 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       let predecessor: string | null = null;
       let broadcastId = input.broadcastId;
       let broadcastRecipients = input.broadcastRecipients;
-      if (input.intent === "steer") {
-        const exact = current?.kind === "owner" ? deps.store.getTask?.(current.taskId) : resumableOwnerTask(profile);
+      const activeOwner = current?.kind === "owner" && !conversation ? deps.store.getTask?.(current.taskId) : undefined;
+      if (input.intent === "steer" || (!input.broadcastId && correctsActiveSubject(input.text, activeOwner?.goal))) {
+        const exact = current?.kind === "owner" ? activeOwner : resumableOwnerTask(profile);
         const resumable = exact && !exact.resultSummary && !["completed", "canceled", "failed"].includes(exact.receipt?.state ?? "")
           && (exact.receipt?.state !== "uncertain" || isResumableLogicalTask(exact));
         if (input.expectedTaskId && (!resumable || exact.id !== input.expectedTaskId)) {
