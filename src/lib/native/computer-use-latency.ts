@@ -132,7 +132,7 @@ function markerCounts(tool:string,steps:unknown,result?:CallToolResult){
     const marker=fields(JSON.parse(block.text)?.timings?.marker);
     const markerSent=marker?.sent;
     const profile=fields(marker?.profile);
-    const markerProfile=profile && Object.fromEntries(["frames","waitUs","readUs","detectUs","scaled","inputUs","readyUs"]
+    const markerProfile=profile && Object.fromEntries(["frames","waitUs","readUs","mapUs","staleFrames","detectUs","scaled","inputUs","readyUs"]
       .filter(key=>Number.isSafeInteger(profile[key]) && Number(profile[key])>=0).map(key=>[key,profile[key]]));
     if(bounded(markerSent))return {markerRequested,markerSent,markerProfile};
   }catch{/* Failure text may be plain. Never log the raw tool response. */}

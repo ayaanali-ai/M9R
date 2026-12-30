@@ -268,7 +268,7 @@ pub(super) fn run(p:&Program,v:&Value,attempted:&mut bool,details:&mut Value)->R
         if !fresh(hit,&mut first,last,finished,prior){prior=hit;continue}
         prior=None;
         if finished{
-            details["marker"]["profile"]=profile.report(track.scaled);
+            details["marker"]["profile"]=profile.report(track.scaled,stream.tracking_stats());
             details["marker"]["disappeared"]=json!(!hit.is_some_and(|h|first.is_some_and(|t|t.resembles(&h))));
             return Ok(());
         }
@@ -279,6 +279,7 @@ pub(super) fn run(p:&Program,v:&Value,attempted:&mut bool,details:&mut Value)->R
         let (x,y)=screen_point(rect,h);
         waypoint::direct(x,y,"click");
         *attempted=true;
+        stream.before_input();
         dispatch(p.hwnd,p.pid,&Step::Click(x,y))?;
         profile.input+=tick.elapsed().as_micros();
         clicks+=1;last=Some(h);since=Instant::now();

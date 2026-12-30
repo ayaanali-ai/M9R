@@ -10,8 +10,8 @@ pub(super) struct Profile {
     pub ready: u128,
 }
 impl Profile {
-    pub(super) fn report(&self, scaled:usize) -> serde_json::Value {
-        serde_json::json!({"frames":self.frames,"waitUs":self.wait,"readUs":self.read,
+    pub(super) fn report(&self, scaled:usize, (discarded,map_us):(usize,u128)) -> serde_json::Value {
+        serde_json::json!({"frames":self.frames,"waitUs":self.wait,"readUs":self.read,"staleFrames":discarded,"mapUs":map_us,
             "detectUs":self.detect,"scaled":scaled,"inputUs":self.input,"readyUs":self.ready})
     }
     pub(super) fn arrived(&mut self, rx:&std::sync::mpsc::Receiver<()>) -> bool {

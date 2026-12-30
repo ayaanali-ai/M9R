@@ -1,5 +1,35 @@
 use super::*;
 
+#[derive(Default)]
+struct FrameFence {
+    after:i64,
+    discarded:usize,
+    refresh:bool,
+}
+impl FrameFence {
+    // None skips GPU readback. A gap invalidates the next dirty rectangle.
+    fn select(&mut self,timestamp:i64)->Option<bool> {
+        if timestamp>0 && timestamp<=self.after {
+            self.discarded+=1;
+            self.refresh=true;
+            return None;
+        }
+        Some(std::mem::take(&mut self.refresh))
+    }
+}
+
+#[test]
+fn pre_input_frames_cannot_supply_a_new_target_or_leave_dirty_pixels_behind() {
+    let mut fence=FrameFence::default();
+    fence.after=100;
+    assert_eq!(fence.select(99),None);
+    assert_eq!(fence.select(100),None);
+    assert_eq!(fence.select(101),Some(true));
+    assert_eq!(fence.select(102),Some(false));
+    assert_eq!(fence.select(0),Some(false));
+    assert_eq!(fence.discarded,2);
+}
+
 #[test]
 fn tracking_readback_only_copies_dirty_playfield_rows() {
     let field = [1,1,3,2];
@@ -58,6 +88,8 @@ pub(super) struct Capture {
     cached: Vec<u32>,
     reports: bool,
     token: i64,
+    fence:FrameFence,
+    map_us:u128,
 }
 impl Drop for Capture {
     fn drop(&mut self) {
@@ -114,6 +146,8 @@ impl Capture {
             cached: vec![],
             reports,
             token,
+            fence:FrameFence::default(),
+            map_us:0,
         })
     }
     pub(super) fn matches(&self, [x, y, w, h, color]: Watch) -> bool {
@@ -129,6 +163,20 @@ impl Capture {
     }
     // Only used on a dedicated, fixed-region marker stream. All other
     // consumers need the full cache and exact per-pixel dirty bounds.
+    pub(super) fn before_input(&mut self) {
+        // WGC SystemRelativeTime uses QPC converted to 100 ns units.
+        #[link(name="kernel32")]
+        extern "system" {
+            fn QueryPerformanceCounter(tick:*mut i64)->i32;
+            fn QueryPerformanceFrequency(hz:*mut i64)->i32;
+        }
+        let (mut tick,mut hz)=(0,0);
+        // SAFETY: each pointer refers to a writable LARGE_INTEGER for the call.
+        self.fence.after=if unsafe { QueryPerformanceFrequency(&mut hz)!=0 && QueryPerformanceCounter(&mut tick)!=0 } && hz>0 {
+            (tick as i128 * 10_000_000 / hz as i128) as i64
+        } else {0};
+    }
+    pub(super) fn tracking_stats(&self)->(usize,u128){(self.fence.discarded,self.map_us)}
     pub(super) fn read_tracking(&mut self, field:[usize;4]) -> WinResult<bool> {
         Ok(self.read_frame(None,Some(field))?.0.is_some())
     }
@@ -145,6 +193,14 @@ impl Capture {
             frame.Close()?;
             frame = newer;
             skipped = true;
+        }
+        if field.is_some() {
+            let time=frame.SystemRelativeTime().map_or(0,|t|t.Duration);
+            let Some(refresh)=self.fence.select(time) else {
+                frame.Close()?;
+                return Ok((None,false));
+            };
+            skipped |= refresh;
         }
         let size = frame.ContentSize()?;
         if size.Width <= 0 || size.Height <= 0 || i64::from(size.Width) * i64::from(size.Height) > 16777216 {
@@ -201,7 +257,9 @@ impl Capture {
                 D3D11_BOX { left: l as _, top: t as _, right: r as _, bottom: b as _, front: 0, back: 1 };
             self.ctx.CopySubresourceRegion(dst, 0, 0, 0, 0, &src, 0, Some(&region));
             let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+            let started=field.map(|_|std::time::Instant::now());
             self.ctx.Map(dst, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
+            if let Some(started)=started { self.map_us+=started.elapsed().as_micros(); }
             let pitch = map.RowPitch as usize;
             let bytes = std::slice::from_raw_parts(map.pData as *const u8, pitch * (b - t));
             let result = if field.is_some() {
