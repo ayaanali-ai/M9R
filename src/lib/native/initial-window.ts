@@ -1,4 +1,4 @@
-import {previewEditor} from "./preview-editor";
+import {editablePreviewField,previewEditor} from "./preview-editor";
 import type {StageAppWindowCandidate} from "./task-stage-apps";
 import { trackingHint } from "./eyes-receipt";
 import { redactSecrets } from "./inbox-core";
@@ -13,7 +13,7 @@ export function checkedPreview(handle:string,capture:import("./cua-stage-driver"
   const at=Date.parse(capture.capturedAt), now=Date.now();
   if(!Number.isFinite(at)||at<started||at>now||now-at>2000) throw Error("Window observation is stale.");
   // Only geometry, never field labels or values. A partial tree cannot prove uniqueness.
-  const edits=capture.controlsTruncated?[]:capture.controls?.filter(c=>c.role==="edit")??[];
+  const edits=capture.controlsTruncated?[]:capture.controls?.filter(editablePreviewField)??[];
   const r0=edits.length===1?edits[0]?.rect:undefined;
   const editBounds=r0 && r0.x>=0 && r0.y>=0 && r0.width>0 && r0.height>0 &&
     r0.x+r0.width<=capture.width && r0.y+r0.height<=capture.height
@@ -106,7 +106,7 @@ export function initialWindowCapture(deps:{
     const capture=(result as {capture?:import("./cua-stage-driver").CuaStageCapture})?.capture;
     await check();
     const preview:WindowPreview=checkedPreview(handle,capture,started);
-    const field=preview.editBounds && capture?.controls?.find(c=>c.role==="edit");
+    const field=preview.editBounds && capture?.controls?.find(editablePreviewField);
     const window=deps.binding(token,id,handle);
     if(field && window && deps.foreground)preview.elementId=previewEditor(field,window,deps.foreground);
     return preview;

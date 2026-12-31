@@ -3821,8 +3821,9 @@ test("preview binds a live editor by runtime identity without exporting field na
   await registerStage(root);
   const field={role:"edit",label:"Private field",className:"Edit",automationId:"editor",runtimeId:[42,1],enabled:true,
     actions:["set_value"],frame:{x:120,y:58,w:120,h:30}};
+  const address={...field,className:"OmniboxViewViews",runtimeId:[10,20],label:"Address",frame:{x:110,y:51,w:100,h:7}};
   const driver=createCuaStageDriver({stage:stageDependencies(root),loadSdk:async()=>makeSdk({testRoot:root,calls:[],
-    state:{elementsComplete:true,elements:[field]}}) as never});
+    state:{elementsComplete:true,elements:[address,field]}}) as never});
   const foreground=new Foreground();
   const win={pid:4321,windowId:String(windowId),title:"Editor",bounds:[100,50,600,400]};
   const update=(key:string,pid=4321)=>foreground.update({window:{...win,pid},controls:[
