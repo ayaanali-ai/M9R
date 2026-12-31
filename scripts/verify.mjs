@@ -12,6 +12,37 @@ const inventory = () => git("ls-files","-z","--cached","--others","--exclude-sta
 const approved = new Set(JSON.parse(readFileSync(new URL("./test-files.json",import.meta.url),"utf8")).map(name=>"scripts/"+name));
 const isTest = name => approved.has(name);
 
+// Exact library cases only. The same Rust module also contains interactive probes.
+export function trackingCases(files) {
+  if(!files.some(f=>/^native-input-host\/src\/(eyes_capture|marker_frame|moving_marker|marker_scale)\.rs$/.test(f)))return [];
+  const marker="eyes::browser::runner::marker::";
+  return [
+    "eyes::capture::tracking_readback_only_copies_dirty_playfield_rows",
+    "eyes::capture::pre_input_frames_cannot_supply_a_new_target_or_leave_dirty_pixels_behind",
+    "eyes::capture::readback_age_uses_microseconds_and_ignores_unavailable_clocks",
+    marker+"frame::outer_window_request_tracks_only_visible_pixels",
+    marker+"frame::capture_points_exclude_invisible_resize_borders",
+    marker+"scale::new_antialiased_outline_on_clear_field_matches_before_full_scale",
+    marker+"transition_frames_never_dispatch_or_replace_the_original_marker",
+    marker+"animated_outline_keeps_identity_across_scale_and_subpixel_shifts",
+  ];
+}
+
+function quickTracking(files){
+  const names=trackingCases(files);
+  if(!names.length)return;
+  if(process.platform!=="win32")throw Error("Native capture feedback requires Windows");
+  const result=spawnSync("cargo",["test","--offline","--locked","--manifest-path","native-input-host/Cargo.toml",
+    "--lib","--","--exact","--test-threads=1",...names],{encoding:"utf8",windowsHide:true});
+  const output=result.stdout??"";
+  const lines=new Set(output.split(/\r?\n/));
+  if(result.status!==0 || !names.every(n=>lines.has("test "+n+" ... ok"))){
+    console.error(result.error?.message??result.stderr,output);
+    throw Error("Native tracking feedback failed or a required case did not run");
+  }
+  console.log(output);
+}
+
 // Independent Chrome score and one isolated renderer trace, never task self-report.
 export function assessRound(score, events) {
   const m=/^30 hits 0 misses (\d+)ms (\d+)$/.exec(score);
@@ -86,6 +117,7 @@ if (resolve(process.argv[1]??"")===fileURLToPath(import.meta.url)) {
   else if (!tests && quick) {
     const edited = code.filter(f=>isTest(f) && existsSync(f));
     console.log("Broad change. Quick feedback only. Run npm run verify for full development checks.");
+    quickTracking(code);
     if (edited.length) run("tests",["--import","./scripts/register-alias.mjs","--test","--test-concurrency=1",...edited],true);
   }
   else if (!tests) {

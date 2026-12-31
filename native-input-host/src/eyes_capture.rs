@@ -1,6 +1,33 @@
 use super::*;
 
 #[derive(Default)]
+pub(super) struct Readback {
+    pub map_us:u128,
+    pub patch_us:u128,
+    pub age_samples:u64,
+    pub age_total_us:u64,
+    pub max_age_us:u64,
+}
+impl Readback {
+    fn observe_age(&mut self, captured:i64, now:i64) {
+        if captured<=0 || now<captured {return;}
+        let age=(now-captured) as u64/10;
+        self.age_samples+=1;
+        self.age_total_us+=age;
+        self.max_age_us=self.max_age_us.max(age);
+    }
+}
+
+#[test]
+fn readback_age_uses_microseconds_and_ignores_unavailable_clocks() {
+    let mut stats=Readback::default();
+    for stamp in [0,-1,100_001,90_000,80_000] {
+        stats.observe_age(stamp,100_000);
+    }
+    assert_eq!((stats.age_samples,stats.age_total_us,stats.max_age_us),(2,3000,2000));
+}
+
+#[derive(Default)]
 struct FrameFence {
     after:i64,
     discarded:usize,
@@ -89,7 +116,7 @@ pub(super) struct Capture {
     reports: bool,
     token: i64,
     fence:FrameFence,
-    map_us:u128,
+    readback:Readback,
 }
 impl Drop for Capture {
     fn drop(&mut self) {
@@ -147,7 +174,7 @@ impl Capture {
             reports,
             token,
             fence:FrameFence::default(),
-            map_us:0,
+            readback:Readback::default(),
         })
     }
     pub(super) fn matches(&self, [x, y, w, h, color]: Watch) -> bool {
@@ -164,6 +191,9 @@ impl Capture {
     // Only used on a dedicated, fixed-region marker stream. All other
     // consumers need the full cache and exact per-pixel dirty bounds.
     pub(super) fn before_input(&mut self) {
+        self.fence.after=Self::relative_time();
+    }
+    fn relative_time()->i64 {
         // WGC SystemRelativeTime uses QPC converted to 100 ns units.
         #[link(name="kernel32")]
         extern "system" {
@@ -172,11 +202,11 @@ impl Capture {
         }
         let (mut tick,mut hz)=(0,0);
         // SAFETY: each pointer refers to a writable LARGE_INTEGER for the call.
-        self.fence.after=if unsafe { QueryPerformanceFrequency(&mut hz)!=0 && QueryPerformanceCounter(&mut tick)!=0 } && hz>0 {
+        if unsafe { QueryPerformanceFrequency(&mut hz)!=0 && QueryPerformanceCounter(&mut tick)!=0 } && hz>0 {
             (tick as i128 * 10_000_000 / hz as i128) as i64
-        } else {0};
+        } else {0}
     }
-    pub(super) fn tracking_stats(&self)->(usize,u128){(self.fence.discarded,self.map_us)}
+    pub(super) fn tracking_stats(&self)->(usize,&Readback){(self.fence.discarded,&self.readback)}
     pub(super) fn read_tracking(&mut self, field:[usize;4]) -> WinResult<bool> {
         Ok(self.read_frame(None,Some(field))?.0.is_some())
     }
@@ -194,6 +224,7 @@ impl Capture {
             frame = newer;
             skipped = true;
         }
+        let mut captured=0;
         if field.is_some() {
             let time=frame.SystemRelativeTime().map_or(0,|t|t.Duration);
             let Some(refresh)=self.fence.select(time) else {
@@ -201,6 +232,7 @@ impl Capture {
                 return Ok((None,false));
             };
             skipped |= refresh;
+            captured=time;
         }
         let size = frame.ContentSize()?;
         if size.Width <= 0 || size.Height <= 0 || i64::from(size.Width) * i64::from(size.Height) > 16777216 {
@@ -255,15 +287,19 @@ impl Capture {
             let dst = self.staging.as_ref().unwrap();
             let region =
                 D3D11_BOX { left: l as _, top: t as _, right: r as _, bottom: b as _, front: 0, back: 1 };
+            if captured>0 {self.readback.observe_age(captured,Self::relative_time());}
             self.ctx.CopySubresourceRegion(dst, 0, 0, 0, 0, &src, 0, Some(&region));
             let mut map = D3D11_MAPPED_SUBRESOURCE::default();
             let started=field.map(|_|std::time::Instant::now());
             self.ctx.Map(dst, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
-            if let Some(started)=started { self.map_us+=started.elapsed().as_micros(); }
+            if let Some(started)=started { self.readback.map_us+=started.elapsed().as_micros(); }
             let pitch = map.RowPitch as usize;
             let bytes = std::slice::from_raw_parts(map.pData as *const u8, pitch * (b - t));
             let result = if field.is_some() {
-                (tracking_patch(&mut self.cached,bytes,pitch,w,h,area).then_some([l,t,r-l,b-t]),false)
+                let patch=std::time::Instant::now();
+                let changed=tracking_patch(&mut self.cached,bytes,pitch,w,h,area);
+                self.readback.patch_us+=patch.elapsed().as_micros();
+                (changed.then_some([l,t,r-l,b-t]),false)
             } else { patch(&mut self.cached, bytes, pitch, w, h, area, watch) };
             self.ctx.Unmap(dst, 0);
             frame.Close()?;
