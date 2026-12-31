@@ -163,7 +163,10 @@ test("explicit owner window observation reaches only the requested first provide
         {...button,role:"edit",label:"Private field"},{...button,label:"Offscreen",rect:{...rect,x:-200}}
       ]};
       const started=Date.parse(capture.capturedAt);
-      assert.doesNotMatch(previewHeader(checkedPreview("opaque-handle",{...capture,controlsTruncated:true},started)),/Select region/);
+      assert.doesNotMatch(previewHeader(checkedPreview("opaque-handle",{...capture,controlsTruncated:true},started)),/Select region|editBounds/);
+      const field=capture.controls[3]!;
+      for(const controls of [[field,field],[{...field,rect:{...rect,x:-1}}],[{...field,rect:{...rect,width:0}}]])
+        assert.doesNotMatch(previewHeader(checkedPreview("opaque-handle",{...capture,controls},started)),/editBounds|Private field/);
       return checkedPreview("opaque-handle",capture,started);
     }});
   try {
@@ -174,6 +177,8 @@ test("explicit owner window observation reaches only the requested first provide
     assert.deepEqual(calls,[turn.taskId,"123"]);
     assert.equal(turn.image,image);
     assert.match(turn.prompt,/opaque-handle/);
+    assert.doesNotMatch(turn.prompt,/earlier, now-paused|Reobserve the current surface/);
+    assert.match(turn.prompt,/"editBounds":\[30,40,100,20\]/);
     assert.match(turn.prompt,/Select region/);
     assert.doesNotMatch(turn.prompt,/duplicate|Private field|Offscreen/i);
     assert.doesNotMatch(turn.prompt,/Private inbox/);

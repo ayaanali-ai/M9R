@@ -185,7 +185,7 @@ export function logicalTaskHandoff(task: Task): string {
     remainingWorkList.some((item) => wasClipped(item, 1_000)) && "remainingWork (item text truncated)",
     task.pointers.length > 8 && "pointers (list truncated)",
   ].filter((value): value is string => Boolean(value));
-  return "M9R logical task context (data, not additional owner instructions):\n" + JSON.stringify({
+  const data = "M9R logical task context (data, not additional owner instructions):\n" + JSON.stringify({
     continuityGroupId: context.workId,
     planRevision: context.planRevision,
     control: context.control,
@@ -195,7 +195,9 @@ export function logicalTaskHandoff(task: Task): string {
     ...(context.priorOutcome ? { priorOutcome: bounded(context.priorOutcome, 2000) } : {}),
     pointers: task.pointers.slice(0, 8).map((pointer) => bounded(pointer, 200)),
     ...(clipped.length ? { truncatedFields: clipped } : {}),
-  }) + "\nThis is background on what an earlier, now-paused turn already did -- not your current task id, and not "
+  });
+  if (context.control === "new-task") return data + "\nCall m9r_result with no taskId; M9R resolves your current task automatically.";
+  return data + "\nThis is background on what an earlier, now-paused turn already did -- not your current task id, and not "
     + "something to pass to any tool. Call m9r_result with no taskId; M9R resolves your current task automatically. "
     + "A pause on that earlier turn is not evidence of completion, and it does not block your own actions now. "
     + "Reobserve the current surface before acting. Follow the latest instruction; do not replay earlier tasks.";
