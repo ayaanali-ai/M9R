@@ -967,7 +967,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
     try {
       emitState(profile);
       const selection=kind==="owner" && !voice && storedTask?.from==="you" && storedTask.origin==="human_typed"
-        && !isWorkflowStep(storedTask) ? windowSelection(storedTask.goal) : undefined;
+        && !isWorkflowStep(storedTask) ? windowSelection(storedTask.goal,profile.handle) : undefined;
       if(kind==="owner"&&!selection&&storedTask&&!isWorkflowStep(storedTask)&&deps.routine&&deps.store.recordTaskResult){
         const current=()=>!fenced.has(taskId)&&active.get(profile.connectionId)===running&&!closed;
         const local=await deps.routine({taskId,token:context.token,handle:profile.handle,sessionId:context.sessionId,goal:storedTask.goal,current,

@@ -146,15 +146,17 @@ test("explicit owner window observation reaches only the requested first provide
   const root=mkdtempSync(join(tmpdir(),"m9r-window-")),store=createLocalStore(root);
   let gated:ReturnType<typeof gatedConnection>|undefined;
   const image="data:image/png;base64,iVBORw0KGgo=";
+  const ui=createWebUiBridge();
   const calls:string[]=[];
   const owner=createManagedProviderOwner({agents:[{handle:"codex",provider:"codex",folder:root}],storeRoot:root,
-    repoRoot:root,brokerPort:0,store,env:{},createConnection:p=>(gated=gatedConnection(p)).connection,
+    repoRoot:root,brokerPort:0,store,env:{},onEvent:ui.onSessionEvent,createConnection:p=>(gated=gatedConnection(p)).connection,
     initialWindow:async (_token:string,id:string,selection:{windowId:string})=>{
       calls.push(id,selection.windowId);
       return {image,appWindowHandle:"opaque-handle",width:800,height:600};
     }});
   try {
-    await owner.deliver("codex",'/view chrome 123 "Notes" Inspect the window');
+    ui.attachSessions(owner);
+    ui.handleExtensionMessage({type:"ui-command",text:'@codex /view chrome 123 "Notes" Inspect the window',context:{},requestId:"view-typed"});
     await waitForOwnerTurn(()=>gated?.sent.length===1);
     const turn=gated!.sent[0]!;
     assert.deepEqual(calls,[turn.taskId,"123"]);

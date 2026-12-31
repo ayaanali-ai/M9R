@@ -17,7 +17,9 @@ export type WindowSelection = {appId:string;windowId:string;windowTitle:string};
 export type WindowPreview = {image:string;appWindowHandle:string;width:number;height:number};
 export type InitialWindow = (token:string,id:string,selection:WindowSelection)=>Promise<WindowPreview>;
 
-export function windowSelection(goal:string):WindowSelection|undefined {
+export function windowSelection(goal:string,handle:string):WindowSelection|undefined {
+  const prefix="@"+handle+" ";
+  if(goal.slice(0,prefix.length).toLowerCase()===prefix.toLowerCase())goal=goal.slice(prefix.length).trimStart();
   if (!/^\/view(?:\s|$)/.test(goal)) return;
   const match=/^\/view ([a-zA-Z0-9_-]{1,48}) ([1-9]\d{0,18}) "([^"\r\n]{1,160})" +\S/.exec(goal);
   if (!match || !match[3]!.trim()) throw Error('Use /view app HWND "title prefix" followed by a task.');
