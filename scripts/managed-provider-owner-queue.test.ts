@@ -177,6 +177,7 @@ test("explicit owner window observation reaches only the requested first provide
     assert.deepEqual(calls,[turn.taskId,"123"]);
     assert.equal(turn.image,image);
     assert.match(turn.prompt,/opaque-handle/);
+    assert.equal(turn.prompt.split("Inspect the window").length-1,1);
     assert.doesNotMatch(turn.prompt,/earlier, now-paused|Reobserve the current surface/);
     assert.match(turn.prompt,/"editBounds":\[30,40,100,20\]/);
     assert.match(turn.prompt,/Select region/);

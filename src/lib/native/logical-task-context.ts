@@ -168,10 +168,12 @@ export function ownerBroadcastProgress(task: Task, tasks: readonly Task[]): { id
 }
 
 /** Bounded facts for a cold provider turn; old task text is context, never queued work. */
-export function logicalTaskHandoff(task: Task): string {
+export function logicalTaskHandoff(task: Task, appendedInstruction?: string): string {
   const context = task.logicalContext;
   if (!context) return "";
-  const remainingWorkList = context.remainingWork ?? [context.latestInstruction];
+  const echoed = context.control==="new-task" && context.latestInstruction===appendedInstruction
+    && context.originalObjective===appendedInstruction && context.remainingWork===undefined;
+  const remainingWorkList = echoed ? [] : context.remainingWork ?? [context.latestInstruction];
   // Clipping objective/instruction/outcome/pointers text or the remaining-work
   // list down silently dropped later requirements, URLs, and constraints with
   // no trace that anything was cut. Surface it explicitly instead, so the
@@ -189,9 +191,11 @@ export function logicalTaskHandoff(task: Task): string {
     continuityGroupId: context.workId,
     planRevision: context.planRevision,
     control: context.control,
-    originalObjective: bounded(context.originalObjective, 2000),
-    latestInstruction: bounded(context.latestInstruction, 4000),
-    remainingWork: remainingWorkList.slice(0, 32).map((item) => bounded(item, 1_000)),
+    ...(echoed ? {} : {
+      originalObjective: bounded(context.originalObjective, 2000),
+      latestInstruction: bounded(context.latestInstruction, 4000),
+      remainingWork: remainingWorkList.slice(0, 32).map((item) => bounded(item, 1_000)),
+    }),
     ...(context.priorOutcome ? { priorOutcome: bounded(context.priorOutcome, 2000) } : {}),
     pointers: task.pointers.slice(0, 8).map((pointer) => bounded(pointer, 200)),
     ...(clipped.length ? { truncatedFields: clipped } : {}),

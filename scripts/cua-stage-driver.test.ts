@@ -3814,3 +3814,37 @@ test("Cut7 tiled Notepad document survives a lost rooted path with the same Runt
     assert.equal(nativeFixture(root).calls.filter(c=>c.action==="setValue").length,1);
   }finally{await driver.shutdown();}
 }));
+
+test("preview binds a live editor by runtime identity without exporting field names",async()=>withRoot(async root=>{
+  const {Foreground}=await import("../src/lib/native/live-foreground");
+  const {initialWindowCapture,previewHeader}=await import("../src/lib/native/initial-window");
+  await registerStage(root);
+  const field={role:"edit",label:"Private field",className:"Edit",automationId:"editor",runtimeId:[42,1],enabled:true,
+    actions:["set_value"],frame:{x:120,y:58,w:120,h:30}};
+  const driver=createCuaStageDriver({stage:stageDependencies(root),loadSdk:async()=>makeSdk({testRoot:root,calls:[],
+    state:{elementsComplete:true,elements:[field]}}) as never});
+  const foreground=new Foreground();
+  const win={pid:4321,windowId:String(windowId),title:"Editor",bounds:[100,50,600,400]};
+  const update=(key:string,pid=4321)=>foreground.update({window:{...win,pid},controls:[
+    {key,name:field.label,role:"edit",rect:{x:120,y:58,width:120,height:30},focus:true}]});
+  const deps={foreground,windows:async()=>[win],binding:()=>win,
+    select:async()=>({appWindowHandle:"handle",operationReceipt:{status:"applied"}}),
+    capture:async()=>({capture:{...await driver.capture("stage"),popupCaptureStatus:"complete",ownedPopups:[],dataUrl:"data:image/png;base64,iVBORw0KGgo="}})};
+  const preview=async()=>previewHeader(await initialWindowCapture(deps)("token","T1",{appId:"editor",windowTitle:"Editor",exact:true}));
+  try{
+    update("[42,1]");
+    const first=await preview();
+    assert.doesNotMatch(first,/Private field/);
+    const id=foreground.snapshot().controls[0]!.id;
+    assert.ok(first.includes('"elementId":'+id),first);
+    update("[42,2]");
+    assert.doesNotMatch(await preview(),/elementId/);
+    await assert.rejects(foreground.resolve(id,win,true,async()=>{}));
+    update("fallback-key");
+    assert.doesNotMatch(await preview(),/elementId/);
+    update("[42,1]",777);
+    assert.doesNotMatch(await preview(),/elementId/);
+    update("[42,1]");
+    assert.match(await preview(),/elementId/);
+  }finally{await driver.shutdown();}
+}));

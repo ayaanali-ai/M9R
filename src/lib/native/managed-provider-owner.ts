@@ -576,7 +576,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
     // provider generation is known.  Keeping them out of this per-turn
     // string prevents the internal M9R transport preface and the same room
     // memory from appearing as a fresh visible user message every turn.
-    return (task ? logicalTaskHandoff(task) + "\n\n" : "")
+    return (task ? logicalTaskHandoff(task,text) + "\n\n" : "")
       + (workflow?.execution === "ordered"
         ? "M9R is running this shared request in order. You are " + profile.handle
           + `. You are assignment ${Math.max(1, workflowBranchIndex + 1)} of ${workflowSteps.length}. Carry out the contribution the owner assigned to you by name. If the owner did not divide the steps explicitly, perform the next distinct contribution needed after the verified prior outcomes below. Do only your own step; when it is done, report it with m9r_result and M9R hands off to the next teammate automatically, so do not message teammates to hand off yourself. Reopen or observe the same existing resource when the owner requires it. `

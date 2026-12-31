@@ -2490,7 +2490,7 @@ export function createTaskDesktopStageService(input: {
     revision:(window,surface)=>[observedSurfaceRevisions.get(window.stageName)?.get(surface),observedSurfaceMutationRevisions.get(window.stageName)?.get(surface)],
     approve:request=>input.approvals?.()?.requestApproval(request)??Promise.resolve(false),
   }):undefined;
-  const initialWindow=initialWindowCapture({
+  const initialWindow=initialWindowCapture({foreground:input.eyes?.foreground,
     select:(token,id,s)=>launch(token,id,s.appId,"owner-preview",randomUUID(),{selectExisting:true,unique:true,windowTitle:s.windowTitle,pinnedId:s.windowId}),
     windows:()=>manager.listVisibleWindows(),
     binding:(token,id,handle)=>attachmentForIdentity(handle,authorize(token,id,"owner-preview").identity),

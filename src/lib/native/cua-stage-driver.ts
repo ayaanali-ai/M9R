@@ -1,3 +1,4 @@
+import {indexPreviewControl} from "./preview-editor";
 import { editorReadback, unchangedEditor, confirmSubmission, searchEditor } from "./editor-readback";
 import { followCaret } from "./caret-presentation";
 import { freeSpawnSlot, readNotchEdge, spawnPoint, type CursorEmergence } from "./cursor-notch-spawn";
@@ -2138,8 +2139,8 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
           const bottom = Math.min(image.height, (element.rect.y + element.rect.height - bounds.y) * image.height / bounds.height);
           if (element.enabled === false || ![left, top, right, bottom].every(Number.isFinite) || right <= left || bottom <= top) return [];
           const label = normalizeAccessibleLabel(element.label);
-          return [{ ...(label ? { label } : {}), ...(element.role ? { role: element.role } : {}),
-            rect: { x: left, y: top, width: right - left, height: bottom - top } }];
+          return [indexPreviewControl({ ...(label ? { label } : {}), ...(element.role ? { role: element.role } : {}),
+            rect: { x: left, y: top, width: right - left, height: bottom - top } },element)];
         });
         controlsTruncated = observed.structure.truncated;
       }
