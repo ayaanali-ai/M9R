@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {checkedPreview,previewHeader} from "../src/lib/native/initial-window";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
@@ -155,7 +156,15 @@ test("explicit owner window observation reaches only the requested first provide
     initialWindow:async (_token,id,selection)=>{
       assert.ok(selection.windowId);
       calls.push(id,selection.windowId);
-      return {image,appWindowHandle:"opaque-handle",width:800,height:600};
+      const rect={x:30,y:40,width:100,height:20};
+      const button={role:"button",label:"Select region",rect};
+      const capture={dataUrl:image,width:800,height:600,capturedAt:new Date().toISOString(),controls:[
+        button,{...button,label:"Duplicate"},{...button,label:"duplicate"},
+        {...button,role:"edit",label:"Private field"},{...button,label:"Offscreen",rect:{...rect,x:-200}}
+      ]};
+      const started=Date.parse(capture.capturedAt);
+      assert.doesNotMatch(previewHeader(checkedPreview("opaque-handle",{...capture,controlsTruncated:true},started)),/Select region/);
+      return checkedPreview("opaque-handle",capture,started);
     }});
   try {
     ui.attachSessions(owner);
@@ -165,6 +174,8 @@ test("explicit owner window observation reaches only the requested first provide
     assert.deepEqual(calls,[turn.taskId,"123"]);
     assert.equal(turn.image,image);
     assert.match(turn.prompt,/opaque-handle/);
+    assert.match(turn.prompt,/Select region/);
+    assert.doesNotMatch(turn.prompt,/duplicate|Private field|Offscreen/i);
     assert.doesNotMatch(turn.prompt,/Private inbox/);
     assert.match(turn.prompt,/Codex planner/);
     assert.ok(!turn.prompt.includes(image));
