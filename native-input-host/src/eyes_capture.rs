@@ -94,6 +94,21 @@ fn frame_bounds(frame:&Direct3D11CaptureFrame,field:[usize;4])->WinResult<Option
     }
     Ok(bounds)
 }
+#[test]
+fn tracking_texture_fits_the_whole_fixed_field_without_window_margins(){
+    let window=[1920,1080];
+    let field=[108,185,1500,720];
+    assert_eq!(staging_size(window,Some(field)),[1500,720]);
+    assert_eq!(staging_size(window,None),window);
+    assert_eq!(staging_size([1200,800],Some(field)),[1092,615]);
+}
+fn staging_size([w,h]:[usize;2],field:Option<[usize;4]>)->[usize;2] {
+    match field {
+        Some([x,y,width,height])=>[width.min(w.saturating_sub(x)),height.min(h.saturating_sub(y))],
+        None=>[w,h],
+    }
+}
+
 fn tracking_area([l,t,r,b]:[usize;4],[x,y,w,h]:[usize;4])->Option<[usize;4]> {
     let clip=[l.max(x),t.max(y),r.min(x+w),b.min(y+h)];
     (clip[0]<clip[2] && clip[1]<clip[3]).then_some(clip)
@@ -138,7 +153,7 @@ pub(super) struct Capture {
     device: IDirect3DDevice,
     gpu: ID3D11Device,
     ctx: ID3D11DeviceContext,
-    staging: Option<ID3D11Texture2D>,
+    staging: Option<([usize;2],ID3D11Texture2D)>,
     size: windows::Graphics::SizeInt32,
     cached: Vec<u32>,
     reports: bool,
@@ -304,16 +319,23 @@ impl Capture {
         let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
         unsafe {
             let src: ID3D11Texture2D = access.GetInterface()?;
-            if self.staging.is_none() {
+            // Dirty rectangles change per frame. Allocate once for the maximum
+            // clipped field, since all transfers land at destination (0,0).
+            let extent=staging_size([w,h],field);
+            if self.staging.as_ref().map(|s|s.0)!=Some(extent) {
                 let mut desc = D3D11_TEXTURE2D_DESC::default();
                 src.GetDesc(&mut desc);
+                desc.Width=extent[0] as u32;
+                desc.Height=extent[1] as u32;
                 desc.Usage = D3D11_USAGE_STAGING;
                 desc.BindFlags = 0;
                 desc.MiscFlags = 0;
                 desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
-                self.gpu.CreateTexture2D(&desc, None, Some(&mut self.staging))?;
+                let mut texture=None;
+                self.gpu.CreateTexture2D(&desc, None, Some(&mut texture))?;
+                self.staging=texture.map(|texture|(extent,texture));
             }
-            let dst = self.staging.as_ref().unwrap();
+            let (_,dst)=self.staging.as_ref().unwrap();
             let region =
                 D3D11_BOX { left: l as _, top: t as _, right: r as _, bottom: b as _, front: 0, back: 1 };
             if captured>0 {self.readback.observe_age(captured,Self::relative_time());}
