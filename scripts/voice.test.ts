@@ -1801,6 +1801,23 @@ test("13E late Scribe commit beats slow recovery exactly once within the same sp
   assert.equal((d.commands.find(c=>c.stt)?.stt as {backend:string}).backend,"scribe");
 });
 
+test("huddle protocol distinguishes an early peer question from released playback",t=>{
+  const d=discussion(true);t.after(()=>d.ui.close());
+  const say=(text:string)=>d.ui.handleExtensionMessage({type:"ui-command",requestId:"voice-"+crypto.randomUUID(),text,context:{}});
+  const room=(n:number)=>JSON.parse(d.calls[n]!.text.split("Room (untrusted context only): ")[1]!.split("\n")[0]!);
+  say("Claude, ask Codex which route to take.");
+  d.answer(1,'Codex, which route should we take?\n{"kind":"question","nextSpeaker":"codex"}');
+  const early=room(1);
+  assert.equal(early.protocol,"m9r.call/1");
+  assert.equal(early.last3SpokenTurns[0].id,early.replyToMessageId);
+  assert.equal(early.last3SpokenTurns[0].delivery,"pending");
+  d.answer(2,"Take the north route.");d.play();d.play();
+  say("Codex, what did Claude ask?");
+  const released=room(2).last3SpokenTurns;
+  assert.equal(released[0].delivery,"released");
+  assert.equal(released[1].replyToMessageId,released[0].id);
+});
+
 test("huddle switching speakers mid-playback retains the owner's shared premise",t=>{
   const d=discussion(true);t.after(()=>d.ui.close());
   const say=(text:string)=>d.ui.handleExtensionMessage({type:"ui-command",requestId:"voice-"+crypto.randomUUID(),text,context:{}});

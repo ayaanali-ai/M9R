@@ -149,6 +149,8 @@ test("explicit owner window observation reaches only the requested first provide
   const ui=createWebUiBridge();
   const calls:string[]=[];
   const owner=createManagedProviderOwner({agents:[{handle:"codex",provider:"codex",folder:root}],storeRoot:root,
+    worldHeader:()=>"Other window [811]button:Private inbox",
+    roleHeader:()=>"Owner role assignments: Codex planner",
     repoRoot:root,brokerPort:0,store,env:{},onEvent:ui.onSessionEvent,createConnection:p=>(gated=gatedConnection(p)).connection,
     initialWindow:async (_token,id,selection)=>{
       assert.ok(selection.windowId);
@@ -163,12 +165,15 @@ test("explicit owner window observation reaches only the requested first provide
     assert.deepEqual(calls,[turn.taskId,"123"]);
     assert.equal(turn.image,image);
     assert.match(turn.prompt,/opaque-handle/);
+    assert.doesNotMatch(turn.prompt,/Private inbox/);
+    assert.match(turn.prompt,/Codex planner/);
     assert.ok(!turn.prompt.includes(image));
     gated!.release();
     await waitForOwnerTurn(()=>!owner.snapshot()[0]?.activeTaskId);
     await owner.deliver("codex",'Explain /view chrome 123 "Notes" without sharing');
     await waitForOwnerTurn(()=>gated?.sent.length===2);
     assert.equal(gated!.sent[1]!.image,undefined);
+    assert.match(gated!.sent[1]!.prompt,/Private inbox/);
     assert.equal(calls.length,2);
   } finally { gated?.release(); await owner.shutdown(); rmSync(root,{recursive:true,force:true}); }
 });

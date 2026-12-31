@@ -201,7 +201,12 @@ export function discussion(thread:Line[],owner:Line,participants:string[],roster
         (t.dialogue!.heard||t.id===playing||t.id===parent));
       const superseded=new Set(lines.map(t=>t.dialogue!.supersedesMessageId));
       const publicLines=lines.filter(t=>!superseded.has(t.id));
-      const view=(line:Line)=>({id:line.id,agent:line.agent,kind:line.dialogue!.kind,text:spoken(line.text).slice(0,line.dialogue!.heardChars)});
+      const view=(line:Line)=>{
+        const d=line.dialogue!;
+        return {id:line.id,agent:line.agent,kind:d.kind,text:spoken(line.text).slice(0,d.heardChars),
+          ...(huddle && line.agent!=="you" ? {replyToMessageId:d.replyToMessageId,
+            delivery:d.heardChars!==undefined?"partial":d.heard?"released":"pending"} : {})};
+      };
       const turns=publicLines.filter(t=>t.agent!=="you");
       const rows=ids.length?board?.(ids[0]!,participants):undefined;
       // Never combine separate assignments. The board already filters by audience.
@@ -210,7 +215,7 @@ export function discussion(thread:Line[],owner:Line,participants:string[],roster
       const topic=owners.slice(-4);
       const correction=owners.findLast(t=>t.dialogue?.kind==="correction" && current(t.id));
       if(correction && !topic.includes(correction))topic.unshift(correction);
-      return {conversationId,replyToMessageId:parent,supersedesMessageId,workspace,
+      return {...(huddle?{protocol:"m9r.call/1"}:{}),conversationId,replyToMessageId:parent,supersedesMessageId,workspace,
         topic:topic.map(view),
         openQuestions:turns.filter(t=>t.dialogue!.kind==="question"&&!lines.some(a=>a.dialogue!.replyToMessageId===t.id)).slice(-2).map(view),
         decisions:turns.filter(t=>["correction","decision","evidence","resolved"].includes(t.dialogue!.kind)).slice(-3).map(view),
