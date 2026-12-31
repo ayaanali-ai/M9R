@@ -22,6 +22,7 @@ export interface BrowserSpaceRecord {
 }
 
 export interface BrowserSpaceLedger {
+  bindVerified(input:Parameters<BrowserSpaceLedger["bind"]>[0],gone:(record:BrowserSpaceRecord)=>Promise<boolean>):Promise<BrowserSpaceRecord>;
   bind(input: Omit<BrowserSpaceRecord, "createdAt" | "updatedAt"> & { now?: Date }): BrowserSpaceRecord;
   get(spaceId: string): BrowserSpaceRecord | undefined;
   remove(spaceId: string): void;
@@ -67,7 +68,7 @@ function persist(path: string, records: Map<string, BrowserSpaceRecord>): void {
 
 export function createBrowserSpaceLedger(root: string, liveStages?: () => ReadonlySet<string>): BrowserSpaceLedger {
   const path = join(root, FILE_NAME);
-  const records = new Map<string, BrowserSpaceRecord>();
+  let records = new Map<string, BrowserSpaceRecord>();
   try {
     const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
     const values = parsed && typeof parsed === "object" && !Array.isArray(parsed)
@@ -76,8 +77,8 @@ export function createBrowserSpaceLedger(root: string, liveStages?: () => Readon
     if (Array.isArray(values)) for (const value of values.slice(-MAX_SPACES)) if (validRecord(value)) records.set(value.spaceId, value);
   } catch { /* first run or corrupt optional ledger: start empty, never guess */ }
 
-  return {
-    bind(input) {
+  type Binding=Parameters<BrowserSpaceLedger["bind"]>[0];
+  function bind(input:Binding,closed?:BrowserSpaceRecord) {
       const spaceId = normalized(input.spaceId, "Browser space id");
       const stageName = normalized(input.stageName, "Browser stage name");
       if (!Number.isSafeInteger(input.pid) || input.pid < 1) throw new Error("Browser space PID is invalid.");
@@ -90,17 +91,32 @@ export function createBrowserSpaceLedger(root: string, liveStages?: () => Readon
         ...(input.processGeneration ? { processGeneration: input.processGeneration } : {}),
         createdAt: previous?.createdAt ?? now.toISOString(), updatedAt: now.toISOString(),
       };
+      const next=new Map(records);
       if (!previous && records.size >= MAX_SPACES) {
         const live = liveStages?.();
         const stale = live && [...records.values()]
-          .filter(r => r.spaceId === `space-${r.stageName}` && !live.has(r.stageName))
+          .filter(r => r.spaceId === `space-${r.stageName}` && (!live.has(r.stageName) || r===closed))
           .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt))[0];
         if (!stale) throw new Error("The browser space ledger is full; close an old space before creating another.");
-        records.delete(stale.spaceId);
+        next.delete(stale.spaceId);
       }
-      records.set(spaceId, record);
-      persist(path, records);
+      next.set(spaceId,record);
+      persist(path,next);
+      records=next;
       return record;
+  }
+  return {
+    bind:input=>bind(input),
+    async bindVerified(input,gone) {
+      if(records.size<MAX_SPACES || records.has(input.spaceId))return bind(input);
+      const live=liveStages?.();
+      const automatic=[...records.values()].filter(r=>r.spaceId===`space-${r.stageName}`);
+      if(live && automatic.every(r=>live.has(r.stageName))){
+        for(const old of automatic.sort((a,b)=>a.updatedAt.localeCompare(b.updatedAt))){
+          if(await gone(old) && records.get(old.spaceId)===old)return bind(input,old);
+        }
+      }
+      return bind(input);
     },
     get(spaceId) { return records.get(spaceId); },
     remove(spaceId) { if (records.delete(spaceId)) persist(path, records); },

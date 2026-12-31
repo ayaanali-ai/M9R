@@ -377,12 +377,12 @@ export function createTaskDesktopStageService(input: {
     });
   } });
   const browserSpaces: BrowserSpaceLedger = createBrowserSpaceLedger(root, () => new Set(manager.list().map(stage => stage.name)));
-  function bindBrowserSpace(stageName: string, executable: string, pid: number, windowId: string): void {
+  async function bindBrowserSpace(stageName: string, executable: string, pid: number, windowId: string): Promise<void> {
     const browser = stageBrowserKind(executable);
     if (!browser) return;
     // A space is a durable logical label for one exact owner-profile HWND;
     // it never selects a different window on recovery.
-    browserSpaces.bind({ spaceId: `space-${stageName}`, stageName, browser, pid, windowId });
+    await browserSpaces.bindVerified({ spaceId: `space-${stageName}`, stageName, browser, pid, windowId },isWindowGone);
   }
   const bundledHost = join(dirname(process.execPath), "m9r-native-input-host.exe");
   // A window host like explorer.exe or chrome.exe outlives any one task, so a dead-process
@@ -1793,7 +1793,9 @@ export function createTaskDesktopStageService(input: {
           const existing = ownedApps.get(stage.name);
           ownedApps.set(stage.name, { taskId, appId, pid: target.pid, windowId: target.windowId,
             ownsProcess: existing?.ownsProcess ?? false, ...(existing?.process ? { process: existing.process } : {}) });
-          bindBrowserSpace(stage.name, executable, target.pid, target.windowId);
+          await bindBrowserSpace(stage.name, executable, target.pid, target.windowId);
+          signal.throwIfAborted();
+          authorize(token,taskId,mode);
           if (options.launched) ownerWorkPolicy.carryLaunchGrant(appId, target.pid, target.windowId);
           if (mode === "owner-preview") await driver.focusWindow(stage.name, identity, { captureAfter: false });
           return finishLaunch({ name: stage.name, taskId, appId, running: true, reused: !options.launched, view: "app",
