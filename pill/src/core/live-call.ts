@@ -441,7 +441,7 @@ class Call {
       if(this.cloud?.voices && !this.recognition){
           this.recognition=scribe(this.token,()=>{
             if(live===this && this.speaking && !this.muted)void this.control({prep:true}).catch(()=>{});
-          });
+          },this.members);
           this.frames.forEach(frame=>this.recognition!.push(frame));
       }
       this.version++;clearTimeout(this.timer);this.timer=undefined;this.quiet=0;

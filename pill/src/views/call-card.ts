@@ -3,7 +3,7 @@ import {callCharacters,portraits} from "./call-characters";
 import {sizeNames,type Dock} from "./call-dock";
 import type {Presentation} from "./call-controls";
 
-const names:Record<string,string>={claude:"Claude",codex:"Codex",opencode:"OpenCode"};
+import {callNames as names} from "../core/call-names";
 const icon={
   speaker:"M3 9h3l5-4v14l-5-4H3z M14 9q2 3 0 6 M17 6q4 6 0 12 M20 3q5 9 0 18",
   quiet:"M3 9h3l5-4v14l-5-4H3z M16 10l5 5m0-5-5 5",

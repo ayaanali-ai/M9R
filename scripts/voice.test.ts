@@ -211,9 +211,11 @@ test("resumed speech maintains Scribe continuity, live huddle survives STT timeo
     sample(1);assert.ok(ws.closed);await tick();
     const mic=sockets.at(-1)!;
     assert.equal(mic.sent[0]?.message_type,"input_audio_chunk");
+    assert.equal(mic.sent[0]?.previous_text,"Participants: Claude.");
     for(let i=0;i<13;i++)sample(0);
     sample(1);
     assert.equal(mic.sent.at(-1)?.commit,false,"resumed audio was sent before the first commit returned");
+    assert.equal(mic.sent.filter(chunk=>"previous_text" in chunk).length,1);
     mic.emit({message_type:"committed_transcript",text:"Hello"});
     await tick();
     for(let i=0;i<13;i++)sample(0);
@@ -1461,12 +1463,13 @@ test("Flash streams PCM before final, ignores late chunks on barge-in and Scribe
     assert.deepEqual(pcm,[.5]);
     abort.abort();assert.ok(a.closed);a.emit({audio:"AEA="});await playing;
     assert.deepEqual(pcm,[.5]);
-    let prepared=0;const mic=scribe(token,()=>{prepared++;});
+    let prepared=0;const mic=scribe(token,()=>{prepared++;},["claude","private name","codex","claude"]);
     mic.push(new Float32Array(512).fill(.25));
     await tick();
     const s=sockets[1]!;
     assert.match(s.url,/scribe_v2_realtime/);
     assert.equal(s.sent[0]?.message_type,"input_audio_chunk");
+    assert.equal(s.sent[0]?.previous_text,"Participants: Claude, Codex.");
     assert.equal(Buffer.from(String(s.sent[0]?.audio_base_64),"base64").readInt16LE(),8191);
     s.emit({message_type:"partial_transcript",text:"wrong"});
     assert.equal(prepared,0);
@@ -1474,6 +1477,7 @@ test("Flash streams PCM before final, ignores late chunks on barge-in and Scribe
     assert.equal(prepared,1);
     const final=mic.finish();
     assert.equal(s.sent.at(-1)?.commit,true);
+    assert.equal(s.sent.at(-1)?.previous_text,undefined);
     s.emit({message_type:"committed_transcript",text:"Codex"});
     assert.equal(await final,"Codex");assert.ok(!s.closed);mic.close();assert.ok(s.closed);
     const fail=scribe(token);await tick();sockets[2]!.emit({message_type:"quota_exceeded"});

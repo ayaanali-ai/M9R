@@ -1,3 +1,4 @@
+import {callNames} from "./call-names";
 type Token=(kind:"tts_websocket"|"ttd_websocket"|"realtime_scribe")=>Promise<string>;
 const root="wss://api.elevenlabs.io/v1/";
 const encode=(x:Float32Array)=>btoa(String.fromCharCode(...new Uint8Array(
@@ -61,7 +62,10 @@ export async function streamVoice(token:Token,voice:string,text:string,signal:Ab
 }
 
 // One socket per VAD utterance. Keep local frames for Whisper until a final commit arrives.
-export function scribe(token:Token,prepare?:()=>void){
+export function scribe(token:Token,prepare?:()=>void,members:readonly string[]=[]){
+  // Recognition vocabulary only. Never send free-form aliases, history or task text.
+  const names=Object.keys(callNames).filter(id=>members.includes(id)).map(id=>callNames[id]);
+  let previous_text=names.length?"Participants: "+names.join(", ")+".":undefined;
   let socket:WebSocket|undefined,ready=false,closed=false,text="",reason="";
   const pending:string[]=[];
   let resolve:((text?:string)=>void)|undefined;
@@ -72,7 +76,8 @@ export function scribe(token:Token,prepare?:()=>void){
   let timer=setTimeout(()=>close("connect-timeout"),5000);
   function send(audio:string,commit=false){
     if(closed)return;
-    const data=JSON.stringify({message_type:"input_audio_chunk",audio_base_64:audio,sample_rate:16000,commit});
+    const data=JSON.stringify({message_type:"input_audio_chunk",audio_base_64:audio,sample_rate:16000,commit,previous_text:commit?undefined:previous_text});
+    previous_text=undefined;
     if(!ready)pending.push(data);
     else if(socket!.readyState>1)close("disconnected");
     else socket!.send(data);
