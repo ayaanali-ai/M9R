@@ -71,6 +71,29 @@ fn tracking_readback_only_copies_dirty_playfield_rows() {
     assert!(tracking_patch(&mut old,&bytes,12,5,5,area));
     assert_eq!(old.len(),25);
 }
+#[test]
+fn dirty_tracking_clips_before_union_and_keeps_drained_changes() {
+    let field=[20,20,60,60];
+    let bounds=|regions: &[[usize;4]]| dirty_bounds(regions.iter().copied(),field);
+    assert_eq!(bounds(&[[0,0,10,10],[90,90,100,100]]),None);
+    assert_eq!(bounds(&[[0,0,10,10],[25,25,30,30],[70,70,85,85]]),Some([25,25,80,80]));
+    assert_eq!(bounds(&[]),None);
+}
+fn dirty_bounds(regions:impl Iterator<Item=[usize;4]>,field:[usize;4])->Option<[usize;4]> {
+    regions.filter_map(|r|tracking_area(r,field))
+        .reduce(|a,b|[a[0].min(b[0]),a[1].min(b[1]),a[2].max(b[2]),a[3].max(b[3])])
+}
+fn frame_bounds(frame:&Direct3D11CaptureFrame,field:[usize;4])->WinResult<Option<[usize;4]>> {
+    let rects=frame.DirtyRegions()?;
+    let mut bounds=None;
+    for i in 0..rects.Size()? {
+        let r=rects.GetAt(i)?;
+        let area=[r.X.max(0) as usize,r.Y.max(0) as usize,
+            r.X.saturating_add(r.Width).max(0) as usize,r.Y.saturating_add(r.Height).max(0) as usize];
+        bounds=dirty_bounds(bounds.into_iter().chain([area]),field);
+    }
+    Ok(bounds)
+}
 fn tracking_area([l,t,r,b]:[usize;4],[x,y,w,h]:[usize;4])->Option<[usize;4]> {
     let clip=[l.max(x),t.max(y),r.min(x+w),b.min(y+h)];
     (clip[0]<clip[2] && clip[1]<clip[3]).then_some(clip)
@@ -217,12 +240,19 @@ impl Capture {
             Err(e) if e.code().0 == 0 => return Ok((None, false)),
             Err(e) => return Err(e),
         };
-        // Skipped frames invalidate dirty regions, but keep the previous pixels for comparison.
+        // ReportOnly supplies complete pixels in the newest frame. Keep the
+        // drained frame's damage too, or refresh fully if metadata is unavailable.
+        let mut drained = None;
         let mut skipped = false;
         if let Ok(newer) = self.pool.TryGetNextFrame() {
+            if let Some(field)=field.filter(|_|self.reports && !self.cached.is_empty()) {
+                if frame.ContentSize().ok()==Some(self.size) {
+                    drained=frame_bounds(&frame,field).ok();
+                }
+            }
             frame.Close()?;
             frame = newer;
-            skipped = true;
+            skipped = drained.is_none();
         }
         let mut captured=0;
         if field.is_some() {
@@ -249,18 +279,12 @@ impl Capture {
         let (w, h) = (size.Width as usize, size.Height as usize);
         let mut area = [0, 0, w, h];
         if self.reports && !skipped && !self.cached.is_empty() {
-            if let Ok(rects) = frame.DirtyRegions() {
-                let mut b = [w, h, 0, 0];
-                for r in rects {
-                    b[0] = b[0].min(r.X.max(0) as usize);
-                    b[1] = b[1].min(r.Y.max(0) as usize);
-                    b[2] = b[2].max((r.X + r.Width).max(0) as usize).min(w);
-                    b[3] = b[3].max((r.Y + r.Height).max(0) as usize).min(h);
-                }
-                if b[0] >= b[2] || b[1] >= b[3] {
+            let clip=field.unwrap_or(area);
+            if let Ok(current)=frame_bounds(&frame,clip) {
+                let Some(b)=dirty_bounds(drained.flatten().into_iter().chain(current),[0,0,w,h]) else {
                     frame.Close()?;
                     return Ok((None, false));
-                }
+                };
                 area = b;
             }
         }
