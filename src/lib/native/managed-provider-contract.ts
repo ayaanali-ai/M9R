@@ -64,6 +64,7 @@ export interface ManagedProviderTask {
   readonly cwd: string;
   readonly generation: number;
   readonly prompt: string;
+  readonly image?: string;
 }
 
 export interface ManagedProviderReady {

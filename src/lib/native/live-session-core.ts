@@ -140,7 +140,11 @@ export const encodeControlRequest = (requestId: string, request: Record<string, 
   `${JSON.stringify({ type: "control_request", request_id: requestId, request })}\n`;
 
 /** The line to write to stdin for one user message. */
-export const encodeUserMessage = (text: string): string => `${JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "text", text }] } })}\n`;
+export function encodeUserMessage(text:string,image?:string):string {
+  const content:unknown[]=[{type:"text",text}];
+  if(image) content.push({type:"image",source:{type:"base64",media_type:"image/png",data:image.slice("data:image/png;base64,".length)}});
+  return JSON.stringify({type:"user",message:{role:"user",content}})+"\n";
+}
 
 export interface LiveLaunchConfig {
   partialMessages?:boolean;
@@ -199,13 +203,13 @@ export interface LiveProcess {
 export interface LiveSession {
   readonly osPid?: number;
   /** Sends a message as the person: signed with the session marker so the agent knows it is genuine. */
-  send(text: string): void;
+  send(text: string,image?:string): void;
   /**
    * A real interruption. Text sent mid-turn is attached to the tool result in flight, and with page text in the
    * conversation the agent (rightly) treats it as page content and ignores it (measured 2026-09-24, marker or not). So this
    * ends the current turn first, then sends the message as a fresh, signed user turn.
    */
-  interrupt(text: string): void;
+  interrupt(text: string,image?:string): void;
   /** Ends the current turn without adding a replacement user message. */
   interruptCurrentTurn(): void;
   /** Sends one control request and resolves with its success payload; rejects on an error response, timeout, or exit. */
@@ -284,15 +288,15 @@ export function startLiveSession(options: {
   return {
     marker,
     osPid:child.pid,
-    send(text) {
+    send(text,image) {
       if (state.status === "exited") throw new Error("this live session has ended; start or resume one");
-      child.stdin.write(encodeUserMessage(signUserMessage(marker, text)));
+      child.stdin.write(encodeUserMessage(signUserMessage(marker, text),image));
       state = reduceLive(state, { kind: "sent" });
     },
-    interrupt(text) {
+    interrupt(text,image) {
       if (state.status === "exited") throw new Error("this live session has ended; start or resume one");
       child.stdin.write(encodeInterrupt(`m9r-int-${state.messagesSent + 1}`));
-      child.stdin.write(encodeUserMessage(signUserMessage(marker, text)));
+      child.stdin.write(encodeUserMessage(signUserMessage(marker, text),image));
       state = reduceLive(state, { kind: "interrupted" });
     },
     interruptCurrentTurn() {

@@ -6,24 +6,26 @@ import { fileURLToPath } from "node:url";
 import { assessRound } from "./verify.mjs";
 
 export function evaluate({agent,log,windows,calls,frames}) {
-  const sent=/^(\S+) Notch @(codex|claude) In disposable Chrome window (\S+) /i.exec(log);
+  const upfront=/^(\S+) Notch @(codex|claude) \/view chrome (\d+) "([^"]+)" /i.exec(log);
+  const sent=upfront??/^(\S+) Notch @(codex|claude) In disposable Chrome window (\S+) /i.exec(log);
   const receipt=/^(\S+) (T\d+) (\w+)/m.exec(log);
   const task=receipt?.[2];
   const fail=reason=>({agent,task,pass:false,reason});
   const opened=windows.find(w=>w.kind==="opened");
   const end=windows.find(w=>w.kind==="last-chrome");
-  if(!sent || sent[2].toLowerCase()!==agent || opened?.title?.split(" ")[0]!==sent[3]
+  if(!sent || sent[2].toLowerCase()!==agent || opened?.title?.split(" ")[0]!== (upfront?sent[4]:sent[3])
+    || (upfront && String(opened?.h)!==sent[3])
     || !receipt || receipt[3]!=="completed" || end?.ledger!==true) return fail("incomplete journey");
   const sentAt=Date.parse(sent[1]), done=Date.parse(receipt[1]);
   const own=calls.filter(c=>c.taskId===task && Date.parse(c.receivedAt)>=sentAt && Date.parse(c.receivedAt)<=done);
-  const [stage,program,result]=own;
-  if(own.length!==3 || stage.tool!=="m9r_stage_app" || program.tool!=="m9r_computer_program"
+  const [stage,program,result]=upfront?[null,...own]:own;
+  if((upfront?own.length!==2:own.length!==3 || stage.tool!=="m9r_stage_app") || program.tool!=="m9r_computer_program"
     || result.tool!=="m9r_result" || own.some(c=>c.outcome!=="ok")
     || program.markerRequested!==31 || program.markerSent!==31) return fail("unexpected tool path or click count");
   const score=/^30 hits 0 misses (\d+)ms (\d+)$/.exec(end.score);
   if(!score)return fail("missing perfect Chrome score");
   const start=Number(score[2]), finish=start+Number(score[1]);
-  const times=[opened.at,sentAt,Date.parse(stage.receivedAt),Date.parse(stage.respondedAt),
+  const times=[opened.at,sentAt,...(stage?[Date.parse(stage.receivedAt),Date.parse(stage.respondedAt)]:[]),
     Date.parse(program.receivedAt),start,finish,Date.parse(program.respondedAt),
     Date.parse(result.receivedAt),Date.parse(result.respondedAt),done,end.at];
   if(times.some((t,i)=>!Number.isSafeInteger(t) || (i && t<times[i-1]))) return fail("inconsistent clock or task");
@@ -33,7 +35,8 @@ export function evaluate({agent,log,windows,calls,frames}) {
   const proof=assessRound(end.score,trace);
   const p=program.markerProfile;
   return {agent,task,...proof,firstMs:start-sentAt,receiptMs:done-sentAt,
-    phasesMs:times.slice(2,6).map((t,i)=>t-times[i+1]),
+    ...(upfront?{requestToProgramMs:times[2]-sentAt,programToFirstMs:start-times[2]}:
+      {phasesMs:times.slice(2,6).map((t,i)=>t-times[i+1])}),
     ...(p && {capture:Object.fromEntries(["frames","staleFrames","readUs","mapUs","patchUs","ageSamples","ageTotalUs","maxAgeUs","detectUs","inputUs"]
       .filter(key=>Number.isSafeInteger(p[key])).map(key=>[key,p[key]]))})};
 }

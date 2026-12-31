@@ -63,6 +63,7 @@ interface CodexTurnTools {
 interface CodexPromptInput {
   session: AgentSessionHandle;
   text: string;
+  image?: string;
   onToolCall?: (call: { threadId: string; turnId: string; callId: string; name: string; args: unknown; signal: AbortSignal }) => Promise<{
     success: boolean;
     contentItems: Array<{ type: "inputText"; text: string } | { type: "inputImage"; imageUrl: string }>;
@@ -512,7 +513,8 @@ export class CodexAppServerAdapter implements InteractiveProviderAdapter {
       if (session.activeTurnId) void state.client.request("turn/interrupt", { threadId: session.threadId, turnId: session.activeTurnId }).catch(() => undefined);
     }, timeoutMs);
     timeoutHandle.unref?.();
-    const turnId = state.client.request("turn/start", { threadId: session.threadId, ...(session.model ? { model: session.model } : {}), effort: session.effort ?? null, input: [{ type: "text", text: input.text.slice(0, MAX_PROMPT_CHARS), text_elements: [] }] })
+    const turnId = state.client.request("turn/start", { threadId: session.threadId, ...(session.model ? { model: session.model } : {}), effort: session.effort ?? null,
+      input: [{ type: "text", text: input.text.slice(0, MAX_PROMPT_CHARS), text_elements: [] }, ...(input.image?[{type:"image",url:input.image}]:[])] })
       .then((response) => {
         const turnId = record(record(response)?.turn)?.id;
         if (typeof turnId !== "string" || session.queue !== queue) return undefined;

@@ -1,5 +1,6 @@
 import { annotationSchema, type Annotation } from "./workspace-annotations";
 import type { CursorEmergence } from "./cursor-notch-spawn";
+import { newStageIdentityWindows, initialWindowCapture } from "./initial-window";
 import { createHash, randomUUID } from "node:crypto";
 import {speechId,speechTiming} from "./latency-telemetry";
 import { isTeammateNote } from "./teammate-delegation";
@@ -38,7 +39,6 @@ import {
   stageAppLaunchCwd,
   stageBrowserKind,
   stageWindowMatchesApp,
-  type StageAppWindowCandidate,
   type StageAppLaunchSpec,
 } from "./task-stage-apps";
 import type { ChildProcess } from "node:child_process";
@@ -51,19 +51,7 @@ import { correlateStageTiming, currentStageCallId, observeBrokerOperationStore }
 import type { MultiplayerRuntime } from "./multiplayer-runtime";
 import type { VerifiedIdentity } from "./identity-core";
 
-/** Return only matching HWND identities that were absent before launch.
- * HWND values are recycled, so their owning process is part of this key. */
-export function newStageIdentityWindows(before: readonly StageAppWindowCandidate[],
-  after: readonly StageAppWindowCandidate[]): StageAppWindowCandidate[] {
-  const key = (window: Pick<StageAppWindowCandidate, "pid" | "windowId">) => {
-    let windowId: string;
-    try { windowId = BigInt(window.windowId).toString(10); } catch { windowId = window.windowId.toLowerCase(); }
-    return `${window.pid}:${windowId}`;
-  };
-  const prior = new Set(before.map(key));
-  return after.filter((window) => !prior.has(key(window)));
-}
-
+export {newStageIdentityWindows} from "./initial-window";
 export const TASK_STAGE_POLICY_FILE = "task-stage-policy.json";
 export type TaskStageMode = "background" | "owner-preview";
 
@@ -1723,7 +1711,7 @@ export function createTaskDesktopStageService(input: {
 
   const layout=workspaceLayout(input.store,appAttachments,ownedApps,manager,act);
   async function launch(token: string, taskId: string, appId: string, requestedMode?: TaskStageMode, operationId?: string,
-    options?: { selectExisting?: boolean; windowTitle?: string; manualLayout?:boolean; unique?:boolean }): Promise<StageLaunchResult> {
+    options?: { selectExisting?: boolean; windowTitle?: string; manualLayout?:boolean; unique?:boolean; pinnedId?:string }): Promise<StageLaunchResult> {
     if(appId.trim().toLowerCase()==="edge")appId="msedge";
     const requestedStageMode = stageMode(requestedMode);
     // An agent must not downgrade an explicit "use the existing window" task
@@ -1864,7 +1852,9 @@ export function createTaskDesktopStageService(input: {
       if (windowTitle || (requiresExisting && mode === "owner-preview")) {
         const visibleWindows = existingWindows ?? await listVisibleWindows({ includeMinimized: true });
         const appWindows = await matchesLaunchedWindows(visibleWindows);
-        const matches = appWindows.filter(w => !windowTitle || w.title?.toLowerCase().includes(windowTitle));
+        const matches = appWindows.filter(w => options?.pinnedId
+          ? !w.minimized && BigInt(w.windowId).toString()===options.pinnedId && !!windowTitle && w.title?.toLowerCase().startsWith(windowTitle)
+          : !windowTitle || w.title?.toLowerCase().includes(windowTitle));
         // A browser tab can change its title without changing the sole application HWND.
         if (!matches.length && appWindows.length===1 && mode==="owner-preview" && !options?.unique && stageBrowserKind(approved.executable))
           return await attachAfterSelection(appWindows[0],approved.executable);
@@ -2498,5 +2488,12 @@ export function createTaskDesktopStageService(input: {
     revision:(window,surface)=>[observedSurfaceRevisions.get(window.stageName)?.get(surface),observedSurfaceMutationRevisions.get(window.stageName)?.get(surface)],
     approve:request=>input.approvals?.()?.requestApproval(request)??Promise.resolve(false),
   }):undefined;
-  return { workspaceWindows:layout.workspaceWindows, eyes, prepare, cursorColor:driver.cursorColor, spatialCursor, primeCursor, primeCursorForOwner, act, launch, closeApp, close, hasObservedWindow, isWindowGone, inputStreamSnapshot: inputStreams.snapshot };
+  const initialWindow=initialWindowCapture({
+    select:(token,id,s)=>launch(token,id,s.appId,"owner-preview",randomUUID(),{selectExisting:true,unique:true,windowTitle:s.windowTitle,pinnedId:s.windowId}),
+    windows:()=>manager.listVisibleWindows(),
+    binding:(token,id,handle)=>attachmentForIdentity(handle,authorize(token,id,"owner-preview").identity),
+    capture:(token,id,handle)=>act(token,id,{kind:"capture",view:"app",observationReason:"visual-requested",observationParent:"observe"},
+      "owner-preview",undefined,undefined,undefined,handle),
+  });
+  return { initialWindow, workspaceWindows:layout.workspaceWindows, eyes, prepare, cursorColor:driver.cursorColor, spatialCursor, primeCursor, primeCursorForOwner, act, launch, closeApp, close, hasObservedWindow, isWindowGone, inputStreamSnapshot: inputStreams.snapshot };
 }

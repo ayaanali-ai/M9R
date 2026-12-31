@@ -526,8 +526,8 @@ class ClaudeManagedProviderConnection extends ManagedProviderConnectionBase {
     this.beginTask(task.taskId);
     queue.push({ kind: "status", status: "working", doing: "Working" });
     try {
-      if (this.live.state().status === "working") this.live.interrupt(task.prompt);
-      else this.live.send(task.prompt);
+      if (this.live.state().status === "working") this.live.interrupt(task.prompt,task.image);
+      else this.live.send(task.prompt,task.image);
       queue.push({ kind: "accepted" });
     } catch (error) {
       queue.push({ kind: "error", error: error instanceof Error ? error.message : String(error), retryable: true });
@@ -931,7 +931,7 @@ class CodexAppServerManagedProviderConnection extends ManagedProviderConnectionB
     let completed = false;
     let failure: string | undefined;
     try {
-      const iterator = adapter.prompt({ session, text: task.prompt })[Symbol.asyncIterator]();
+      const iterator = adapter.prompt({ session, text: task.prompt, ...(task.image?{image:task.image}:{}) })[Symbol.asyncIterator]();
       const first = iterator.next();
       yield { kind: "accepted" };
       let next = await first;

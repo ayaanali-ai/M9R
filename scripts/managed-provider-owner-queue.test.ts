@@ -142,6 +142,34 @@ test("each fresh owner work turn reasserts its task boundary on the same provide
   } finally { gated?.release(); await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
 });
 
+test("explicit owner window observation reaches only the requested first provider turn", async () => {
+  const root=mkdtempSync(join(tmpdir(),"m9r-window-")),store=createLocalStore(root);
+  let gated:ReturnType<typeof gatedConnection>|undefined;
+  const image="data:image/png;base64,iVBORw0KGgo=";
+  const calls:string[]=[];
+  const owner=createManagedProviderOwner({agents:[{handle:"codex",provider:"codex",folder:root}],storeRoot:root,
+    repoRoot:root,brokerPort:0,store,env:{},createConnection:p=>(gated=gatedConnection(p)).connection,
+    initialWindow:async (_token:string,id:string,selection:{windowId:string})=>{
+      calls.push(id,selection.windowId);
+      return {image,appWindowHandle:"opaque-handle",width:800,height:600};
+    }});
+  try {
+    await owner.deliver("codex",'/view chrome 123 "Notes" Inspect the window');
+    await waitForOwnerTurn(()=>gated?.sent.length===1);
+    const turn=gated!.sent[0]!;
+    assert.deepEqual(calls,[turn.taskId,"123"]);
+    assert.equal(turn.image,image);
+    assert.match(turn.prompt,/opaque-handle/);
+    assert.ok(!turn.prompt.includes(image));
+    gated!.release();
+    await waitForOwnerTurn(()=>!owner.snapshot()[0]?.activeTaskId);
+    await owner.deliver("codex",'Explain /view chrome 123 "Notes" without sharing');
+    await waitForOwnerTurn(()=>gated?.sent.length===2);
+    assert.equal(gated!.sent[1]!.image,undefined);
+    assert.equal(calls.length,2);
+  } finally { gated?.release(); await owner.shutdown(); rmSync(root,{recursive:true,force:true}); }
+});
+
 test("an owner message persisted after the current turn ends starts without another wakeup", async () => {
   const root = mkdtempSync(join(tmpdir(), "m9r-owner-turn-wakeup-"));
   const store = createLocalStore(root);

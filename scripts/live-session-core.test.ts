@@ -147,4 +147,7 @@ test("the marker is random per session, lives only in the system prompt, and the
 test("a live session refuses to start when an API key is set, so it can only run on the subscription login", () => {
   assert.throws(() => startLiveSession({ config: { cwd: "C:/p", profile: "web-only", mcpConfigPath: "C:/m.json" }, spawn: () => fakeProcess().proc, env: { ANTHROPIC_API_KEY: "sk-test" } }), /ANTHROPIC_API_KEY/);
   assert.ok(encodeUserMessage("hi").endsWith("\n"));
+  assert.deepEqual(JSON.parse(encodeUserMessage("hi","data:image/png;base64,iVBORw0KGgo=")).message.content,
+    [{type:"text",text:"hi"},{type:"image",source:{type:"base64",media_type:"image/png",data:"iVBORw0KGgo="}}]);
+  assert.equal(JSON.parse(encodeUserMessage("later")).message.content.length,1);
 });

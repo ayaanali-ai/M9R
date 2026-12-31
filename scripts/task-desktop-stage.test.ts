@@ -471,6 +471,30 @@ test("T1194 restores and attaches the sole small minimized Chrome when its tab t
   }finally{await f.service.close();f.cleanup();}
 });
 
+test("initial window sharing pins the HWND and refuses a changed title before delivery",async()=>{
+  const f=await fixture(true,()=>({executable:"chrome.exe",args:[]}));
+  const win={pid:123,windowId:"456",title:"Notes - Google Chrome",processName:"chrome.exe",width:800,height:600,zOrder:0};
+  const share=(windowId="456")=>f.service.initialWindow(f.identity.token,f.task.id,{appId:"chrome",windowTitle:"Notes",windowId});
+  let changed=true, stale=false;
+  try {
+    f.setVisibleWindows([win]);
+    await assert.rejects(share("987"),/No existing/);
+    assert.equal(f.presentedWindows.length,0);
+    Object.assign(f.driver,{capture:async()=>{
+      if(changed)f.setVisibleWindows([{...win,title:"Other tab"}]);
+      return {dataUrl:"data:image/png;base64,iVBORw0KGgo=",width:800,height:600,capturedAt:new Date(stale?0:Date.now()).toISOString()};
+    }});
+    await assert.rejects(share(),/changed before sharing/);
+    f.setVisibleWindows([win]); changed=false;
+    stale=true;
+    await assert.rejects(share(),/stale/);
+    stale=false;
+    const preview=await share();
+    assert.equal(preview.image,"data:image/png;base64,iVBORw0KGgo=");
+    assert.ok(preview.appWindowHandle);
+  } finally {await f.service.close();f.cleanup();}
+});
+
 test("Cut 3 duplicate titles bind only the exact foreground window",async()=>{
   const f=await fixture(true,()=>({executable:"chrome.exe",args:[]}));
   const win={pid:123,windowId:"456",title:"New Tab",processName:"chrome.exe",width:800,height:600,zOrder:0};

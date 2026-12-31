@@ -312,6 +312,7 @@ async function main(): Promise<void> {
   const stopPillStartup = startDesktopOverlay(root);
   eyes.follow();
   const providerSessions = createManagedProviderOwner({
+    initialWindow:taskStages.initialWindow,
     routine:routineDispatch(root,()=>eyes.foreground.snapshot().window,id=>store.getTask(id)?.receipt?.state==="completed",taskStages.eyes),
     clearAnnotations:ui.clearAnnotations,
     worldHeader: intent => [earlySkill(root,intent,eyes.foreground.snapshot().window),

@@ -28,6 +28,12 @@ test("installed round joins independent score, dispatch and cursor evidence and 
   const frames=Array.from({length:31},(_,x)=>({phase:"waypoint",agentId:"a",agentLabel:"Codex",action:"click",x,y:2,at:3000+60*x}));
   frames.push({...frames.at(-1),phase:"rendered",at:4830});
   const input={agent:"codex",log,windows,calls,frames};
+  const upfront={...input,log:log.replace("In disposable Chrome window M9R8G1-123",'/view chrome 42 "M9R8G1-123"'),
+    windows:[{...windows[0],h:42},windows[1]],calls:calls.slice(1)};
+  assert.equal(evaluate(upfront).pass,true);
+  assert.equal(evaluate(upfront).requestToProgramMs,1700);
+  for(const change of [{windows},{calls},{calls:calls.slice(2)},{log},{frames:frames.slice(0,-1)}])
+    assert.equal(evaluate({...upfront,...change}).pass,false);
   const result=evaluate(input);
   assert.equal(result.pass,true);
   assert.deepEqual(result.phasesMs,[100,400,1200,300]);
