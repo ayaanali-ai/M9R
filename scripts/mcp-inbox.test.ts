@@ -1673,9 +1673,10 @@ test("a fresh explicitly selected observation can act despite an older task's op
 });
 
 test("visual stage advertises bounded tracking at decision time without acting",async()=>{
+  const controls=Array.from({length:80},(_,i)=>({label:"Distinct control "+i,role:"button",rect:{x:2,y:i*8,width:90,height:7}}));
   const t=await setup({web:{prepareTaskStage:async()=>({ok:true}),
     taskStageApp:async()=>({ok:true,result:{appWindowHandle}}),
-    taskStageAction:async()=>({ok:true,result:{capture:{dataUrl:"data:image/png;base64,AQID",width:1,height:1,capturedAt:new Date().toISOString()}}})}});
+    taskStageAction:async()=>({ok:true,result:{capture:{controls,dataUrl:"data:image/png;base64,AQID",width:900,height:700,capturedAt:new Date().toISOString()}}})}});
   try{
     const task=(await t.store.addTask({from:"you",to:"codex",goal:"Inspect the window",origin:"human_typed",idempotencyKey:"stage-affordance"})).task;
     await t.store.markDelivered([task.id],"x1");
@@ -1685,6 +1686,14 @@ test("visual stage advertises bounded tracking at decision time without acting",
     const result=await stage("visual");
     assert.ok(result.content.some(c=>c.type==="image"));
     assert.match(JSON.parse(result.content[0]!.text).localTracking??"",/startAndFollowMarker.*followMarker/);
+    const body=JSON.parse(result.content[0]!.text);
+    assert.ok(body.target.revision && body.target.targetId);
+    assert.equal(body.observation.capture.width,900);
+    assert.ok(body.observation.trustBoundary);
+    assert.ok(result.content[0]!.text.length<4096,`oversized stage: ${result.content[0]!.text.length}`);
+    assert.match(body.observation.controlsOmitted,/structured/);
+    const full=JSON.parse(await t.call("m9r_computer_observe",{token:t.codex,taskId:task.id,target:"app-window",appWindowHandle,representation:"visual"}));
+    assert.ok(full.observation.controls.length>=50);
   }finally{t.done();}
 });
 

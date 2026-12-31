@@ -1,4 +1,4 @@
-import { eyesReceipt, trackingHint } from "./eyes-receipt";
+import { eyesReceipt, trackingHint, visualAttachment } from "./eyes-receipt";
 import { worldFields,worldSchema,reflexFields,reflexSchema,type WorldRequest } from "./eyes";
 import { spatialRoute } from "./spatial-route";
 import { controlFields, renderFields, snapshotFields, type RenderInput } from "./render-contract";
@@ -915,7 +915,7 @@ export function createM9rMcpServer(deps: McpServerDeps): McpServer {
       const evidence = await observe({ token, taskId, mode: stageMode, target:"app-window", appWindowHandle:stageResult.appWindowHandle, representation });
       if (!evidence.isError && evidence.structuredContent?.target) {
         const localTracking = trackingHint(stageMode,representation,evidence.content);
-        const body = {localTracking,...response, ...evidence.structuredContent, observationRequired:false, nextStep:undefined};
+        const body = {localTracking,...response, ...(localTracking ? visualAttachment(evidence.structuredContent) : evidence.structuredContent), observationRequired:false, nextStep:undefined};
         return {content:[{type:"text" as const,text:JSON.stringify(body)}, ...evidence.content.slice(1)]};
       }
     }
