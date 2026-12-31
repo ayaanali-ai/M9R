@@ -1801,6 +1801,20 @@ test("13E late Scribe commit beats slow recovery exactly once within the same sp
   assert.equal((d.commands.find(c=>c.stt)?.stt as {backend:string}).backend,"scribe");
 });
 
+test("huddle switching speakers mid-playback retains the owner's shared premise",t=>{
+  const d=discussion(true);t.after(()=>d.ui.close());
+  const say=(text:string)=>d.ui.handleExtensionMessage({type:"ui-command",requestId:"voice-"+crypto.randomUUID(),text,context:{}});
+  d.ask("@claude private venue in Lima?");d.answer(1,"Private itinerary.");d.play();
+  say("Claude, the new venue is Oslo. Suggest an opening line.");
+  d.answer(2,"Welcome to the conference.");
+  d.ui.voice({user:true});d.ui.voice({user:false});
+  say("Codex, where are we presenting?");
+  assert.equal(d.calls.at(-1)?.handle,"codex");
+  assert.match(d.calls.at(-1)!.text,/Oslo/);
+  assert.doesNotMatch(d.calls.at(-1)!.text,/Lima|Private itinerary/);
+  assert.doesNotMatch(d.calls.at(-1)!.text,/Welcome to the conference/);
+});
+
 test("13G a superseding spoken instruction survives 30 intervening questions but expires with its call",t=>{
   const d=discussion(true);t.after(()=>d.ui.close());
   const say=(text:string)=>d.ui.handleExtensionMessage({type:"ui-command",requestId:"voice-"+crypto.randomUUID(),text,context:{}});

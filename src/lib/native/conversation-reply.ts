@@ -149,15 +149,16 @@ export function discussion(thread:Line[],owner:Line,participants:string[],roster
   const scope=!board||ids.length>1?owner.id:ids[0];
   const audience=[...participants];
   const visible=(line:Line)=>line.dialogue && line.dialogue.scope===scope &&
-    (!line.dialogue.huddle || line.dialogue.huddle===huddle) && audience.every(h=>line.dialogue!.audience.includes(h));
+    line.dialogue.huddle===huddle && audience.every(h=>line.dialogue!.audience.includes(h));
   const previous=thread.findLast(line=>line.agent==="you"&&visible(line));
   const conversationId=previous?.dialogue?.conversationId??owner.id;
-  // A barge-in can redirect the spoken correction to another participant.
-  // A pending reply alone does not supersede another speaker's question.
+  // Stopping playback to switch speakers does not retract the shared premise.
   const sharedOwner=(line:Line)=>line.agent==="you" && huddle && scope===undefined &&
     line.dialogue?.huddle===huddle && line.dialogue.scope===undefined && audience.every(h=>huddle.includes(h));
   const prior=huddle?thread.findLast(line=>line===previous||sharedOwner(line)):previous;
-  const supersedesMessageId=prior?.dialogue?.interrupted?prior.id:replacing?previous?.id:undefined;
+  const switched=huddle && prior?.dialogue?.huddle===huddle && prior.dialogue.interrupted &&
+    thread.some(line=>line.dialogue?.replyToMessageId===prior.id && !participants.includes(line.agent));
+  const supersedesMessageId=switched?undefined:prior?.dialogue?.interrupted?prior.id:replacing?previous?.id:undefined;
   // Keep routing on the existing entry, out of client snapshots and exported transcripts.
   function attach(line:Line,value:NonNullable<Line["dialogue"]>){
     Object.defineProperty(line,"dialogue",{value,configurable:true});
@@ -180,7 +181,7 @@ export function discussion(thread:Line[],owner:Line,participants:string[],roster
       return !thread.slice(thread.indexOf(owner)+1).some(t=>t.dialogue?.progressFingerprint===progress);
     },
     commit(line:Line,parent:string,reply:Reply,heard:boolean){
-      attach(line,{audience,conversationId,scope,kind:reply.kind??"answer",replyToMessageId:parent,
+      attach(line,{audience,conversationId,scope,huddle,kind:reply.kind??"answer",replyToMessageId:parent,
         supersedesMessageId:reply.supersedesMessageId,progressFingerprint:fingerprint(line.text),heard});
     },
     played(id:string,members:string[],heardChars?:number){

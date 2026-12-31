@@ -150,7 +150,8 @@ test("explicit owner window observation reaches only the requested first provide
   const calls:string[]=[];
   const owner=createManagedProviderOwner({agents:[{handle:"codex",provider:"codex",folder:root}],storeRoot:root,
     repoRoot:root,brokerPort:0,store,env:{},onEvent:ui.onSessionEvent,createConnection:p=>(gated=gatedConnection(p)).connection,
-    initialWindow:async (_token:string,id:string,selection:{windowId:string})=>{
+    initialWindow:async (_token,id,selection)=>{
+      assert.ok(selection.windowId);
       calls.push(id,selection.windowId);
       return {image,appWindowHandle:"opaque-handle",width:800,height:600};
     }});

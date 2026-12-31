@@ -13,7 +13,7 @@ export function checkedPreview(handle:string,capture:import("./cua-stage-driver"
   return {image:capture.dataUrl,width:capture.width,height:capture.height,appWindowHandle:handle};
 }
 
-export type WindowSelection = {appId:string;windowId:string;windowTitle:string};
+export type WindowSelection = {appId:string;windowId:string;windowTitle:string} | {appId:string;windowTitle:string;exact:true;windowId?:never};
 export type WindowPreview = {image:string;appWindowHandle:string;width:number;height:number};
 export type InitialWindow = (token:string,id:string,selection:WindowSelection)=>Promise<WindowPreview>;
 
@@ -21,8 +21,10 @@ export function windowSelection(goal:string,handle:string):WindowSelection|undef
   const prefix="@"+handle+" ";
   if(goal.slice(0,prefix.length).toLowerCase()===prefix.toLowerCase())goal=goal.slice(prefix.length).trimStart();
   if (!/^\/view(?:\s|$)/.test(goal)) return;
+  const exact=/^\/view ([a-zA-Z0-9_-]{1,48}) "([^"\r\n]{1,160})" +\S/.exec(goal);
+  if(exact && exact[2]!.trim())return {appId:exact[1]!,windowTitle:exact[2]!,exact:true};
   const match=/^\/view ([a-zA-Z0-9_-]{1,48}) ([1-9]\d{0,18}) "([^"\r\n]{1,160})" +\S/.exec(goal);
-  if (!match || !match[3]!.trim()) throw Error('Use /view app HWND "title prefix" followed by a task.');
+  if (!match || !match[3]!.trim()) throw Error('Use /view app "exact title" or /view app HWND "title prefix" followed by a task.');
   return {appId:match[1]!,windowId:match[2]!,windowTitle:match[3]!.trim()};
 }
 
@@ -55,13 +57,22 @@ export function initialWindowCapture(deps:{
   capture(token:string,id:string,handle:string):Promise<unknown>;
 }):InitialWindow {
   return async(token,id,selection)=>{
-    const {windowId,windowTitle}=selection;
-    const selected=await deps.select(token,id,selection);
+    const {windowTitle}=selection;
+    const unique=(windows:Awaited<ReturnType<typeof deps.windows>>)=>{
+      const matches=windows.filter(w=>w.title===windowTitle);
+      if(matches.length!==1 || matches[0]!.minimized)throw Error("Choose a unique visible window title or specify an HWND.");
+      return matches[0]!;
+    };
+    const original=selection.windowId===undefined ? unique(await deps.windows()) : undefined;
+    const windowId=selection.windowId??BigInt(original!.windowId).toString();
+    const selected=await deps.select(token,id,{appId:selection.appId,windowId,windowTitle});
     const handle=selected.appWindowHandle;
     if(!handle || selected.operationReceipt?.status!=="applied") throw Error("Window selection was not confirmed.");
     const check=async()=>{
       const windows=await deps.windows();
       const binding=deps.binding(token,id,handle);
+      if(original && (!windows.some(w=>w.windowId===original.windowId && w.pid===original.pid && w.title===windowTitle)
+        || unique(windows).pid!==binding?.pid))throw Error("Selected window changed before sharing.");
       if(!binding || BigInt(binding.windowId).toString()!==windowId || !windows.some(w=>!w.minimized && w.pid===binding.pid
         && w.windowId===binding.windowId && w.title?.toLowerCase().startsWith(windowTitle.toLowerCase())))
         throw Error("Selected window changed before sharing.");

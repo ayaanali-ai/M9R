@@ -1,3 +1,4 @@
+import { windowSelection } from "../src/lib/native/initial-window";
 import { serializeStageFailure } from "../src/lib/native/stage-errors";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
@@ -469,6 +470,30 @@ test("T1194 restores and attaches the sole small minimized Chrome when its tab t
     assert.deepEqual(f.presentedWindows,[{pid:321,windowId:"789"}]);
     assert.equal(f.creations(),0);
   }finally{await f.service.close();f.cleanup();}
+});
+
+test("typed exact title sharing rejects duplicates and drift and recovers without restart",async()=>{
+  const f=await fixture(true,()=>({executable:"chrome.exe",args:[]}));
+  const win={pid:123,windowId:"456",title:"Notes - Google Chrome",processName:"chrome.exe",width:800,height:600,zOrder:0};
+  try {
+    const selection=windowSelection('@codex /view chrome "Notes - Google Chrome" Inspect',"codex")!;
+    const share=()=>f.service.initialWindow(f.identity.token,f.task.id,selection);
+    let captures=0;
+    Object.assign(f.driver,{capture:async()=>{
+      if(++captures===1)f.setVisibleWindows([{...win,title:win.title+" private"}]);
+      return {dataUrl:"data:image/png;base64,iVBORw0KGgo=",width:800,height:600,capturedAt:new Date().toISOString()};
+    }});
+    f.setVisibleWindows([win,{...win,windowId:"789"}]);
+    await assert.rejects(share(),/unique/);
+    f.setVisibleWindows([{...win,title:win.title+" private"}]);
+    await assert.rejects(share(),/unique/);
+    assert.equal(captures,0);
+    f.setVisibleWindows([win]);
+    await assert.rejects(share(),/changed/);
+    f.setVisibleWindows([win]);
+    assert.ok((await share()).appWindowHandle);
+    assert.equal(captures,2);
+  } finally {await f.service.close();f.cleanup();}
 });
 
 test("initial window sharing pins the HWND and refuses a changed title before delivery",async()=>{
