@@ -13,6 +13,7 @@ impl Profile {
     pub(super) fn report(&self, scaled:usize, (discarded,r):(usize,&crate::eyes::capture::Readback)) -> serde_json::Value {
         serde_json::json!({"frames":self.frames,"waitUs":self.wait,"readUs":self.read,"staleFrames":discarded,
             "mapUs":r.map_us,"patchUs":r.patch_us,"ageSamples":r.age_samples,
+            "splitFrames":r.split_frames,"savedPixels":r.saved_pixels,
             "ageTotalUs":r.age_total_us,"maxAgeUs":r.max_age_us,
             "detectUs":self.detect,"scaled":scaled,"inputUs":self.input,"readyUs":self.ready})
     }

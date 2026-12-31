@@ -2,6 +2,8 @@ use super::*;
 
 #[derive(Default)]
 pub(super) struct Readback {
+    pub split_frames:usize,
+    pub saved_pixels:u64,
     pub map_us:u128,
     pub patch_us:u128,
     pub age_samples:u64,
@@ -79,37 +81,71 @@ fn dirty_tracking_clips_before_union_and_keeps_drained_changes() {
     assert_eq!(bounds(&[[0,0,10,10],[25,25,30,30],[70,70,85,85]]),Some([25,25,80,80]));
     assert_eq!(bounds(&[]),None);
 }
+#[test]
+fn separate_damage_excludes_unchanged_space_between_updates(){
+    let field=[0,0,1000,500];
+    let updates=[[0,0,20,20],[980,480,1000,500]];
+    let regions=copy_regions(&updates,field);
+    let copied:usize=regions.iter()
+        .map(|[l,t,r,b]|(r-l)*(b-t)).sum();
+    assert_eq!(copied,800);
+    let mut pixels=vec![7;500000];
+    let mut mapped=vec![0u8;2_000_000];
+    mapped[0]=1;
+    mapped[1999996]=2;
+    let row=|i:usize,n:usize|&mapped[i..i+n];
+    assert!(patch_regions(&mut pixels,row,4000,1000,500,&regions));
+    assert_eq!((pixels[0],pixels[250000],pixels[499999]),(1,7,2));
+    assert!(!patch_regions(&mut pixels,row,4000,1000,500,&regions));
+    assert_eq!(copy_regions(&[field,field],field),vec![field]);
+}
+
 fn dirty_bounds(regions:impl Iterator<Item=[usize;4]>,field:[usize;4])->Option<[usize;4]> {
     regions.filter_map(|r|tracking_area(r,field))
         .reduce(|a,b|[a[0].min(b[0]),a[1].min(b[1]),a[2].max(b[2]),a[3].max(b[3])])
 }
-fn frame_bounds(frame:&Direct3D11CaptureFrame,field:[usize;4])->WinResult<Option<[usize;4]>> {
+fn pixels([l,t,r,b]:[usize;4])->usize {(r-l)*(b-t)}
+fn copy_regions(changes:&[[usize;4]],area:[usize;4])->Vec<[usize;4]> {
+    // A long list of tiny transfers costs more than one bounding copy.
+    let clip=[area[0],area[1],area[2]-area[0],area[3]-area[1]];
+    let regions:Vec<_>=changes.iter().filter_map(|&r|tracking_area(r,clip)).collect();
+    if (2..=8).contains(&regions.len()) && regions.iter().copied().map(pixels).sum::<usize>()*2 < pixels(area) {
+        regions
+    } else {vec![area]}
+}
+fn frame_regions(frame:&Direct3D11CaptureFrame,field:[usize;4])->WinResult<Vec<[usize;4]>> {
     let rects=frame.DirtyRegions()?;
-    let mut bounds=None;
+    let mut regions=Vec::new();
     for i in 0..rects.Size()? {
         let r=rects.GetAt(i)?;
         let area=[r.X.max(0) as usize,r.Y.max(0) as usize,
             r.X.saturating_add(r.Width).max(0) as usize,r.Y.saturating_add(r.Height).max(0) as usize];
-        bounds=dirty_bounds(bounds.into_iter().chain([area]),field);
+        if let Some(clip)=tracking_area(area,field){regions.push(clip);}
     }
-    Ok(bounds)
+    Ok(regions)
 }
 fn tracking_area([l,t,r,b]:[usize;4],[x,y,w,h]:[usize;4])->Option<[usize;4]> {
     let clip=[l.max(x),t.max(y),r.min(x+w),b.min(y+h)];
     (clip[0]<clip[2] && clip[1]<clip[3]).then_some(clip)
 }
+#[cfg(test)]
 fn tracking_patch(old:&mut Vec<u32>,bytes:&[u8],pitch:usize,w:usize,h:usize,area:[usize;4])->bool {
-    let [l,t,r,b]=area;
+    patch_regions(old,|i,n|&bytes[i..i+n],pitch,w,h,&[area])
+}
+fn patch_regions<'a>(old:&mut Vec<u32>,read:impl Fn(usize,usize)->&'a [u8],pitch:usize,w:usize,h:usize,regions:&[[usize;4]])->bool {
     let mut changed=old.len()!=w*h;
     if changed {old.clear();old.resize(w*h,0);}
-    for (y,row) in bytes.chunks_exact(pitch).take(b-t).enumerate() {
-        let offset=(y+t)*w;
+    for &[l,t,r,b] in regions {
+      for y in t..b {
+        let offset=y*w;
         let span=&mut old[offset+l..offset+r];
         // A u32 has no padding and all bit patterns are valid. The view stays
         // within this exclusively borrowed span, independent of GPU row pitch.
         let prior=unsafe{std::slice::from_raw_parts_mut(span.as_mut_ptr().cast::<u8>(),span.len()*4)};
-        let pixels=&row[..prior.len()];
+        let start=if regions.len()>1 {y*pitch+l*4} else {(y-t)*pitch};
+        let pixels=read(start,prior.len());
         if pixels!=prior {prior.copy_from_slice(pixels);changed=true;}
+      }
     }
     changed
 }
@@ -247,7 +283,7 @@ impl Capture {
         if let Ok(newer) = self.pool.TryGetNextFrame() {
             if let Some(field)=field.filter(|_|self.reports && !self.cached.is_empty()) {
                 if frame.ContentSize().ok()==Some(self.size) {
-                    drained=frame_bounds(&frame,field).ok();
+                    drained=frame_regions(&frame,field).ok();
                 }
             }
             frame.Close()?;
@@ -278,10 +314,13 @@ impl Capture {
         }
         let (w, h) = (size.Width as usize, size.Height as usize);
         let mut area = [0, 0, w, h];
+        let mut changes=Vec::new();
         if self.reports && !skipped && !self.cached.is_empty() {
             let clip=field.unwrap_or(area);
-            if let Ok(current)=frame_bounds(&frame,clip) {
-                let Some(b)=dirty_bounds(drained.flatten().into_iter().chain(current),[0,0,w,h]) else {
+            if let Ok(current)=frame_regions(&frame,clip) {
+                changes=current;
+                if let Some(previous)=drained {changes.extend(previous);}
+                let Some(b)=dirty_bounds(changes.iter().copied(),[0,0,w,h]) else {
                     frame.Close()?;
                     return Ok((None, false));
                 };
@@ -309,22 +348,33 @@ impl Capture {
                 self.gpu.CreateTexture2D(&desc, None, Some(&mut self.staging))?;
             }
             let dst = self.staging.as_ref().unwrap();
-            let region =
-                D3D11_BOX { left: l as _, top: t as _, right: r as _, bottom: b as _, front: 0, back: 1 };
+            let regions=if field.is_some(){copy_regions(&changes,area)}else{vec![area]};
+            if regions.len()>1 {
+                self.readback.split_frames+=1;
+                self.readback.saved_pixels+=(pixels(area)-regions.iter().copied().map(pixels).sum::<usize>()) as u64;
+            }
             if captured>0 {self.readback.observe_age(captured,Self::relative_time());}
-            self.ctx.CopySubresourceRegion(dst, 0, 0, 0, 0, &src, 0, Some(&region));
+            for &[x,y,right,bottom] in &regions {
+                let region=D3D11_BOX {left:x as _,top:y as _,right:right as _,bottom:bottom as _,front:0,back:1};
+                let (dx,dy)=if regions.len()>1 {(x as u32,y as u32)} else {(0,0)};
+                self.ctx.CopySubresourceRegion(dst,0,dx,dy,0,&src,0,Some(&region));
+            }
             let mut map = D3D11_MAPPED_SUBRESOURCE::default();
             let started=field.map(|_|std::time::Instant::now());
             self.ctx.Map(dst, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
             if let Some(started)=started { self.readback.map_us+=started.elapsed().as_micros(); }
             let pitch = map.RowPitch as usize;
-            let bytes = std::slice::from_raw_parts(map.pData as *const u8, pitch * (b - t));
             let result = if field.is_some() {
                 let patch=std::time::Instant::now();
-                let changed=tracking_patch(&mut self.cached,bytes,pitch,w,h,area);
+                // Only borrow initialized rows inside clipped copies, never the gaps or row padding.
+                let changed=patch_regions(&mut self.cached,|start,len|
+                    std::slice::from_raw_parts(map.pData.cast::<u8>().add(start),len),pitch,w,h,&regions);
                 self.readback.patch_us+=patch.elapsed().as_micros();
                 (changed.then_some([l,t,r-l,b-t]),false)
-            } else { patch(&mut self.cached, bytes, pitch, w, h, area, watch) };
+            } else {
+                let bytes=std::slice::from_raw_parts(map.pData as *const u8,pitch*(b-t));
+                patch(&mut self.cached,bytes,pitch,w,h,area,watch)
+            };
             self.ctx.Unmap(dst, 0);
             frame.Close()?;
             Ok(result)
