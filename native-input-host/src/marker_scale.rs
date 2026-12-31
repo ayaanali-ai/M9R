@@ -13,7 +13,6 @@ impl Profile {
     pub(super) fn report(&self, scaled:usize, (discarded,r):(usize,&crate::eyes::capture::Readback)) -> serde_json::Value {
         serde_json::json!({"frames":self.frames,"waitUs":self.wait,"readUs":self.read,"staleFrames":discarded,
             "mapUs":r.map_us,"patchUs":r.patch_us,"ageSamples":r.age_samples,
-            "splitFrames":r.split_frames,"savedPixels":r.saved_pixels,
             "ageTotalUs":r.age_total_us,"maxAgeUs":r.max_age_us,
             "detectUs":self.detect,"scaled":scaled,"inputUs":self.input,"readyUs":self.ready})
     }
@@ -26,6 +25,9 @@ impl Profile {
 }
 #[derive(Default)]
 pub(super) struct Track {
+    // Dedicated to this capture stream and fixed field. Any pixel change
+    // invalidates the whole row before detection, including the side strips.
+    pub(super) blank_rows: Vec<bool>,
     pub(super) scaled: usize,
     mask: Vec<u8>,
     sample: Option<(Vec<u32>, [f32; 144])>,
@@ -41,7 +43,7 @@ impl Track {
         last: Option<Hit>,
     ) -> Result<Option<Hit>, String> {
         if let (Some(origin), Some(prev), Some((bg, reference))) = (first, last, &self.sample) {
-            if let Some((x, y, size, pattern)) = thumbnail(m, p, w, bg, &self.header) {
+            if let Some((x, y, size, pattern)) = thumbnail(m, p, w, bg, &self.header,&mut self.blank_rows) {
                 if size == 0 {
                     return Ok(None);
                 }
@@ -92,7 +94,7 @@ impl Track {
                 }
                 self.header.extend_from_slice(row);
             }
-            if let Some((x, y, size, pattern)) = thumbnail(m, p, w, &bg, &self.header) {
+            if let Some((x, y, size, pattern)) = thumbnail(m, p, w, &bg, &self.header,&mut []) {
                 if x.abs_diff(h.x) <= 2 && y.abs_diff(h.y) <= 2 && size.abs_diff(h.size) <= 4 {
                     self.sample = Some((bg, pattern));
                 }
@@ -104,12 +106,15 @@ impl Track {
 
 // Integrate fractional pixel coverage into a normalized 12x12 image.
 // Clutter, competing markers and low contrast stay on the component detector.
+#[cfg(test)]
+thread_local! {static ROW_CHECKS:std::cell::Cell<usize>=const {std::cell::Cell::new(0)};}
 fn thumbnail(
     m: &Marker,
     p: &[u32],
     w: usize,
     blank: &[u32],
     header: &[u32],
+    known_blank:&mut [bool],
 ) -> Option<(usize, usize, usize, [f32; 144])> {
     let [l, t, width, height] = m.area;
     if w < l + width || p.len() / w < t + height {
@@ -129,8 +134,12 @@ fn thumbnail(
         }
     }
     for y in t + header.len() / width..t + height {
+        if known_blank.get(y)==Some(&true) {continue;}
         let row = &p[y * w + l..y * w + l + width];
+        #[cfg(test)]
+        ROW_CHECKS.with(|n|n.set(n.get()+1));
         if row == blank {
+            if let Some(flag)=known_blank.get_mut(y){*flag=true;}
             continue;
         }
         if row[..left] != blank[..left] || row[right..] != blank[right..] {
@@ -263,8 +272,17 @@ fn new_antialiased_outline_on_clear_field_matches_before_full_scale() {
     let first = state.find(&m, &px, 400, None, None).unwrap().unwrap();
     px.fill(0);
     paint(&mut px, 290, 10., false);
-    let find = |s: &mut Track, p: &[u32]| s.find(&m, p, 400, Some(first), Some(first)).unwrap();
+    let mut cache=Vec::new();
+    let mut find = |s: &mut Track, p: &[u32]| {
+        let bytes:Vec<_>=p.iter().flat_map(|v|v.to_ne_bytes()).collect();
+        crate::eyes::capture::patch_tracking_rows(&mut cache,&bytes,1600,400,200,[0,0,400,200],&mut s.blank_rows);
+        s.find(&m,&cache,400,Some(first),Some(first)).unwrap()
+    };
     assert_eq!(find(&mut state, &px).map(|h| h.x), Some(290));
+    ROW_CHECKS.with(|n|n.set(0));
+    paint(&mut px,290,12.,false);
+    assert_eq!(find(&mut state,&px).map(|h|h.x),Some(290));
+    assert!(ROW_CHECKS.with(|n|n.get())<=30,"rechecked unchanged background rows");
     paint(&mut px, 90, 10., false);
     assert!(find(&mut state, &px).is_none());
     px.fill(0);
