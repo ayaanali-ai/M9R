@@ -218,6 +218,33 @@ test("Codex worker failure retains bounded redacted stderr in the provider error
   assert.match(failure?.error ?? "", /thread\/start: the Codex app-server is not running/);
 });
 
+test("Codex desktop first tool excludes reasoning and message starts", async () => {
+  const adapter = {
+    async launchServer() { return { serverId: "timing", adapterId: "codex-app-server" }; },
+    getServerHealth() { return { state: "alive" }; },
+    async initialize() { return {}; },
+    async createSession() { return { sessionId: "timing", providerSessionRef: "timing" }; },
+    async *prompt() {
+      for (const kind of ["reasoning", "agentMessage", "mcpToolCall"])
+        yield { type: "provider.activity", payload: { activityKind: kind + ".started", summary: kind === "mcpToolCall" ? "m9r_stage_app" : kind } };
+      yield { type: "provider.reply_text", payload: { text: "Ready" } };
+      yield { type: "provider.completed", payload: { stopReason: "end_turn" } };
+    },
+    async shutdown() {},
+  };
+  const managed = createCodexAppServerManagedProviderConnection({
+    profile: profile(), command: "codex", environment: {}, missionId: "timing", promptPrefix: "M9R",
+    adapterFactory: () => adapter as never,
+  });
+  await managed.start();
+  try {
+    const events = [];
+    for await (const event of managed.send({ ...managed.profile, generation: managed.status().generation, taskId: "T42", prompt: "Inspect window" })) events.push(event);
+    assert.deepEqual(events.flatMap(e => e.kind === "tool" ? [e.name] : []), ["m9r_stage_app"]);
+    assert.ok(events.some(e => e.kind === "text" && e.text === "Ready"));
+  } finally { await managed.stop(); }
+});
+
 test("8I Codex message starts do not abort the tool-free aside but MCP tools still do",async()=>{
   let tool=false;
   const adapter={
