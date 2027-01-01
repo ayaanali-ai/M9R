@@ -342,7 +342,7 @@ test("12 direct recap asks for an answer and records a silent provider without s
   assert.ok(d.logs.some(x=>x.event==="floor_release"&&x.reason==="provider_pass"&&x.agentId==="claude"));
 });
 
-function callRig(t:import("node:test").TestContext,remote:boolean|"v4"=false,whisperMs?:number,playThrough=false,catalog?:Promise<string>,dialogueToken?:()=>Promise<string>,scribeToken?:Promise<string>){
+function callRig(t:import("node:test").TestContext,remote:boolean|"v4"|"flash"=false,whisperMs?:number,playThrough=false,catalog?:Promise<string>,dialogueToken?:()=>Promise<string>,scribeToken?:Promise<string>){
   t.mock.timers.enable({apis:whisperMs===undefined?["setTimeout","setInterval"]:["setTimeout","setInterval","Date"],now:Date.now()});
   const d=discussion(false),saved=new Map<string,PropertyDescriptor|undefined>();
   const tracks=[{enabled:true,onended:()=>{},stop(){this.enabled=false;}}];
@@ -360,7 +360,7 @@ function callRig(t:import("node:test").TestContext,remote:boolean|"v4"=false,whi
       createBufferSource=()=>({...node,onended:undefined as undefined|(()=>void),start(at:number){
         starts.push(at);if(playThrough)setTimeout(()=>this.onended?.(),1000*(at-clock.time+1));
       },stop(at:number){stops.push(at);}});
-      createBuffer=()=>({duration:1,getChannelData:()=>new Float32Array(100)});
+      createBuffer=(_channels:number,length:number)=>({length,duration:1,getChannelData:()=>new Float32Array(Math.max(length,100))});
       destination=output;
       createGain=()=>{
         const gain={...node.gain,value:1};
@@ -383,7 +383,7 @@ function callRig(t:import("node:test").TestContext,remote:boolean|"v4"=false,whi
       if(catalog&&body.voiceConfig===true)return catalog;
       const accepted=d.ui.voice(body);
       if(catalog&&accepted&&body.deferVoices===true)return "voice-config-pending";
-      if(remote&&body.mode==="huddle")return JSON.stringify({voices:{claude:"Alice",codex:"Bob"},model:remote==="v4"?"eleven_v4_turbo":undefined});
+      if(remote&&body.mode==="huddle")return JSON.stringify({voices:{claude:"Alice",codex:"Bob"},model:remote==="v4"?"eleven_v4_turbo":remote==="flash"?"eleven_flash_v2_5":undefined});
       return accepted;
     }
   };
@@ -945,6 +945,49 @@ test("8D a broken stream cannot repeat spoken words locally and a fresh turn rec
   d.ask("Codex, are you there?");d.answer(2,"Yes.");d.sync();await d.tick();
   assert.match(sockets.at(-1)!.url,/Bob/);
   sockets.at(-1)!.emit({audio:"AEA=",isFinal:true});await d.tick(50);assert.equal(d.starts.length,2);
+});
+
+test("Flash handoff primes each voice, stages the peer clause and spaces playback once",async t=>{
+  const d=callRig(t,"flash",400,true);d.start();await d.tick();
+  const base=sockets.length;
+  d.ask("Claude, ask Codex a question.");d.sync();await d.tick();
+  const a=sockets[base]!;
+  assert.match(a?.url??"",/Alice.*eleven_flash_v2_5/);
+  assert.equal(a.sent.length,0);
+  d.answer(1,"Codex, which color should we use?");d.sync();await d.tick();
+  assert.equal(d.calls[1]?.handle,"codex");
+  assert.match(d.calls[1]!.text,/under 15 words/);
+  const b=sockets[base+1]!;
+  assert.match(b.url,/Bob.*eleven_flash_v2_5/);
+  const padded=new Int16Array(2401);padded[0]=16384;
+  a.emit({audio:Buffer.from(padded.buffer).toString("base64"),isFinal:true});await d.tick();
+  d.calls[1]!.onClause!("conversation-2","Blue works.");d.sync();await d.tick();
+  assert.equal(d.ui.snapshot().voice?.upcoming?.agent,"codex");
+  assert.deepEqual(b.sent[1],{text:"Blue works. ",flush:true});
+  b.emit({audio:"AEA=",isFinal:true});await d.tick();
+  d.answer(2,"Blue works.");d.sync();await d.tick();
+  assert.equal(d.starts.length,1);
+  await d.tick(1010);d.sync();await d.tick();
+  assert.equal(d.starts.length,2);
+  const gap=d.starts[1]!-d.starts[0]!-.9; // final 100 ms of A is silent
+  assert.ok(gap>=.150&&gap<=.250,String(gap));
+  assert.equal(d.calls.length,2);
+});
+
+test("Flash handoff acknowledgment stays soft, out of history and stops with interruption",async t=>{
+  const d=callRig(t,"flash",400,true);d.start();await d.tick();
+  const base=sockets.length;
+  d.ask("Claude, ask Codex a question.");d.sync();await d.tick();
+  d.answer(1,"Codex, what would you try?");d.sync();await d.tick();
+  const ack=sockets.slice(base).find(ws=>ws.sent.some(m=>m.text==="Got it. "))!;
+  assert.ok(ack);assert.match(ack.url,/Bob/);
+  sockets[base]!.emit({audio:"AEA=",isFinal:true});await d.tick();
+  ack.emit({audio:"AEA=",isFinal:true});await d.tick(100);
+  assert.equal(d.starts.length,2);
+  assert.equal(d.ui.snapshot().voice?.turn?.agent,"claude");
+  assert.ok(!d.replies().some(row=>row.text==="Got it."));
+  d.interrupt();await d.tick();
+  assert.equal(d.stops.length,2);assert.equal(d.calls.length,2);
 });
 
 test("8D remote successor prepares silently and both streams stop on barge-in",async t=>{

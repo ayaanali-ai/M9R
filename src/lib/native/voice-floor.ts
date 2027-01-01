@@ -1,4 +1,4 @@
-import { spoken, voiceFor, reviewPlayback, publishPlayback, type Turn, type Queued } from "./voice-identity";
+import { spoken, voiceFor, reviewPlayback, publishPlayback, streamingIndex, takeStreaming, type Turn, type Queued } from "./voice-identity";
 import {assignments,address,discussion,floorPrompt,replyTarget,readReply,type Reply} from "./conversation-reply";
 import {localIntent} from "./local-reflexes";
 import {logRecognition,speechId} from "./latency-telemetry";
@@ -84,7 +84,7 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
     if(!taskId||!pending)return;
     if(!pending.taskId){pending.earlyFailure=taskId;return;}
     if(pending.taskId!==taskId)return watch();
-    if(queue[0]?.streaming && queue[0].taskId===taskId)queue.shift();
+    takeStreaming(queue,taskId);
     log("floor_release",{agentId:agent,taskId,reason:"generation_failed"});
     jobs.delete(agent);
     publishReport(pending.report);
@@ -219,15 +219,16 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
       log("turn_queued",{id,agentId:agent,voiceId,text,taskId});
       watch();changed();
     },
-    streaming:(id:string)=>queue[0]?.streaming&&queue[0].taskId===id,
+    streaming:(id:string)=>streamingIndex(queue,id)>=0,
     clause(agent:string,id:string,text:string){
       const job=jobs.get(agent),voiceId=voiceFor(agent),head=queue[0];
       if(mode==="off"||user||!members.includes(agent)||!voiceId||!room||!job||workItems.has(job)||(!head&&first()!==job)||
         job.taskId!==id||!id.startsWith("conversation-")||!room.allow({text},job.parent))return;
-      if(head){
-        if(!head.streaming||head.taskId!==id||!text.startsWith(head.text))return;
-        head.text=text;
+      const current=queue[streamingIndex(queue,id)];
+      if(current){
+        if(text.startsWith(current.text))current.text=text;
       }else{
+        if(head && (queue.length>1||head.id!==job.parent||head.agent===agent))return;
         queue.push({agent,id,taskId:id,voiceId,text,streaming:true,utteranceId:room.utteranceId});
         log("turn_queued",{id,agentId:agent,voiceId,text,taskId:id,streaming:true});
       }
@@ -248,7 +249,7 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
       if(reply.kind!=="act"&&room.roster().includes(agent)&&room.allow(reply,job.parent))return reply;
       if(reply.kind!=="act")log("floor_release",{agentId:agent,taskId:id,utteranceId:room.utteranceId,
         reason:reply.kind==="pass"?"provider_pass":!reply.text?"empty_reply":"reply_filtered"});
-      if(queue[0]?.streaming&&queue[0].taskId===id)queue.shift(); // Below, only the owner's own request may rerun with tools.
+      takeStreaming(queue,id);
       jobs.delete(agent);
       publishReport(job.report);
       if(reply.kind==="act"&&id===job.taskId&&id?.startsWith("conversation-")&&job.parent===room.owner.id&&party?.includes(agent)&&room.roster().includes(agent))
@@ -340,8 +341,8 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
       const wasWork=workItems.delete(pending);
       if(pending.ack && turn.text.startsWith(pending.ack))turn={...turn,text:turn.text.slice(pending.ack.length).trim()};
       jobs.delete(turn.agent);
-      const prefix=queue[0]?.streaming&&queue[0].taskId===taskId?queue.shift():undefined;
-      const item={id:turn.id,agent:turn.agent,text:spoken(turn.text,prefix?Infinity:2)};
+      const prefix=takeStreaming(queue,taskId);
+      const item={id:turn.id,agent:turn.agent,text:spoken(turn.text,prefix>=0?Infinity:2)};
       if(audio&&!item.text){publishReport(pending.report);watch();changed();return;}
       const roster=party.length===1?(audio?members:room.roster()):party;
       const peers=roster.filter(h=>h!==item.agent&&room!.roster().includes(h));
@@ -362,8 +363,8 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
         if(reply.kind==="resolved")queue.splice(1);
         const priority=room.priority(item.id);
         const index=queue.findIndex((q,i)=>i>0&&room!.priority(q.id)>priority);
-        queue.splice(prefix?0:index<0?queue.length:index,0,{...item,voiceId,taskId,utteranceId:room.utteranceId});
-        if(!prefix)log("turn_queued",{id:item.id,agentId:item.agent,voiceId,text:item.text,taskId:taskId??null});
+        queue.splice(prefix>=0?prefix:index<0?queue.length:index,0,{...item,voiceId,taskId,utteranceId:room.utteranceId});
+        if(prefix<0)log("turn_queued",{id:item.id,agentId:item.agent,voiceId,text:item.text,taskId:taskId??null});
       }
       publishReport(pending.report);
       const stop=target==="user"?"user_handoff":count>=limit?"turn_limit":undefined;
@@ -378,7 +379,7 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
     },
     snapshot(){
       if(mode==="off")return;
-      return {callId,callMode:mode,pendingIds:queue.map(t=>t.id),activeSpeaker:user?"you":queue[0]?.agent??null,thinking:first()?.agent,
+      return {callId,callMode:mode,pendingIds:queue.map(t=>t.id),activeSpeaker:user?"you":queue[0]?.agent??null,thinking:first()?.agent,handoff:queue[0]&&first()?.parent===queue[0].id?first()?.agent:undefined,
         upcoming:!user&&queue[1]?{...queue[1]}:undefined,floorQueue:queue.slice(1,2).map(t=>t.agent),turn:!user&&queue[0]?{...queue[0]}:undefined,muted,members:[...members]};
     },
     prompt(text:string,agent:string|string[],conversation=false){

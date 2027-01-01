@@ -52,11 +52,11 @@ export function elevenVoice(env:NodeJS.ProcessEnv){
       const voices=resolveVoices((await response.json()).voices,preferred);
       if(Object.keys(voices).length<agents.length)cached=undefined;
       console.info("[voice-director]",JSON.stringify({event:"cloud_voices",voices}));
-      return JSON.stringify({voices,model:"eleven_v4_turbo"});
+      return JSON.stringify({voices,model:"eleven_flash_v2_5"});
     }catch{
       cached=undefined;
       console.warn("[voice-director] Voice lookup failed, trying configured IDs");
-      return JSON.stringify({voices:preferred});
+      return JSON.stringify({voices:preferred,model:"eleven_flash_v2_5"});
     }
   }
   return {config:()=>cached??=load(),token:(kind:unknown)=>voiceToken(key,kind,kind!=="realtime_scribe")};
