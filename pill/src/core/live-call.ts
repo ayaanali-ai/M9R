@@ -406,7 +406,16 @@ class Call {
     if(next && nextVoice && !this.staged && spoken(next.text)){
       this.staged={id:next.id,text:next.text,audio:[],done:false};
       void this.synthesize(next,nextVoice);
+      if(this.complete===turn.id)this.trimHandoffSilence();
     }
+  }
+  private trimHandoffSilence(){
+    if(!this.staged || !this.lastAudible || this.room?.turn?.agent===this.room?.upcoming?.agent)return;
+    // Only the completed utterance's trailing padding. Keep a quiet consonant margin.
+    const stop=Math.max(this.audio.currentTime+.008,this.lastAudible+.08);
+    if(stop>=this.next)return;
+    for(const source of this.playing)source.stop(stop);
+    this.next=stop;
   }
   finishAudio(id:string){
     const part=this.partial,turn=this.room?.turn;
@@ -423,6 +432,7 @@ class Call {
       this.partial=undefined;
     }
     this.complete=id;
+    this.trimHandoffSilence();
     if(!this.playing.size)this.release(id);
   }
   releaseFailed(id:string){

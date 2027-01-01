@@ -359,7 +359,7 @@ function callRig(t:import("node:test").TestContext,remote:boolean|"v4"|"flash"=f
     AudioContext:class{get currentTime(){return clock.time;}audioWorklet={addModule:async()=>{}};async resume(){}async close(){}
       createBufferSource=()=>({...node,onended:undefined as undefined|(()=>void),start(at:number){
         starts.push(at);if(playThrough)setTimeout(()=>this.onended?.(),1000*(at-clock.time+1));
-      },stop(at:number){stops.push(at);}});
+      },stop(at:number){stops.push(at);if(playThrough)setTimeout(()=>this.onended?.(),1000*(at-clock.time));}});
       createBuffer=(_channels:number,length:number)=>({length,duration:1,getChannelData:()=>new Float32Array(Math.max(length,100))});
       destination=output;
       createGain=()=>{
@@ -959,7 +959,7 @@ test("Flash handoff primes each voice, stages the peer clause and spaces playbac
   assert.match(d.calls[1]!.text,/under 15 words/);
   const b=sockets[base+1]!;
   assert.match(b.url,/Bob.*eleven_flash_v2_5/);
-  const padded=new Int16Array(2401);padded[0]=16384;
+  const padded=new Int16Array(5761);padded[0]=16384;
   a.emit({audio:Buffer.from(padded.buffer).toString("base64"),isFinal:true});await d.tick();
   d.calls[1]!.onClause!("conversation-2","Blue works.");d.sync();await d.tick();
   assert.equal(d.ui.snapshot().voice?.upcoming?.agent,"codex");
@@ -967,9 +967,10 @@ test("Flash handoff primes each voice, stages the peer clause and spaces playbac
   b.emit({audio:"AEA=",isFinal:true});await d.tick();
   d.answer(2,"Blue works.");d.sync();await d.tick();
   assert.equal(d.starts.length,1);
-  await d.tick(1010);d.sync();await d.tick();
+  await d.tick(850);await d.tick(72);d.sync();await d.tick();
+  await d.tick(88);await d.tick(72);d.sync();await d.tick();
   assert.equal(d.starts.length,2);
-  const gap=d.starts[1]!-d.starts[0]!-.9; // final 100 ms of A is silent
+  const gap=d.starts[1]!-d.starts[0]!-.76; // final 240 ms of A is silent
   assert.ok(gap>=.150&&gap<=.250,String(gap));
   assert.equal(d.calls.length,2);
 });
