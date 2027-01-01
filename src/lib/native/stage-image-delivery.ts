@@ -1,3 +1,21 @@
+type Tree = Record<string,unknown> | undefined;
+
+// A toolbar can survive a truncated page read. It says nothing about the new page.
+export function browserPixels(tree:Tree,status=tree?.status,initial=false){
+  return tree?.browserWindow===true && !tree.chrome && (initial || status!=="complete");
+}
+
+export function usableActionTree(parent:string|undefined,status:unknown,capture:Tree,unlabeled:boolean,elements:Record<string,unknown>[]){
+  return parent==="action" && status==="partial" && !unlabeled &&
+    !(capture?.dataUrl && (!capture.width || !capture.height)) &&
+    elements.some(el=>el.enabled!==false && el.label && el.ref);
+}
+
+export function publicTab(tree:Tree){
+  return tree?.browserWindow===true && typeof tree.selectedTabRef==="string" && /^[a-f0-9]{24}$/.test(tree.selectedTabRef)
+    ? {selectedTabRef:tree.selectedTabRef} : {};
+}
+
 /**
  * Section 6-3B: decides whether a legacy m9r_stage_action response carries pixels back to the model.
  * Live Notepad Save As (T796/T797) attached a 68-130 KB PNG after every key press and a 248 KB window+popup pair, even

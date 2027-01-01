@@ -254,6 +254,7 @@ export interface CuaStageCapture {
  */
 export interface CuaStageStructure {
   browserWindow?: true;
+  selectedTabRef?: string;
   visualFallback?: "on-request";
   status: "complete" | "partial" | "unavailable";
   /** Current viewport was observed; a complete UIA walk does not prove there is no offscreen content. */
@@ -2160,6 +2161,7 @@ async function driverInputAction(name: string, args: Record<string, unknown>, fa
       const refs = new Map(elements.map(({ native, mapped }) => [mapped.elementIndex, native.ref]));
       return {
         ...(browserWindow ? {browserWindow:true as const} : {}),
+        ...(tab ? {selectedTabRef:createHash("sha256").update(observationKey+"\0"+tab.identity).digest("hex").slice(0,24)} : {}),
         status: structure.status === "partial" || structure.truncated ? "partial" : "complete",
         coverage: contentCoverage("window", elements.map(({ mapped }) => mapped)),
         capturedAt: frame.capturedAt ?? now().toISOString(), screenRect: bounds,

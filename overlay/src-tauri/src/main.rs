@@ -1986,6 +1986,13 @@ pub(crate) fn report_hold_to_talk(app: &AppHandle, state: &Mutex<HoldToTalkState
 
 fn main() {
     let flags = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").unwrap_or_default();
+    // This overlay reaches the resident owner broker. Never feed it synthetic devices.
+    if flags.to_ascii_lowercase().contains("use-fake-device-for-media-stream")
+        || flags.to_ascii_lowercase().contains("use-file-for-fake-audio-capture")
+    {
+        eprintln!("Synthetic media requires a separate test client and isolated broker.");
+        std::process::exit(2);
+    }
     std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", format!("{flags} --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows"));
     overlay_diagnostics::init(m9r_home());
     let toggle_shortcut = Shortcut::new(Some(TOGGLE_HOTKEY_MODS), TOGGLE_HOTKEY_CODE);

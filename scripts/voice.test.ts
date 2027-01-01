@@ -302,6 +302,15 @@ function workingCall(mode:"solo"|"huddle",late=false){
   return {...d,calls:d.deliveries,result:(n:number,text:string)=>d.finish(text,d.calls[n-1],n)};
 }
 
+for(const voice of [true,false])for(const text of ["Hello","Open Chrome"]){
+  test("local owner routing "+(voice?"voice ":"Notch ")+text,t=>{
+    const d=discussion(voice);t.after(()=>d.ui.close());
+    d.ui.handleExtensionMessage({type:"ui-command",text,context:{},...(voice?{requestId:"voice-"+crypto.randomUUID()}:{} )});
+    assert.deepEqual(d.calls.map(c=>[c.handle,c.intent]),[["claude",text==="Hello"?"conversation":"work"]]);
+    assert.ok(d.calls[0]!.text.includes(text));
+    if(voice&&text==="Open Chrome")assert.match(d.calls[0]!.text,/direct owner instruction/i);
+  });
+}
 function discussion(voice:boolean){
   const members=["claude","codex","opencode"],calls:Parameters<NonNullable<SessionsPort["deliverOwnerTurn"]>>[0][]=[],stops:string[]=[];
   const logs:Record<string,unknown>[]=[];
@@ -1443,9 +1452,9 @@ test("11A a discussion opener and an unassigned correction start one reply, neve
     assert.deepEqual(d.deliveries.map(c=>[c.handle,c.intent]),[["codex","conversation"]],text);
   }
 });
-test("10A unassigned huddle work never silently selects the first agent",t=>{
+test("unassigned huddle work goes to one lead without broadcasting",t=>{
   const d=director("Open the map",["claude","codex"]);t.after(()=>d.ui.close());
-  assert.deepEqual(d.calls,[]);
+  assert.deepEqual(d.calls,["claude"]);
 });
 test("bounded spoken prefixes route codecs without recruiting incidental mentions",()=>{
   for(const [text,recipient] of [["No, no, no, don't worry about that. Okay, codecs, open Gemini then open code.","codex"],

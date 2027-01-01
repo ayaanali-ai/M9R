@@ -454,7 +454,7 @@ export interface SessionsPort {
   conversationBoard?(id:string,party:string[]):ReturnType<typeof import("./workspace-board").conversationBoard>;
   closeVoiceAsides?():Promise<void>;
   prepareVoiceAside?(agent:string):void;
-  deliverOwnerTurn?(input: { voice?:boolean; handle: string; text: string; intent: OwnerTurnIntent; requestId: string; prepareReply?:()=>string|undefined;
+  deliverOwnerTurn?(input: { voice?:boolean; ownerGoal?:string; handle: string; text: string; intent: OwnerTurnIntent; requestId: string; prepareReply?:()=>string|undefined;
     onClause?:(id:string,text:string)=>void;
     broadcastId?: string; broadcastRecipients?: readonly string[]; expectedTaskId?: string }): Promise<OwnerTurnDelivery> | OwnerTurnDelivery;
   deliverOwnerWorkflow?(input: { agents: string[]; text: string; requestId: string; execution?: "parallel" | "ordered" }): Promise<void>;
@@ -1047,7 +1047,7 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
       (correction || addition && (ownerTurnIntent(addition,true)!=="conversation" || addition.startsWith("put it in ")) || intent==="steer" && !/\btask T\d+/i.test(text))){
       const {agent,taskId}=follow;
       push({kind:"say",agent:"you",provider:"you",to:agent,text});
-      void Promise.resolve(sessions.deliverOwnerTurn({handle:agent,text:floor.prompt(text,agent),expectedTaskId:taskId,
+      void Promise.resolve(sessions.deliverOwnerTurn({handle:agent,text:floor.prompt(text,agent),ownerGoal:text,expectedTaskId:taskId,
         voice:!!floor.snapshot(),intent:"steer",requestId:message.requestId??newId()})).then(result=>{
           if(!result.ok)system(result.error,agent);
           else {notchPulse("steer",true,cursorEmerged);if(result.taskId)floor.redirected(agent,taskId,result.taskId);}
@@ -1187,7 +1187,7 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
     const addressedKnown = mentioned.some((handle) => known.includes(handle) || handle === "all");
     const rosterMistake = unknown.some((handle) => openingRoster.has(handle));
     if (targets.length === 0 || (unknown.length > 0 && sessions?.deliverOwnerTurn && (!addressedKnown || rosterMistake))) {
-      if (unknown.length === 0) system(`Who is this for? Start with ${known.map((h) => `@${h}`).join(" or ") || "an agent name"}.`);
+      if (unknown.length === 0) system(known.length?"I couldn't tell which task you meant. What should I do?":"Connect an agent to get started.");
       return;
     }
     lastAddressed = targets;
@@ -1244,6 +1244,7 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
         try{
           const prompt=()=>floor.prompt(text,handle,conversation);
           const delivery=port.deliverOwnerTurn!({handle,voice:!!selection,text:prompt(),
+            ...(!conversation?{ownerGoal:text}:{}),
             prepareReply:conversation?()=>current()?prompt():undefined:undefined,
             onClause:conversation&&selection?(id,line)=>{if(current())floor.clause(handle,id,redact(line));}:undefined,
             intent:conversation?"conversation":exactSteer?"steer":"work",requestId:followup?newId():selection?.split&&handle!==targets[0]?requestId+"-"+handle:requestId,

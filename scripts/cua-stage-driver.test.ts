@@ -3580,6 +3580,19 @@ test("Chrome tab: a field seen in a cut-off read is still usable while its tab s
     await driver.click("stage", 42, 24);
   })));
 
+test("browser observations expose stable opaque tab identity across truncated reads",async()=>withRoot(root=>
+  browserWithTruncatedReads(root,async({driver,select})=>{
+    const read=async()=>(await driver.readStructure("stage")).selectedTabRef;
+    const before=await read();
+    assert.ok(before);
+    assert.match(before,/^[a-f0-9]{24}$/);
+    assert.equal(await read(),before);
+    select(1);
+    const after=await read();
+    assert.ok(after);
+    assert.notEqual(after,before);
+  })));
+
 test("Chrome tab: Ctrl+T then the address bar works in the tab it opened", async () => withRoot((root) =>
   browserWithTruncatedReads(root, async ({ driver, fixture, address, keys }) => {
     await address();

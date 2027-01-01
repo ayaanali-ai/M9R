@@ -31,7 +31,7 @@ import { compactObservationPayload } from "./observation-payload";
 import { persistFinalReceipt } from "./receipt-persistence";
 import { workspaceFields,editorFields } from "./workspace-board";
 import { buildNumberedList, createWindowNumbering, resolveNumberedActionRefs, type WindowNumbering } from "./observation-numbered-list";
-import { shouldDeliverActionImage } from "./stage-image-delivery";
+import { browserPixels, publicTab, shouldDeliverActionImage, usableActionTree } from "./stage-image-delivery";
 import { enterFocusMismatch, isOrdinaryReversibleAction, isTextInputControl, ordinaryActionEffectStatus, ordinaryActionMayContinue } from "./action-evidence";
 import type { WorkflowPreferenceLedger } from "./workflow-preferences";
 import type { ObservationModalityLedger } from "./observation-modality-ledger";
@@ -1015,10 +1015,8 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     if (structureStatus === "complete" && unlabeledInteractive) structureStatus = "partial";
     let visibleCapture = input.representation === "visual" || popupEvidenceNeeded
       || (input.retainActionPixels && typeof capture?.dataUrl === "string" && capture.dataUrl.length > 0) ? capture : undefined;
-    const usablePartial = input.observationParent === "action" && structureStatus === "partial"
-      && !(capture?.dataUrl && (!capture.width || !capture.height))
-      && !unlabeledInteractive && structureElements.some(el => el.enabled !== false && el.label && el.ref);
-    const browserFrame = (input.observationParent ?? "observe") === "observe" && structure?.browserWindow === true && !structure.chrome;
+    const usablePartial = usableActionTree(input.observationParent,structureStatus,capture,unlabeledInteractive,structureElements);
+    const browserFrame = browserPixels(structure,structureStatus,(input.observationParent??"observe")==="observe");
     if (input.representation === "structured" && (browserFrame || structureStatus !== "complete" && !usablePartial) && !visibleCapture) {
       const sameCallFallback = recordOf(structure?.fallbackCapture);
       if (sameCallFallback && typeof sameCallFallback.dataUrl === "string") visibleCapture = sameCallFallback;
@@ -1252,6 +1250,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
     const structuredObservation = structure && structureStatus ? {
       ...(structure.chrome ? {chrome:structure.chrome, hint:"Use m9r_computer_program with these exact role, label and optional link value selectors."} : {}),
       status: structureStatus,
+      ...publicTab(structure),
       capturedAt: typeof structure.capturedAt === "string" ? structure.capturedAt : new Date(observedAt).toISOString(),
       ...(typeof structure.appName === "string" ? { appName: structure.appName.slice(0, 120) } : {}),
       ...(typeof structure.windowRef === "string" ? { windowRef: structure.windowRef.slice(0, 128) } : {}),
@@ -2275,7 +2274,7 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       // A fresh visual observation is actionable only if the provider receives its pixels.
       // Preserve popup and recovery evidence even when the parent also has a complete tree.
       const updatedContext = updated?.record.context;
-      const deliveryNeedsPixels = shouldDeliverActionImage({ includeScreenshot: action.includeScreenshot === true,
+      const deliveryNeedsPixels = shouldDeliverActionImage({ includeScreenshot: action.includeScreenshot === true || browserPixels(recordOf(capture?.structure)),
         failed: Boolean(resultError),
         popupOpen: (updatedContext?.kind === "desktop" && updatedContext.popupFrame !== undefined)
           || (Array.isArray(capture?.ownedPopups) && capture.ownedPopups.length > 0),

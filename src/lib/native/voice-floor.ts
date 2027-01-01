@@ -1,5 +1,5 @@
 import { spoken, voiceFor, reviewPlayback, publishPlayback, streamingIndex, takeStreaming, type Turn, type Queued } from "./voice-identity";
-import {assignments,address,discussion,floorPrompt,replyTarget,readReply,type Reply} from "./conversation-reply";
+import {assignments,address,discussion,floorPrompt,replyTarget,readReply,workLead,type Reply} from "./conversation-reply";
 import {localIntent} from "./local-reflexes";
 import {logRecognition,speechId} from "./latency-telemetry";
 const maxTurns=1+4; // owner reply, then at most four passes
@@ -279,7 +279,7 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
       if(split)return {active:[...split.keys()],addressed:true,discussion:false,split};
       if(!named.length && held && Date.now()<held.until && known.includes(held.agent)
         && (!selected.length||selected.includes(held.agent)))named.push(held.agent);
-      const prior=work && members.length>1 && !groupQuestion?(party?.length===1?party:[]):members;
+      const prior=work && members.length>1 && !groupQuestion?workLead(text,members,party):members;
       const active=(named.length?named:(selected.length===1||(!work&&selected.length))?selected:prior).filter(h=>members.includes(h));
       if(!rest && active.length===1 && named.length===1 && mode==="huddle"){
         vocative={agent:active[0]!,until:Date.now()+3500};

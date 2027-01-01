@@ -147,6 +147,16 @@ export function normalizeComputerUseActionWire(value: unknown): unknown {
   }
   if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
   const action = normalizeActionAliases(value as Record<string, unknown>);
+  // Some providers encode a single shortcut as a flat key list. Normalize before
+  // policy checks so the approved chord and the dispatched chord are identical.
+  if (action.kind === "keys" && Array.isArray(action.keys)) {
+    const keys:unknown[]=action.keys;
+    if(keys.length>=2 && keys.length<=4 &&
+      keys.slice(0,-1).every(k=>typeof k==="string" && Object.hasOwn(MODIFIER_NAMES,k.toLowerCase())) &&
+      typeof keys.at(-1)==="string" && isKeyName(keys.at(-1)) &&
+      !Object.hasOwn(MODIFIER_NAMES,String(keys.at(-1)).toLowerCase()))
+      return {...action,keys:[keys.join("+")]};
+  }
   if (action.kind !== "key") return action;
   if (Array.isArray(action.modifiers)) action.modifiers = action.modifiers.map((item) => typeof item === "string" ? MODIFIER_NAMES[item.toLowerCase()] ?? item : item);
   const chord = typeof action.key === "string" && action.modifiers === undefined && action.key.includes("+") ? parseKeyChord(action.key) : undefined;
@@ -298,6 +308,7 @@ export const computerUseActionSchema = z.discriminatedUnion("kind", [
     kind: z.literal("keys"),
     /** Up to eight chords pressed in order in one exact app window, such as ["Ctrl+A", "Delete"] or ["1", "2", "+", "3", "="]. */
     keys: z.array(z.string().min(1).max(48)
+      .refine(chord=>!Object.hasOwn(MODIFIER_NAMES,parseKeyChord(chord)?.key.toLowerCase()??""),"Group modifiers with their key in one chord, for example Ctrl+T.")
       .refine((chord) => isKeyName(parseKeyChord(chord)?.key), "Each item is one key, optionally with Ctrl+, Alt+, Shift+ or Win+ before it.")
       .refine((chord) => !isActivationKey(parseKeyChord(chord)?.key ?? ""), "Enter and Space activate whatever has focus, so they cannot be in a sequence. Nothing was sent. Send the same list without it, then press it as its own kind:'key' action, or use submit:true when filling a field."))
       .min(1).max(8)

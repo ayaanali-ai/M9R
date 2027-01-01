@@ -26,7 +26,7 @@ async function harness(state: { chrome?:Json; browserWindow?:boolean; elements: 
   const sent: Json[] = [];
   const timings: StageTimingEvent[] = [];
   let generation = 0;
-  const structure = (status: string) => { generation += 1; return { status, chrome:state.chrome, browserWindow:state.browserWindow, appName: "fixture", windowRef: "fixture-window", capturedAt: new Date().toISOString(),
+  const structure = (status: string) => { generation += 1; return { status, chrome:state.chrome, browserWindow:state.browserWindow, selectedTabRef:state.browserWindow?"b".repeat(24):undefined, appName: "fixture", windowRef: "fixture-window", capturedAt: new Date().toISOString(),
     screenRect: { x: 0, y: 0, width: 800, height: 600 }, elements: state.elements.map((element) => ({ ...element, ref: `${String(element.ref)}-g${generation}` })) }; };
   const web = {
     prepareTaskStage: async () => ({ ok: true }),
@@ -87,11 +87,47 @@ test("T1124 navigate with missing omnibox uses one broker batch on a browser onl
   }
 });
 
+test("ambiguous modifier sequences and activation shortcuts never dispatch",async()=>{
+  for(const keys of [["Control","T","W"],["Control","Ctrl","T"],["Ctrl","Enter"],["Alt","Shift"]]){
+    const f=await harness({elements:[field()]});
+    try{
+      const seen=await f.observe();
+      await f.act({kind:"keys",keys,operationId:"invalid",targetId:seen.targetId,targetRevision:seen.revision});
+      assert.equal(f.sent.some(s=>["press_keys","hotkey","press_key"].includes(String(s.kind))),false);
+    }finally{f.close();}
+  }
+});
+
+test("split keyboard modifiers produce one chord, never unrelated keypresses",async()=>{
+  for(const [keys,expected] of [[["Ctrl","T"],[["Control","T"]]],[["Control","Shift","p"],[["Control","Shift","p"]]],[["Ctrl+A","Delete"],[["Control","A"],["Delete"]]]] as const){
+    const f=await harness({elements:[field()]});
+    try{
+      const seen=await f.observe();
+      await f.act({kind:"keys",keys,operationId:"chord",targetId:seen.targetId,targetRevision:seen.revision});
+      assert.deepEqual(f.sent.find(s=>s.kind==="press_keys")?.keys,expected);
+    }finally{f.close();}
+  }
+});
+
+test("partial browser tree after a new tab shortcut supplies current visual evidence even with a toolbar",async()=>{
+  for(const postImage of [true,false]){
+    const f=await harness({browserWindow:true,elements:[button("Back","3")],postStatus:"partial",postImage});
+    try{
+      const seen=await f.observe();
+      const reply=await f.act({kind:"key",key:"t",modifiers:["Control"],operationId:"tab",targetId:seen.targetId,targetRevision:seen.revision});
+      assert.equal(result(reply).dispatchStatus,"dispatched");
+      assert.deepEqual(f.sent.find(s=>s.kind==="hotkey")?.keys,["Control","t"]);
+      assert.equal(reply.content.filter(c=>c.type==="image").length,1);
+    }finally{f.close();}
+  }
+});
+
 test("T1131 dense non-CDP browser observe includes pixels, subsequent actions do not",async()=>{
   const f=await harness({browserWindow:true,elements:[field(),list,button("Back","3"),button("Home","4")],postImage:true});
   try{
     const seen=await f.call("m9r_computer_observe",{target:"app-window",appWindowHandle});
     assert.equal(seen.content.filter(c=>c.type==="image").length,1);
+    assert.equal(((seen.structuredContent.observation as Json).structure as Json).selectedTabRef,"b".repeat(24));
     const {targetId,revision}=seen.structuredContent.target as Json;
     const reply=await f.act({kind:"key",key:"Escape",operationId:"esc",targetId,targetRevision:revision});
     assert.equal(result(reply).dispatchStatus,"dispatched");

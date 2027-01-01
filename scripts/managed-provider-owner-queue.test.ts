@@ -104,6 +104,8 @@ test("Unified cold voice dispatch durably prepares owner work and claims it in a
   ui.handleExtensionMessage({type:"ui-command",text:"@codex could you draw a circle?",context:{},requestId:"voice-origin"});
   await waitForOwnerTurn(()=>!!gate?.sent.length);
   console.log("Unified startup",performance.now()-start,writes);
+  assert.doesNotMatch(store.getTask("T1")!.goal,/Room \(untrusted|Live solo call/);
+  assert.match(gate!.sent[0]!.prompt,/Live solo call/);
   assert.ok(store.getTask("T1")?.logicalContext);
   assert.deepEqual(store.getTask("T1")?.runtimeBuildIds,["b".repeat(64)]);
   assert.deepEqual(writes.filter(w=>w!=="setDelivery"||writes.indexOf(w)<writes.indexOf("claimProviderDelivery")),["addTask","claimProviderDelivery"]);
