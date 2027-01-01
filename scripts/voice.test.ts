@@ -86,7 +86,7 @@ test("Kokoro 1.2 finalized strings flush the last clause and complete",async()=>
     readonly url:string; constructor(url:string){this.url=url;sockets.push(this);queueMicrotask(()=>this.onopen?.());}
     send(body:string){this.sent.push(JSON.parse(body));}
     emit(data:unknown){this.onmessage?.({data:JSON.stringify(data)});}
-    close(){this.closed=true;this.onclose?.();}
+    close(){if(this.closed)return;this.closed=true;this.readyState=3;this.onclose?.();}
   }
 
 test("resumed speech maintains Scribe continuity, live huddle survives STT timeout, serializes retries and recovers native speech and releases only after actual playback",async t=>{
@@ -438,6 +438,27 @@ for(const mode of ["ready","failed","expired"])test("spoken reply overlaps a del
   await d.tick(600);
   d.answer(2,"Try another version.");d.sync();await d.tick();
   assert.match(sockets.at(-1)!.url,mode==="ready"?/single_use_token=ticket2/:/single_use_token=ticket3/);
+});
+
+for(const outcome of ["use","disconnect","interrupt"])test("dialogue socket overlaps inference without speaking early: "+outcome,async t=>{
+  let requests=0;
+  const d=await spokenRig(t,async()=>"warm"+(++requests));
+  await d.segment("Claude, what do you recommend?",1100);
+  const ws=sockets.at(-1)!;
+  assert.match(ws.url,/text-to-dialogue/);
+  assert.deepEqual(ws.sent,[]);
+  if(outcome==="interrupt"){
+    d.interrupt();await d.tick();
+    assert.ok(ws.closed);assert.deepEqual(ws.sent,[]);
+    return;
+  }
+  if(outcome==="disconnect")ws.close();
+  d.answer(1,"Try a short demo.");d.sync();await d.tick();
+  const active=sockets.at(-1)!;
+  assert.equal(requests,outcome==="use"?1:2);
+  assert.equal(active===ws,outcome==="use");
+  assert.deepEqual(active.sent[1]?.inputs,[{voice_id:"Alice",text:"Try a short demo.",new_turn:false}]);
+  assert.equal(active.sent.length,3);
 });
 
 test("11A randomized spoken turns preserve the request, owner and work boundary",async t=>{

@@ -1,4 +1,4 @@
-import { streamVoice, scribe } from "./eleven";
+import { streamVoice, scribe, speechSocket } from "./eleven";
 import { spoken, voiceFor } from "../../../src/lib/native/voice-identity";
 import { endDelay, interruptAudio, ringback } from "./call-audio";
 import { stopSpeaking } from "./voice";
@@ -43,18 +43,26 @@ class Call {
   cloud?:{voices:Record<string,string>;model?:string};
   speech?:AbortController;
   recognition?:ReturnType<typeof scribe>;
-  private prepared?:{kind:string;until:number;key:Promise<string>};
+  private prepared?:{kind:string;until:number;key:Promise<string|WebSocket>;timer:number};
+  private discardPrepared(){
+    const ticket=this.prepared;
+    this.prepared=undefined;
+    if(!ticket)return;
+    clearTimeout(ticket.timer);
+    void ticket.key.then(key=>{if(typeof key!=="string")key.close();}).catch(()=>{});
+  }
   private requestToken=async(voiceToken:string)=>String(await this.control({voiceToken})??"");
   token=async(kind:string)=>{
     const ticket=this.prepared;
     if(ticket?.kind===kind){
       this.prepared=undefined;
+      clearTimeout(ticket.timer);
+      const key=await ticket.key;
       if(Date.now()<ticket.until){
-        const key=await ticket.key;
-        if(live!==this || this.muted || this.speaking)return "";
-        // Preserve provider refusals and their existing retry budget.
-        if(key)return key;
+        if(live===this && !this.muted && !this.speaking && key && (typeof key==="string" || key.readyState<2))return key;
       }
+      if(typeof key!=="string")key.close();
+      if(live!==this || this.muted || this.speaking)return "";
     }
     return this.requestToken(kind);
   };
@@ -440,7 +448,7 @@ class Call {
       this.next=0;
   }
   connectRecognition(){
-    this.recognition=scribe(this.token,()=>{
+    this.recognition=scribe(this.requestToken,()=>{
       if(live===this && this.speaking && !this.muted)void this.control({prep:true}).catch(()=>{});
     },this.members);
     for(const frame of this.frames)this.recognition.push(frame);
@@ -451,7 +459,7 @@ class Call {
     if(score>.6){
       this.speechEnd=Date.now();
       if(!this.speaking){
-        this.prepared=undefined;
+        this.discardPrepared();
         this.replaysLeft=2;
         this.utteranceId="voice-"+crypto.randomUUID();
         this.speaking=true;
@@ -554,19 +562,27 @@ class Call {
       if(result!=="handled" && text && live===this && !this.muted)await this.send(text,this.members,utteranceId);
       if(text && live===this && !this.muted && !this.speaking && this.utteranceId===utteranceId && this.cloud?.voices){
         const kind=this.cloud.model==="eleven_v4_turbo"?"ttd_websocket":"tts_websocket";
-        this.prepared={kind,until:Date.now()+10000,key:this.requestToken(kind).catch(()=>"")};
+        this.discardPrepared();
+        const key=this.requestToken(kind).then(value=>{
+          if(kind!=="ttd_websocket" || !value || value.startsWith("error:"))return value;
+          if(live!==this || this.muted || this.utteranceId!==utteranceId)return "";
+          const socket=speechSocket(value);
+          socket.onerror=()=>socket.close();
+          return socket;
+        }).catch(()=>"");
+        this.prepared={kind,until:Date.now()+10000,key,timer:window.setTimeout(()=>this.discardPrepared(),10000)};
       }
     }).catch(()=>this.close("Could not deliver speech"));
   }
   mute(){
-    this.prepared=undefined;
+    this.discardPrepared();
     this.muted=!this.muted;
     for(const track of this.stream?.getTracks()??[])track.enabled=!this.muted;
     if(this.muted){this.recognition?.close();this.recognition=undefined;this.frames=[];this.version++;if(this.speaking){clearTimeout(this.timer);this.timer=undefined;this.speaking=false;}}
     void this.control({muted:this.muted}).catch(()=>this.close("Mute failed"));
   }
   close(message?:string){
-    this.prepared=undefined;
+    this.discardPrepared();
     if(live!==this)return;
     voiceMotion.interrupted=undefined;voiceMotion.until=0;
     live=undefined;this.stopRing?.();this.cut();clearInterval(this.meterTimer);clearTimeout(this.synthesisTimer);

@@ -1078,7 +1078,9 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       reply = voice || kind === "conversation" ? conversationReply(profile.handle, teammates(profile),
         onClause&&(text=>{if(!fenced.has(taskId)&&active.get(profile.connectionId)===running)onClause(taskId,text);}),
         ()=>speechTiming(utteranceId,"first_safe_text",taskId,Date.now(),runId)) : undefined;
-      speechTiming(utteranceId,"provider_send",taskId,dispatchStart,runId);
+      speechTiming(utteranceId,"provider_send",taskId,dispatchStart,runId,{
+        temperature:latencyTemperature,osPid:connection.osPid,redactedConnId:safeHash(profile.connectionId).slice(0,12)
+      });
       for await (let event of supervisor.dispatch(task)) {
         if(published && event.kind!=="result")continue;
         // A stopped/replaced turn may still yield one queued provider event
@@ -1136,6 +1138,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
         // prompt has been submitted. Accept only an explicit transport receipt
         // (or a result, which proves the provider accepted the turn).
         if (!accepted && (event.kind === "accepted" || event.kind === "result")) {
+          if(event.kind==="accepted" && profile.provider==="claude-code")speechTiming(utteranceId,"claude_stdin_accepted",taskId,eventAt,runId);
           clearTimeout(confirmationWatchdog);
           recordTurnTiming(taskId, runId, "provider-acceptance", dispatchStart, eventAt, "ok", undefined, eventTick - dispatchStartTick);
           acceptanceRecorded = true;
