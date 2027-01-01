@@ -492,6 +492,30 @@ for(const name of ["Claude","c- Claude"])test("8I wait actually redirects the st
   assert.ok(d.replies().some(row=>row.text==="Note edited."));
 });
 
+test("voice redirect after wait reaches the named peer instead of the previous speaker",async t=>{
+  const d=await spokenRig(t);
+  await d.segment("Claude, explain gravity.",1100);d.answer(1,"Gravity attracts objects.");
+  await d.segment("Wait, Codex, change the audience to astronauts. Give me a new slogan using the same exhibit name.",1100);
+  assert.equal(d.calls[1]?.handle,"codex");
+});
+
+for(const tail of ['"Let Codex answer."',"Let Sam answer.","Let Codex answer later."])
+test("voice ignores indirect invitations "+tail,t=>{
+  const d=discussion(true);t.after(()=>d.ui.close());
+  d.ask("Claude, what do you think? "+tail);
+  d.answer(1,"Good idea.");d.play();
+  assert.deepEqual(d.calls.map(c=>c.handle),["claude"]);
+});
+
+test("voice owner explicitly invites a peer even after an indirect reply",async t=>{
+  const d=await spokenRig(t);
+  await d.segment("Claude, invent a name. Ask Codex for a slogan. Let Codex answer.",1100);
+  d.answer(1,"Nova Launch. I sent Codex a request for a short slogan using it.");
+  assert.deepEqual(d.calls.map(c=>[c.handle,c.intent]),[["claude","conversation"],["codex","conversation"]]);
+  d.answer(2,"Nova Launch, beyond the sky.");await d.tick();
+  assert.equal(d.calls.length,2);
+});
+
 test("8I installed Scribe false start addresses Codex for the rollback question",async t=>{
   const d=discussion(true);t.after(()=>d.ui.close());
   d.ask("Wait, actually, c- Codex, what about rollback?");
@@ -552,6 +576,31 @@ test("resumed correction before a delayed Scribe timeout retains the full uttera
   await d.tick();await d.tick(4000);
   assert.deepEqual(d.commands.filter(c=>c.transcript).map(c=>c.transcript),["Codex, change the audience to astronauts."]);
 });
+test("two resumed pauses leave a live recognition stream and report only the final transcript",async t=>{
+  const d=callRig(t,"v4",4000);
+  const quiet=()=>{for(let i=0;i<13;i++)d.workers[0]!.onmessage!({data:{audio:new Float32Array(512),score:0}} as MessageEvent);};
+  d.start();await d.tick();d.interrupt();await d.tick();
+  for(let i=0;i<2;i++){
+    const previous=sockets.at(-1)!;
+    quiet();await d.tick(50);d.interrupt();await d.tick(650);
+    assert.notEqual(sockets.at(-1),previous);
+    assert.ok(previous.closed);
+  }
+  quiet();await d.tick(50);
+  sockets.at(-1)!.emit({message_type:"committed_transcript",text:"Claude, ask Codex for a title."});
+  await d.tick();await d.tick(3500);
+  assert.equal(d.commands.filter(c=>c.stt).length,1);
+  assert.deepEqual(d.commands.filter(c=>c.transcript).map(c=>c.transcript),["Claude, ask Codex for a title."]);
+});
+
+test("spoken invitation survives a conversation upgraded to work without granting peer tools",t=>{
+  const d=discussion(true);t.after(()=>d.ui.close());
+  d.ask("Claude, invent a name. Ask Codex for a tagline. Let Codex answer.");
+  d.answer(1,'{"kind":"act"}');
+  d.answer(2,"Nova Launch. I asked Codex.");
+  assert.deepEqual(d.calls.map(c=>[c.handle,c.intent]),[["claude","conversation"],["claude","work"],["codex","conversation"]]);
+});
+
 test("12 resumed speech after Scribe failure replays the full utterance once without a second Whisper",async t=>{
   const d=callRig(t,"v4",4000);
   const quiet=()=>{for(let i=0;i<13;i++)d.workers[0]!.onmessage!({data:{audio:new Float32Array(512),score:0}} as MessageEvent);};

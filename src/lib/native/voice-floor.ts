@@ -337,7 +337,7 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
       }
       if(taskId && taskId!==pending.taskId)return;
       taskId??=pending.taskId;
-      workItems.delete(pending);
+      const wasWork=workItems.delete(pending);
       if(pending.ack && turn.text.startsWith(pending.ack))turn={...turn,text:turn.text.slice(pending.ack.length).trim()};
       jobs.delete(turn.agent);
       const prefix=queue[0]?.streaming&&queue[0].taskId===taskId?queue.shift():undefined;
@@ -350,10 +350,11 @@ export function createVoiceFloor(changed:()=>void, cancel:(agent:string,id:strin
         const {names,rest}=address(audio?item.text:turn.text,peers);
         if(!rest||names.length!==1||names[0]!==reply.nextSpeaker)reply={...reply,kind:"answer",nextSpeaker:undefined};
       }
-      const {target,nextSpeaker}=replyTarget(reply,item.text,peers);
+      const direct=mode==="huddle" && party.length===1 && count===(wasWork?2:1) && pending.parent===room.owner.id;
+      const {target,nextSpeaker}=replyTarget(reply,item.text,peers,direct?room.owner.text:undefined);
       if(nextSpeaker && target!=="user")limit=maxTurns;
       // A natural question on an independent review earns one answer. Its answer cannot extend the chain.
-      else if(target&&pending.parent===room.owner.id&&(count===1||reply.kind==="question"))limit=Math.max(limit,count+1);
+      else if(target&&pending.parent===room.owner.id&&(direct||count===1||reply.kind==="question"))limit=Math.max(limit,count+1);
       if(next?.agent===turn.agent&&target)next=undefined;
       room.commit(turn,pending.parent,reply,!audio);
       if(voiceId&&audio){

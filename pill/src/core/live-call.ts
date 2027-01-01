@@ -65,7 +65,7 @@ class Call {
   audioReported=false;
   version=0;
   decoding?:number;
-  reconnected=false;
+  replaysLeft=0;
   retryUntil=0;
   retryStt?:number;
   voiceState?:{id:string;status:"RETRYING SPEECH"|"LOCAL VOICE"};
@@ -437,15 +437,15 @@ class Call {
     if(score>.6){
       this.speechEnd=Date.now();
       if(!this.speaking){
-        this.reconnected=false;
+        this.replaysLeft=2;
         this.utteranceId="voice-"+crypto.randomUUID();
         this.speaking=true;
         voiceMotion.interrupted=voiceMotion.level?.agent??this.room?.turn?.agent;
         voiceMotion.until=performance.now()+150;
         this.interrupt(true);
-      }else if(this.quiet>=13 && this.recognition?.reason && !this.reconnected){
+      }else if(this.quiet>=13 && this.recognition?.reason && this.replaysLeft>0){
         // A paused utterance may resume while its partial local decode is still running.
-        this.reconnected=true;
+        this.replaysLeft--;
         this.decoding=undefined;
         this.recognition.close(this.recognition.reason);
         this.recognition=undefined;
@@ -493,9 +493,9 @@ class Call {
           if(localAt!==undefined)return;
           if(live!==this||id!==this.version){
             // Speech resumed before the previous commit timed out. Keep a healthy
-            // socket across pauses, but replay this utterance once if it failed.
-            if(live===this&&this.recognition===remote&&remote.reason&&this.speaking&&!this.muted&&!this.reconnected){
-              this.reconnected=true;
+            // socket across pauses. Both recovery paths share a bounded replay budget.
+            if(live===this&&this.recognition===remote&&remote.reason&&this.speaking&&!this.muted&&this.replaysLeft>0){
+              this.replaysLeft--;
               remote.close(remote.reason);
               this.connectRecognition();
             }
@@ -511,14 +511,13 @@ class Call {
         },reject);
       }).finally(()=>{if(remote.reason)remote.close(remote.reason);}):local();
       void transcript.then(value=>{
-        if(live===this)report();
         if(live!==this || id!==this.version || this.muted || !this.speaking)return;
+        report();
         const text=String(value??"").trim();
         this.timer=window.setTimeout(()=>this.finishSpeech(text),endDelay(text,Date.now()-speechEnd));
       }).catch(error=>{
-        if(live!==this)return;
+        if(live!==this||id!==this.version||this.muted||!this.speaking)return;
         report(error??"Unknown STT failure");
-        if(id!==this.version||this.muted||!this.speaking)return;
         this.retryUntil=performance.now()+3000;
         this.finishSpeech("");
       }).finally(()=>{if(this.decoding===id)this.decoding=undefined;if(this.retryStt===id){this.retryStt=undefined;if(live===this)this.reportFrame?.();}});
