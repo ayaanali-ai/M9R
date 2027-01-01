@@ -342,7 +342,7 @@ test("12 direct recap asks for an answer and records a silent provider without s
   assert.ok(d.logs.some(x=>x.event==="floor_release"&&x.reason==="provider_pass"&&x.agentId==="claude"));
 });
 
-function callRig(t:import("node:test").TestContext,remote:boolean|"v4"=false,whisperMs?:number,playThrough=false,catalog?:Promise<string>){
+function callRig(t:import("node:test").TestContext,remote:boolean|"v4"=false,whisperMs?:number,playThrough=false,catalog?:Promise<string>,dialogueToken?:()=>Promise<string>,scribeToken?:Promise<string>){
   t.mock.timers.enable({apis:whisperMs===undefined?["setTimeout","setInterval"]:["setTimeout","setInterval","Date"],now:Date.now()});
   const d=discussion(false),saved=new Map<string,PropertyDescriptor|undefined>();
   const tracks=[{enabled:true,onended:()=>{},stop(){this.enabled=false;}}];
@@ -377,6 +377,8 @@ function callRig(t:import("node:test").TestContext,remote:boolean|"v4"=false,whi
     if(name==="voice_synthesize"){synth.push(String(args?.text));return new Int16Array([500]).buffer;}
     if(name==="voice_control"){
       const body=args!.body as Record<string,unknown>;commands.push(body);
+      if(body.voiceToken==="ttd_websocket" && dialogueToken)return dialogueToken();
+      if(body.voiceToken==="realtime_scribe" && scribeToken)return scribeToken;
       if(body.voiceToken)return "test";
       if(catalog&&body.voiceConfig===true)return catalog;
       const accepted=d.ui.voice(body);
@@ -399,8 +401,8 @@ function callRig(t:import("node:test").TestContext,remote:boolean|"v4"=false,whi
   return {...d,clock,start,commands,tick,tracks,workers,tones,starts,stops,cancellations:d.stops,synth,sync,interrupt,gains,shown:()=>shown};
 }
 
-async function spokenRig(t:import("node:test").TestContext){
-  const d=callRig(t,"v4",400);
+async function spokenRig(t:import("node:test").TestContext,token?:()=>Promise<string>){
+  const d=callRig(t,"v4",400,false,undefined,token);
   d.members.splice(d.members.indexOf("opencode"),1);
   d.start();await d.tick();
   async function segment(text:string,gap:number,latency=80){
@@ -415,6 +417,28 @@ async function spokenRig(t:import("node:test").TestContext){
   }
   return {...d,segment};
 }
+
+for(const mode of ["ready","failed","expired"])test("spoken reply overlaps a delayed single-use credential: "+mode,async t=>{
+  let requests=0;
+  const d=await spokenRig(t,async()=>{
+    const id=++requests;
+    if(id===1){
+      await new Promise(resolve=>setTimeout(resolve,500));
+      if(mode==="failed")throw Error("token unavailable");
+    }
+    return "ticket"+id;
+  });
+  assert.equal(requests,0);
+  await d.segment("Claude, what do you think?",1100);
+  await d.tick(mode==="expired"?15000:600);
+  d.answer(1,"A promising start.");d.sync();await d.tick();
+  assert.match(sockets.at(-1)!.url,mode==="ready"?/single_use_token=ticket1/:/single_use_token=ticket2/);
+  assert.equal(requests,mode==="ready"?1:2);
+  await d.segment("Codex, any suggestions?",1100);
+  await d.tick(600);
+  d.answer(2,"Try another version.");d.sync();await d.tick();
+  assert.match(sockets.at(-1)!.url,mode==="ready"?/single_use_token=ticket2/:/single_use_token=ticket3/);
+});
 
 test("11A randomized spoken turns preserve the request, owner and work boundary",async t=>{
   const {seed,trials}=huddleTrials();
@@ -631,6 +655,24 @@ test("12 resumed speech after Scribe failure replays the full utterance once wit
   await d.tick();await d.tick(4500);
   assert.equal(d.commands.filter(c=>c.whisper).length,1);
   assert.deepEqual(d.commands.filter(c=>c.transcript).map(c=>c.transcript),["Claude, what is our plan?"]);
+});
+
+for(const recovered of [false,true])test("pending Scribe token leaves Whisper its full deadline, late cloud wins once: "+recovered,async t=>{
+  const token=Promise.withResolvers<string>();
+  const d=callRig(t,"v4",2150,false,undefined,undefined,token.promise);
+  d.start();await d.tick();d.interrupt();await d.tick(416);
+  for(let i=0;i<13;i++)d.workers[0]!.onmessage!({data:{audio:new Float32Array(512),score:0}} as MessageEvent);
+  await d.tick();
+  assert.equal(d.commands.filter(c=>c.whisper).length,1);
+  if(recovered){
+    token.resolve("test");await d.tick();
+    sockets.at(-1)!.emit({message_type:"committed_transcript",text:"Cloud recovered."});await d.tick();
+  }
+  await d.tick(650);await d.tick(1500);await d.tick(1000);
+  token.resolve("");await d.tick();
+  assert.deepEqual(d.commands.filter(c=>c.transcript).map(c=>c.transcript),[recovered?"Cloud recovered.":"Recovered."]);
+  assert.equal(d.commands.filter(c=>c.whisper).length,1);
+  assert.equal(d.commands.filter(c=>c.stt).length,1);
 });
 
 test("8I final bounds Scribe and stalled Whisper together from speech end and ignores late text",async t=>{

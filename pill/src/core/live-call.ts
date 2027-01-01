@@ -43,7 +43,21 @@ class Call {
   cloud?:{voices:Record<string,string>;model?:string};
   speech?:AbortController;
   recognition?:ReturnType<typeof scribe>;
-  token=async(voiceToken:string)=>String(await this.control({voiceToken})??"");
+  private prepared?:{kind:string;until:number;key:Promise<string>};
+  private requestToken=async(voiceToken:string)=>String(await this.control({voiceToken})??"");
+  token=async(kind:string)=>{
+    const ticket=this.prepared;
+    if(ticket?.kind===kind){
+      this.prepared=undefined;
+      if(Date.now()<ticket.until){
+        const key=await ticket.key;
+        if(live!==this || this.muted || this.speaking)return "";
+        // Preserve provider refusals and their existing retry budget.
+        if(key)return key;
+      }
+    }
+    return this.requestToken(kind);
+  };
   workers=new Map<string,Worker>();
   playing=new Set<AudioBufferSourceNode>();
   bus=this.audio.createGain();
@@ -437,6 +451,7 @@ class Call {
     if(score>.6){
       this.speechEnd=Date.now();
       if(!this.speaking){
+        this.prepared=undefined;
         this.replaysLeft=2;
         this.utteranceId="voice-"+crypto.randomUUID();
         this.speaking=true;
@@ -487,9 +502,12 @@ class Call {
         }finally{clearTimeout(timer);}
       };
       const remote=this.recognition;
-      // Start recovery at 650ms without discarding a valid commit still in flight.
+      // An unopened socket hasn't sent any audio. Give local decoding the
+      // remaining deadline immediately, while allowing a late commit to win.
       const transcript=remote?new Promise<unknown>((resolve,reject)=>{
+        let earlyFailure:Error|undefined;
         const recover=()=>{
+          if(earlyFailure)return reject(earlyFailure);
           if(localAt!==undefined)return;
           if(live!==this||id!==this.version){
             // Speech resumed before the previous commit timed out. Keep a healthy
@@ -502,13 +520,17 @@ class Call {
             return resolve(undefined);
           }
           this.retryStt=id;backend="whisper";this.reportFrame?.();
-          void local().then(resolve,reject);
+          void local().then(resolve,error=>{
+            if(remote.reason || !remaining())reject(error);
+            else earlyFailure=error instanceof Error?error:new Error("Local recognition failed");
+          });
         };
         void remote.finish(remaining(),recover).then(text=>{
           if(text===undefined)return recover();
           if(remaining() && live===this && id===this.version){backend="scribe";resolve(text);}
           else if(localAt===undefined)resolve(undefined);
         },reject);
+        if(remote.connecting)recover();
       }).finally(()=>{if(remote.reason)remote.close(remote.reason);}):local();
       void transcript.then(value=>{
         if(live!==this || id!==this.version || this.muted || !this.speaking)return;
@@ -530,15 +552,21 @@ class Call {
     const {utteranceId}=this;
     void this.control({user:false,utteranceId,speechEnd:this.speechEnd,transcript:live===this && !this.muted?text:""}).then(async result=>{
       if(result!=="handled" && text && live===this && !this.muted)await this.send(text,this.members,utteranceId);
+      if(text && live===this && !this.muted && !this.speaking && this.utteranceId===utteranceId && this.cloud?.voices){
+        const kind=this.cloud.model==="eleven_v4_turbo"?"ttd_websocket":"tts_websocket";
+        this.prepared={kind,until:Date.now()+10000,key:this.requestToken(kind).catch(()=>"")};
+      }
     }).catch(()=>this.close("Could not deliver speech"));
   }
   mute(){
+    this.prepared=undefined;
     this.muted=!this.muted;
     for(const track of this.stream?.getTracks()??[])track.enabled=!this.muted;
     if(this.muted){this.recognition?.close();this.recognition=undefined;this.frames=[];this.version++;if(this.speaking){clearTimeout(this.timer);this.timer=undefined;this.speaking=false;}}
     void this.control({muted:this.muted}).catch(()=>this.close("Mute failed"));
   }
   close(message?:string){
+    this.prepared=undefined;
     if(live!==this)return;
     voiceMotion.interrupted=undefined;voiceMotion.until=0;
     live=undefined;this.stopRing?.();this.cut();clearInterval(this.meterTimer);clearTimeout(this.synthesisTimer);

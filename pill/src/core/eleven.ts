@@ -107,6 +107,7 @@ export function scribe(token:Token,prepare?:()=>void,members:readonly string[]=[
     };
   }).catch(()=>close("token"));
   return {push(frame:Float32Array){if(!closed)send(encode(frame));},close,get reason(){return reason;},
+    get connecting(){return !closed && !ready;},
     async finish(remainingMs=650,stalled?:()=>void){
       if(closed)return;
       clearTimeout(timer);timer=setTimeout(()=>{
