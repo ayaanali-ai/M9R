@@ -7,6 +7,8 @@ import type { WebBrokerClient } from "./web-broker-client";
 export async function eyesReceipt(web:WebBrokerClient|undefined, credential:string, request:WorldRequest,
   observe:ReturnType<typeof registerComputerUseTools>["observe"],token:string|undefined, taskId:string){
     const response=await web?.eyes?.(credential,taskId,request) ?? {ok:false,error:"Eyes unavailable"};
+    if(response.ok && "verifiedCompletion" in response && response.verifiedCompletion===true)
+      return {isError:false,content:[{type:"text" as const,text:"Broker verified the expected state and recorded completion. Stop. No m9r_result required."}]};
     const receipt={...response,...await workspaceFields(web,credential)};
     if(response.ok && "steps" in request && request.appWindowHandle && "followMarker" in request.steps[0]!){
       // Post-action evidence is best effort. Never turn an applied program into a retry.

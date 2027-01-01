@@ -1,4 +1,5 @@
 import {reportedTurnUsage, type ReportedTurnUsage} from "./provider-usage-core";
+import {traceTurn} from "./latency-telemetry";
 /**
  * A live Claude Code session M9R keeps alive per project, so tasks and mid-task messages go into one running session
  * instead of starting a new one each time. Uses Claude Code's `--input-format stream-json`: each line written to stdin is
@@ -79,6 +80,8 @@ export function parseStreamLine(line: string): LiveEvent[] {
   } catch {
     return [];
   }
+  if(event.type==="system" && event.subtype==="init" && Array.isArray(event.tools))
+    traceTurn("claude-init",undefined,undefined,{schemas:event.tools.length});
   if (event.type === "system" && event.subtype === "init" && typeof event.session_id === "string") return [{ kind: "init", sessionId: event.session_id }];
   if (event.type === "stream_event" && !event.parent_tool_use_id) {
     const part=event.event as {type?:unknown;delta?:{type?:unknown;text?:unknown}}|undefined;
@@ -142,7 +145,7 @@ export const encodeControlRequest = (requestId: string, request: Record<string, 
 /** The line to write to stdin for one user message. */
 export function encodeUserMessage(text:string,image?:string):string {
   const content:unknown[]=[{type:"text",text}];
-  if(image) content.push({type:"image",source:{type:"base64",media_type:"image/png",data:image.slice("data:image/png;base64,".length)}});
+  if(image) content.push({type:"image",source:{type:"base64",media_type:image.startsWith("data:image/jpeg;")?"image/jpeg":"image/png",data:image.slice(image.indexOf(",")+1)}});
   return JSON.stringify({type:"user",message:{role:"user",content}})+"\n";
 }
 
@@ -174,7 +177,7 @@ export function liveLaunchBlock(env: Record<string, string | undefined>, allowAp
 export function buildClaudeLiveArgs(config: LiveLaunchConfig): string[] {
   if (config.resumeSessionId !== undefined) validateClaudeResumeSessionId(config.resumeSessionId);
   const builtIns = config.profile === "web-only" ? "" : "Bash,Read,Edit,Glob,Grep";
-  const allowed = ["mcp__m9r", ...(config.allowedTools ?? [])];
+  const allowed = ["mcp__m9r__*", ...(config.allowedTools ?? [])];
   return [
     "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
     ...(config.partialMessages?["--include-partial-messages"]:[]),

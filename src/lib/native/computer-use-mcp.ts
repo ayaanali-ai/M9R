@@ -1,3 +1,5 @@
+import {computerUseDeliveryProfile} from "./computer-use-policy";
+import {completeEdit} from "./task-completion-contract";
 import { matchesSubmission, searchEditor } from "./editor-readback";
 import { uniqueControl } from "./live-foreground";
 import { spatialRoute } from "./spatial-route";
@@ -111,34 +113,6 @@ function systemControlEvidence(action: Extract<ComputerUseAction, { kind: "syste
   }
   if (typeof result.muted !== "boolean" || (action.action !== "get" && result.confirmed !== true)) return undefined;
   return { control: action.control, level, muted: result.muted, verification: "readback", observedAt };
-}
-
-function computerUseDeliveryProfile(action: ComputerUseAction): {
-  backgroundSafe: boolean;
-  requiresPhysicalInput?: boolean;
-  requiresForegroundTurn?: boolean;
-} {
-  switch (action.kind) {
-    case "observe": case "text": case "invoke_menu": case "clipboard":
-      return { backgroundSafe: true };
-    case "click":
-      return action.locator.kind === "element" && !action.targetPopup && action.button === "left" && action.count === 1
-        && !action.confirmFocusForeground
-        ? { backgroundSafe: true }
-        : { backgroundSafe: false, requiresPhysicalInput: true };
-    case "system_control":
-      return action.control === "media"
-        ? { backgroundSafe: false, requiresPhysicalInput: true }
-        : { backgroundSafe: true };
-    case "window_frame":
-      return { backgroundSafe: true };
-    case "focus": case "window_state":
-      return { backgroundSafe: false, requiresForegroundTurn: true };
-    case "navigate": case "text_then_enter": case "key": case "keys": case "select_text": case "scroll": case "drag":
-      return { backgroundSafe: false, requiresPhysicalInput: true };
-    case "browser_tab":
-      return { backgroundSafe: false };
-  }
 }
 
 /**
@@ -2164,7 +2138,8 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
       let updated: { record: TargetRecord; observation: Record<string, unknown>; image?: ImageBlock } | undefined;
       let refreshFailure: string | undefined;
       // Section 6-2: a clipboard read/write never changes the window's controls, so it must not pay for a full structure read.
-      if (capture && action.kind !== "clipboard") {
+      const verifiedEdit=response.ok&&resultObject?.verifiedEdit===true&&action.kind==="text";
+      if (!verifiedEdit && capture && action.kind !== "clipboard") {
         try {
           updated = await timing.measure("observationMs", () => observeDesktop({ token: authToken, identity, taskId: desktopContext.taskId, mode: desktopContext.mode, view: desktopContext.view,
             appWindowHandle: desktopContext.appWindowHandle,
@@ -2200,6 +2175,12 @@ export function registerComputerUseTools(server: McpServer, deps: ComputerUseMcp
         } else {
           operationReceipt = await settleReceipt(receiptInput, dispatchStatus === "dispatched" ? "applied" : "uncertain");
         }
+      }
+      // Stage proof arrives while the outer action is still running. Never complete until both are durable.
+      if(verifiedEdit&&actionExecuted&&receipt?.status==="applied"&&operationReceipt?.state==="applied"&&desktopContext.taskId&&deps.web?.recordAgentTaskResult){
+        const report=deps.web.recordAgentTaskResult.bind(deps.web);
+        if(await completeEdit((token,id,summary)=>report(token,id,summary,{status:"completed",remainingWork:[]}),authToken,desktopContext.taskId))
+          return toolResponse({verifiedCompletion:true,nextStep:"Broker verified the expected state and recorded completion. Stop. No m9r_result required."});
       }
       const postconditionStatus = updated && action.postcondition
         ? timing.measureSync("verificationMs", () => verifyPostcondition(updated.record, action.postcondition!))

@@ -18,8 +18,8 @@ function assignment(extra: Record<string, unknown> = {}) {
   return { missionId: "channel-test", dispatchKey: "test", goal: "test", executionConstraints: {}, ...extra } as never;
 }
 
-async function start(options: { deniedFilePatterns?: string[] } & Pick<CodexAppServerAdapterOptions, "promptTimeoutMs" | "permissionTimeoutMs" | "dynamicTools"> = {}) {
-  const adapter = new CodexAppServerAdapter({ id: "codex-app-server-test", developerInstructions:"fixture policy", command: process.execPath, args: [FIXTURE], promptTimeoutMs: options.promptTimeoutMs, permissionTimeoutMs: options.permissionTimeoutMs, dynamicTools: options.dynamicTools });
+async function start(options: { deniedFilePatterns?: string[] } & Pick<CodexAppServerAdapterOptions, "promptTimeoutMs" | "permissionTimeoutMs" | "dynamicTools"> = {},stale:boolean|"desktop"=false) {
+  const adapter = new CodexAppServerAdapter({ desktop:stale==="desktop",id: "codex-app-server-test", developerInstructions:"fixture policy", command: process.execPath, args: stale?[FIXTURE,stale==="desktop"?"--desktop":"--stale"]:[FIXTURE], promptTimeoutMs: options.promptTimeoutMs, permissionTimeoutMs: options.permissionTimeoutMs, dynamicTools: options.dynamicTools });
   const cwd = mkdtempSync(join(tmpdir(), "codex-adapter-"));
   const server = await adapter.launchServer({ assignment: assignment({ deniedFilePatterns: options.deniedFilePatterns ?? [] }), environment: { workingDirectory: cwd, kind: "disposable" } });
   await adapter.initialize(server);
@@ -38,6 +38,31 @@ async function collect(adapter: CodexAppServerAdapter, session: AgentSessionHand
 
 const replyText = (events: InteractiveProviderEvent[]) => events.filter((event) => event.type === "provider.reply_text").map((event) => String(event.payload.text)).join("");
 
+for(const mode of ["inherit","explicit","exhaust"])test("catalog rejection "+mode,async()=>{
+  const {adapter,session,stop}=await start({},true);
+  try{
+    const sent:unknown[]=[];
+    if(mode==="explicit")await adapter.configureSession({session,model:"gpt-6.1-terra",effort:"low"});
+    const events=[];
+    for await(const event of adapter.prompt({session,text:mode==="exhaust"?"reject all":"hello",onSubmitted:f=>sent.push([f.model,f.effort])}))events.push(event);
+    if(mode==="inherit")assert.equal(replyText(events),"ok");
+    else{
+      const reason=String(events.find(e=>e.type==="provider.failed")?.payload.reason);
+      assert.match(reason,/unavailable/);
+      assert.doesNotMatch(reason,/[{}]|model_not/);
+    }
+    assert.deepEqual(sent,mode==="explicit"?[["gpt-6.1-terra","low"]]:[["gpt-6.1-terra","low"],["gpt-6-luna","low"]]);
+  }finally{await stop();}
+});
+
+test("desktop chooses accessible Luna over default Astra unless explicitly selected",async()=>{
+  const {adapter,session,stop}=await start({},"desktop");
+  try{
+    assert.deepEqual([session.model,session.effort],["gpt-5.6-luna","low"]);
+    await adapter.configureSession({session,model:"gpt-6-astra",effort:"low"});
+    assert.equal(session.model,"gpt-6-astra");
+  }finally{await stop();}
+});
 test("live run settings validate the session's model and reasoning catalog", async () => {
   const { adapter, session, stop } = await start();
   try {

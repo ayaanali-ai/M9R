@@ -1,9 +1,12 @@
+import {completeEdit} from "./task-completion-contract";
 import {compileTrace} from "./jit-skills";
+import {join} from "node:path";
+import {createForegroundInputLease} from "./foreground-input-lease";
 import {generic,receipt as summarize} from "./speculative-runner";
 import { notchPulse, type CursorEmergence } from "./cursor-notch-spawn";
 import { prepareSkill } from "./jit-skill-cache";
 import { eyesTiming } from "./computer-use-latency";
-import {speechTiming} from "./latency-telemetry";
+import {speechTiming,traceTurn} from "./latency-telemetry";
 import { desktopEffect } from "./computer-use-policy";
 import { desktopWindowMutationTarget, type MultiplayerDispatchFence } from "./multiplayer-dispatch-fence";
 import type { MultiplayerRuntime } from "./multiplayer-runtime";
@@ -23,7 +26,19 @@ function describeInput(s:Reflex["steps"][number]){
   if("reflex" in s)return s.reflex.replaceAll("_"," ");
   return Object.keys(s)[0]!.replace("waitFor","wait for control");
 }
+export async function verifyEdit(host:EyesHost,task:Task,window:Window,app:string,operationId:string,
+  expected:{role:string;label:string;value?:string},session?:ReturnType<EyesHost["start"]>){
+  let probe:ReturnType<EyesHost["start"]>|undefined;
+  try{
+    probe=session??host.start(task,window,app,true);
+    if(!(await probe.started).ok)return false;
+    const check=await probe.submit({operationId,steps:[{verify:expected}],timeoutMs:1100},task.id);
+    return check.ok===true&&!check.error;
+  }catch{return false;}finally{if(!session)probe?.stop();}
+}
 export function eyesDispatch(deps:{
+ expected?:(task:Task,window:Window)=>{role:string;label:string;value?:string}|undefined;
+ complete?:(token:string,id:string,summary:string)=>Promise<{ok:boolean}>;
  host:EyesHost; fence:MultiplayerDispatchFence; beginWrite:MultiplayerRuntime["beginWindowWrite"];
  authorize:(token:string,id:string)=>{identity:Identity;task:Task};
  chrome?:(window:Window,v:Reflex,check:()=>void,native:(steps:Reflex["steps"])=>Promise<{ok:boolean;error?:unknown}>)=>Promise<({ok:boolean;error?:string})|undefined>;
@@ -35,6 +50,8 @@ export function eyesDispatch(deps:{
  approve:(approval:StageApprovalRequest)=>Promise<boolean>;
  queue:<T>(key:string,work:()=>Promise<T>)=>Promise<T>;
 }){
+ const lease=createForegroundInputLease({lockPath:join(deps.host.root,"foreground-input-lease")});
+ const passive=(s:object)=>"verify" in s||Object.keys(s).some(k=>k.startsWith("waitFor"));
  return async (token:string,id:string,raw:unknown)=>{
   const v=worldSchema.or(reflexSchema).parse(raw);
   const {identity,task}=deps.authorize(token,id);
@@ -150,11 +167,13 @@ export function eyesDispatch(deps:{
           const parts:Reflex["steps"][]=[];
           for(const step of input){
             const tail=parts.at(-1);
-            if(tail && !("elementId" in tail[0]!) && !("elementId" in step))tail.push(step);
+            if(tail && !("waitForVisualSettle" in step)&&!("waitForVisualSettle" in tail[0]!)&&!("elementId" in tail[0]!) && !("elementId" in step) && passive(step)===passive(tail[0]!))tail.push(step);
             else parts.push([step]);
           }
           for(let steps of parts){
+            const submit=async()=>{
             recheck();
+            if(Date.now()>=end)return {ok:false,error:"Input deadline passed before dispatch",attempted,sent};
             const s=steps[0]!;
             if("elementId" in s){
               try{
@@ -168,10 +187,18 @@ export function eyesDispatch(deps:{
                 steps=[bound];
               }catch(error){return {ok:false,error:String(error),attempted,sent};}
             }
+            if(!passive(steps[0]!))traceTurn("mutation-submit",id,task.ownerRequestId);
             speechTiming(task.ownerRequestId,"native_submit",id);
             mark("submit");
-            const part=await live.submit({...v,steps,pixel:sent?undefined:v.pixel,control:sent?undefined:v.control,timeoutMs:Math.max(0,end-Date.now())},id,
+            let timeoutMs=Math.max(0,end-Date.now());
+            if("waitForVisualSettle" in s&&sent>0){
+              timeoutMs=Math.min(400,timeoutMs,s.timeoutMs??400);
+              steps=[{waitForVisualSettle:Math.min(s.waitForVisualSettle,100),timeoutMs}];
+            }
+            return live!.submit({...v,steps,pixel:sent?undefined:v.pixel,control:sent?undefined:v.control,timeoutMs},id,
               point);
+            };
+            const part=passive(steps[0]!)?await submit():await lease.run(id,AbortSignal.timeout(Math.max(0,end-Date.now())),submit);
             mark("reply");
             attempted ||= part.attempted!==false;
             if(parts.length===1)return part;
@@ -208,9 +235,19 @@ export function eyesDispatch(deps:{
         if(reply.ok){
           const playback=skill?.verified(reply)||v.steps.some(s=>"playFirstVideo" in s)&&
             (reply.timings as {clockAdvanced?:boolean}|undefined)?.clockAdvanced===true;
-          const receipt=await tx.commit({status:"applied",detail:(playback?"playback:":"program:")+id});
+          const expected=deps.expected?.(task,window);
+          let proved=false;
+          if(expected && !reply.error && reply.completedSteps===v.steps.length && v.steps.some(s=>!passive(s))){
+            recheck();
+            proved=await verifyEdit(host,task,window,app,v.operationId,expected,session);
+            recheck();
+          }
+          const receipt=await tx.commit({status:"applied",detail:(proved?"verified:":playback?"playback:":"program:")+id});
           if(receipt.status!=="committed")return {ok:false,error:"Input outcome unresolved. Observe the target before another action.",dispatchState:"uncertain"};
           if(playback)speechTiming(task.ownerRequestId,"verified_effect",id);
+          if(proved && deps.complete){
+            if(await completeEdit(deps.complete,token,id))reply.verifiedCompletion=true;
+          }
           if(skill)await skill.settle(reply).catch(()=>{reply.cacheError=true;});
           else if(!risk&&!v.operationId.startsWith("jit-")&&once&&!("followMarker" in v.steps[0]!)){
             const learned=await compileTrace({root:host.root,sessionId:identity.sessionId,handle:identity.handle,goal:task.goal,

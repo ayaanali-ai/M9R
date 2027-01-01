@@ -1,4 +1,6 @@
 [
+  "desktop-turn.test.mjs",
+  "turn-probe.test.mjs",
   "usage-normalization.test.ts",
   "join-turns.test.mjs",
   "native-identity.test.ts",

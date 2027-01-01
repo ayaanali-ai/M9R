@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import {channel} from "node:diagnostics_channel";
 import { voiceAsides } from "../src/lib/native/voice-aside";
 import { AcpStdioProviderAdapter } from "../src/lib/bridge/acp-stdio-adapter";
 import type { InteractiveProviderEvent } from "../src/lib/bridge/interactive-provider-adapter";
@@ -29,6 +30,8 @@ function fakeClaude(knownModels: string[]) {
             reply({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response: {
               models: knownModels.map((value) => ({ value, displayName: value.toUpperCase(), supportedEffortLevels: ["low", "high", "xhigh"] })),
             } } });
+          } else if(message.request.subtype==="mcp_status"){
+            reply({type:"control_response",response:{subtype:"success",request_id:message.request_id,response:{mcpServers:[{name:"m9r",status:"connected"}]}}});
           } else if (message.request.subtype === "set_model") {
             reply(knownModels.includes(message.request.model ?? "")
               ? { type: "control_response", response: { subtype: "success", request_id: message.request_id } }
@@ -46,6 +49,42 @@ function fakeClaude(knownModels: string[]) {
   return { child, written };
 }
 
+test("Claude does not advertise a missing model as warm even when MCP connected",async t=>{
+  const fake=fakeClaude(["default"]);
+  const connection=createClaudeManagedProviderConnection({
+    profile:{connectionId:"m9r:claude:test",handle:"claude",provider:"claude-code",model:"absent",cwd:process.cwd()},
+    mcpConfigPath:"test.json",environment:{M9R_SESSION_ID:"m9r-owner-claude-fixture"},spawn:()=>fake.child as never});
+  const trace=channel("m9r.turn"),observed:unknown[]=[];
+  const listen=(row:unknown)=>{if((row as {phase:string}).phase==="claude-mcp-warm")observed.push((row as {ready:boolean}).ready);};
+  trace.subscribe(listen);
+  t.after(async()=>{trace.unsubscribe(listen);await connection.stop();});
+  await connection.start();
+  for(let n=0;n<10&&!observed.length;n++)await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(observed,[false]);
+});
+test("Claude desktop selects Haiku low and switches to Sonnet when missing",async t=>{
+  const fake=fakeClaude(["default","sonnet"]);
+  let args:string[]=[];
+  const connection=createClaudeManagedProviderConnection({desktop:true,
+    profile:{connectionId:"m9r:claude:test",handle:"claude",provider:"claude-code",cwd:process.cwd()},
+    mcpConfigPath:"test.json",environment:{},spawn:(_command,a)=>{args=[...a];return fake.child as never;}});
+  t.after(()=>connection.stop());
+  await connection.start();
+  for(let i=0;i<10;i++)await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(args[args.indexOf("--model")+1],"haiku");
+  assert.equal(args[args.indexOf("--effort")+1],"low");
+  assert.equal(connection.capabilities().currentModel,"sonnet");
+});
+test("Claude warms MCP before any synthetic or real user prompt",async t=>{
+  const fake=fakeClaude(["default"]);
+  const connection=createClaudeManagedProviderConnection({
+    profile:{connectionId:"m9r:claude:test",handle:"claude",provider:"claude-code",cwd:process.cwd()},
+    mcpConfigPath:"test.json",environment:{M9R_SESSION_ID:"m9r-owner-claude-fixture"},spawn:()=>fake.child as never});
+  t.after(()=>connection.stop());
+  await connection.start();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(fake.written.map(row=>(row.request as {subtype:string})?.subtype),["initialize","mcp_status"]);
+});
 test("T1159 steering holds Claude until its old terminal event and reuses one live process", async t => {
   const fake=fakeClaude(["default"]);
   let launches=0;
@@ -220,6 +259,8 @@ test("Codex worker failure retains bounded redacted stderr in the provider error
 
 test("Codex desktop first tool excludes reasoning and message starts", async () => {
   const adapter = {
+    warmed:false,
+    async warmMcp(){this.warmed=true;return 8;},
     async launchServer() { return { serverId: "timing", adapterId: "codex-app-server" }; },
     getServerHealth() { return { state: "alive" }; },
     async initialize() { return {}; },
@@ -233,11 +274,12 @@ test("Codex desktop first tool excludes reasoning and message starts", async () 
     async shutdown() {},
   };
   const managed = createCodexAppServerManagedProviderConnection({
-    profile: profile(), command: "codex", environment: {}, missionId: "timing", promptPrefix: "M9R",
+    profile: profile(), command: "codex", environment: {M9R_SESSION_ID:"m9r-owner-codex-fixture"}, missionId: "timing", promptPrefix: "M9R",
     adapterFactory: () => adapter as never,
   });
   await managed.start();
   try {
+    assert.ok(adapter.warmed);
     const events = [];
     for await (const event of managed.send({ ...managed.profile, generation: managed.status().generation, taskId: "T42", prompt: "Inspect window" })) events.push(event);
     assert.deepEqual(events.flatMap(e => e.kind === "tool" ? [e.name] : []), ["m9r_stage_app"]);

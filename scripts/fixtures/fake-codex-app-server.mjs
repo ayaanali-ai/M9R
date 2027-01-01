@@ -3,6 +3,7 @@ import { createInterface } from "node:readline";
 
 const send = (message) => process.stdout.write(JSON.stringify(message) + "\n");
 const threads = new Map();
+const stale=process.argv.includes("--stale");
 let nextServerRequestId = 9000;
 const waitingServerRequests = new Map();
 let activeTurn = null;
@@ -88,13 +89,19 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   }
   const { id, method, params } = message;
   const reply = (result) => send({ id, result });
+  if(method==="model/list"&&process.argv.includes("--desktop"))return reply({data:["gpt-6-astra","gpt-5.6-luna"].map((model,i)=>({
+    model,isDefault:i===0,inputModalities:["image"],supportedReasoningEfforts:[{reasoningEffort:"low"}]
+  }))});
   if (method === "initialize") return reply({ userAgent: "fake-codex/0.0.0", codexHome: "/tmp/codex", platformFamily: "unix", platformOs: "linux" });
-  if (method === "model/list") return reply({data:[{model:"fake-model",displayName:"Fake model",isDefault:true,supportedReasoningEfforts:[{reasoningEffort:"low",description:"Low"},{reasoningEffort:"high",description:"High"}]}]});
+  if(method==="model/list"&&stale)return reply({data:["default","gpt-6-luna","gpt-6.1-terra"].map(model=>({
+    model,isDefault:model==="default",inputModalities:["text","image"],supportedReasoningEfforts:[{reasoningEffort:"low"}]
+  }))});
+  if (method === "model/list") return reply({data:[{model:"fake-model",displayName:"Fake model",inputModalities:["image","text"],isDefault:true,supportedReasoningEfforts:[{reasoningEffort:"low",description:"Low"},{reasoningEffort:"high",description:"High"}]}]});
   if (method === "thread/start") {
     if (params.ephemeral !== true || !["fixture policy","M9R test preface"].includes(params.developerInstructions)) { reply({thread:null}); process.stdin.destroy(); return; }
     const threadId = "thread-" + (threads.size + 1);
     threads.set(threadId, { cwd: params.cwd, params });
-    return reply({ thread: { id: threadId }, model: params.model ?? "fake-model", modelProvider: "fake", cwd: params.cwd });
+    return reply({ thread: { id: threadId }, model: params.model ?? (stale?"inaccessible":"fake-model"), modelProvider: "fake", cwd: params.cwd });
   }
   if (method === "thread/resume") {
     if (!threads.has(params.threadId)) threads.set(params.threadId, { cwd: params.cwd, params });
@@ -105,6 +112,10 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     const turnId = "turn-" + Math.random().toString(16).slice(2, 8);
     reply({ turn: { id: turnId, items: [], itemsView: "notLoaded", status: "inProgress", error: null, startedAt: null, completedAt: null, durationMs: null } });
     const text = params.input.map((part) => part.text ?? "").join(" ");
+    if(stale&&(text==="reject all"||params.model!=="gpt-6-luna"||params.effort!=="low")){
+      const message=JSON.stringify({error:{subreason:"model_not_in_accessible_catalog"}});
+      return send({method:"turn/completed",params:{threadId:params.threadId,turn:{id:turnId,status:"failed",error:{message}}}});
+    }
     setImmediate(() => { void runTurn(params.threadId, turnId, text); });
     return;
   }

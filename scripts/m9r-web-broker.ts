@@ -34,7 +34,9 @@ import { createManagedProviderOwner } from "@/lib/native/managed-provider-owner"
 import { createWebUiBridge } from "@/lib/native/web-ui-bridge";
 import { createPageNotesStore } from "@/lib/native/page-notes-store";
 import { pullCloudNotes, pushCloudNote } from "@/lib/native/cloud-memory";
-import { startDesktopOverlay, desktopPillRunning, desktopPillHeartbeatPath } from "@/lib/native/desktop-pill-presence";
+import { startDesktopOverlay, desktopPillRunning, desktopPillHeartbeatPath, desktopPillReadiness } from "@/lib/native/desktop-pill-presence";
+import {channel as diagnosticChannel} from "node:diagnostics_channel";
+import {readFileSync as readPulse} from "node:fs";
 import { DEFAULT_BROKER_PORT, brokerKeyPath, ownerKeyPath, ownerPipePath } from "@/lib/native/web-broker-paths";
 import { loadOrCreateBrokerKey, startWebBroker } from "@/lib/native/web-broker-server";
 import type { StageApprovalRequest } from "@/lib/native/web-broker-core";
@@ -52,6 +54,7 @@ import { findStalledProgressTasks } from "@/lib/native/progress-watchdog";
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
+  const smoke = process.argv[1]?.endsWith("dev-unpacked.mjs") && args.includes("--smoke");
   // The broker owns provider work through the managed adapters. Codex's
   // persistent app-server is selected by the managed owner; the user's
   // interactive Codex application/session is never used as M9R's source of
@@ -309,8 +312,8 @@ async function main(): Promise<void> {
   stageApprovals.requestApproval = (request) => broker.requestStageApproval(request);
   // The broker already autostarts at login; piggyback the desktop pill's launch onto that same moment
   // with canonical-path checks, durable launch diagnostics and bounded startup retries.
-  const stopPillStartup = startDesktopOverlay(root);
-  eyes.follow();
+  const stopPillStartup = smoke ? () => {} : startDesktopOverlay(root);
+  if (!smoke) eyes.follow();
   const providerSessions = createManagedProviderOwner({
     initialWindow:taskStages.initialWindow,
     routine:routineDispatch(root,()=>eyes.foreground.snapshot().window,id=>store.getTask(id)?.receipt?.state==="completed",taskStages.eyes),
@@ -333,7 +336,14 @@ async function main(): Promise<void> {
   // read to make the first task usable after sign-in/reboot. Each provider is
   // isolated: one missing CLI/login must not prevent the other connections or
   // the owner broker from coming up.
-  void providerSessions.start().then(async (startup) => {
+  if (!smoke) void providerSessions.start().then(async (startup) => {
+    diagnosticChannel("m9r.dev.boot").publish(()=>{
+      const states=providerSessions.snapshot();
+      const sessions=["codex","claude-code"].every(provider=>states.some(s=>s.provider===provider&&s.status==="idle"
+        &&!startup.failures.some(f=>f.handle===s.handle)));
+      const beat=desktopPillReadiness(readPulse(desktopPillHeartbeatPath(root),"utf8"),Date.now());
+      return {sessions,overlay:beat.ready,pid:beat.pid};
+    });
     for (const failure of startup.failures) {
       process.stderr.write(`M9R managed provider @${failure.handle} did not start: ${failure.error}\n`);
     }
@@ -440,6 +450,18 @@ async function main(): Promise<void> {
   requestShutdown = requestStop;
   process.on("SIGINT", () => { void requestStop(); });
   process.on("SIGTERM", () => { void requestStop(); });
+  if (smoke) {
+    try {
+      const response=await fetch("http://127.0.0.1:"+broker.port+"/health",{signal:AbortSignal.timeout(5000)});
+      const health=await response.json();
+      if (!response.ok || !health.ok || health.broker!=="alive") throw Error("Unpacked broker health failed");
+      if(!process.env.M9R_DEV_BUILD_ID||health.buildId!==process.env.M9R_DEV_BUILD_ID||health.brokerPid!==process.pid)
+        throw Error("Unpacked smoke build identity mismatch");
+      console.log("Verified unpacked build",health.buildId);
+      console.log("Unpacked /health OK",Math.round(performance.now()),"ms since Node startup");
+    } finally { await stop(); }
+    process.exit(0);
+  }
 }
 
 // Handle stdio failures at the stream so reporting an error cannot feed it

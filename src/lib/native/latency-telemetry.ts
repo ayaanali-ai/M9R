@@ -2,6 +2,28 @@
 
 export type LatencySampleKind = "dispatch_to_first_tool_event" | "dispatch_to_provider_terminal";
 export type LatencyTemperature = "cold" | "warm";
+import {channel} from "node:diagnostics_channel";
+import {createHash} from "node:crypto";
+const trace=channel("m9r.turn");
+export function traceTurn(phase:string,taskId?:string,requestId?:string,fields?:Record<string,unknown>){
+  if(!trace.hasSubscribers)return;
+  trace.publish({at:Date.now(),phase,taskId:taskId && /^T\d+$/.test(taskId)?taskId:undefined,
+    request:requestId?createHash("sha256").update(requestId).digest("hex").slice(0,16):undefined,...fields});
+}
+export function traceDispatch(task:{taskId:string;prompt:string;image?:string;provider:string},requestId:string|undefined,temperature:LatencyTemperature){
+  if(!trace.hasSubscribers)return;
+  const data=task.image?.split(",",2)[1];
+  const h=data?Buffer.from(data.slice(0,1024),"base64"):undefined;
+  let dimensions;
+  if(h&&h.length>=24&&h.readUInt32BE(0)===0x89504e47)dimensions={width:h.readUInt32BE(16),height:h.readUInt32BE(20)};
+  else if(h&&h.length>=10&&h.readUInt16BE(0)===0xffd8){
+    for(let i=2;i+9<h.length&&h[i]===255;i+=2+h.readUInt16BE(i+2)){
+      if(h[i+1]===192){dimensions={width:h.readUInt16BE(i+7),height:h.readUInt16BE(i+5)};break;}
+    }
+  }
+  traceTurn("dispatch",task.taskId,requestId,{provider:task.provider,temperature,promptChars:task.prompt.length,
+    promptBytes:Buffer.byteLength(task.prompt),image:data?{...dimensions,bytes:Buffer.byteLength(data,"base64")}:null});
+}
 
 export function speechId(id:unknown){
   return typeof id==="string"&&/^voice-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id)?id:undefined;

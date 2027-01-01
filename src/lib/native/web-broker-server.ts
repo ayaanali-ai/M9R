@@ -8,6 +8,7 @@
  *   websocket and isolated-browser transports are retired and are not started
  *   by production code.
  */
+import {voiceConfig} from "./eleven-voice";
 import { applyManagedWrite, type ManagedWriter } from "./managed-mcp-store";
 import { recoveryDecision } from "./computer-use-recovery";
 import { createRenderHost } from "./render-host";
@@ -47,6 +48,7 @@ const LOCAL_AWARE_ROOM_ID = "room-local";
 // Capture at process start. Re-reading process.execPath on each health request
 // could hash a replacement file after an update while the old image is still mapped.
 const runtimeIdentityAtProcessStart = readManagedWebBrokerIdentity();
+declare const __devBuildId:string|null;
 
 /**
  * Windows ignores the 0o600 file mode entirely, so without this any process running as the same OS user -- including a
@@ -705,8 +707,9 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
       if (request.path === "/web/ui/voice") {
         if(keys.length===1 && body.voiceToken && options.eleven && options.ui.snapshot().voice)
           return ownerReply(true,{result:await options.eleven.token(body.voiceToken)});
-        const accepted=options.ui.voice(body);
-        return accepted ? ownerReply(true,{result:accepted==="handled"?"handled":body.mode && body.mode!=="off" ? (await options.eleven?.config())??"ok":"ok"}) : ownerReply(false,{error:"Invalid or stale voice request"});
+        const accepted=body.voiceConfig===true||options.ui.voice(body);
+        const result=accepted==="handled"?"handled":accepted&&await voiceConfig(body,options.ui.snapshot().voice?.callId,options.eleven?.config);
+        return result ? ownerReply(true,{result}) : ownerReply(false,{error:"Invalid or stale voice request"});
       }
       if (request.path === "/web/ui/spatial-cursor") {
         const {id,x,y,start,bounds} = body;
@@ -1005,7 +1008,8 @@ export async function startWebBroker(options: WebBrokerServerOptions): Promise<{
         desktopStage: "not-probed",
         storeWorker: options.agentMcpStore?.workerStatus?.(),
         ...(options.mutationFence && { mutations: options.mutationFence.health() }),
-        buildId: healthIdentity.status === "verified" ? healthIdentity.buildId ?? null : null,
+        buildId: typeof __devBuildId==="string"?__devBuildId:healthIdentity.status === "verified" ? healthIdentity.buildId ?? null : null,
+        ...(typeof __devBuildId==="string"?{brokerPid:process.pid}:{}),
         runtimeIdentity: healthIdentity,
       });
     }

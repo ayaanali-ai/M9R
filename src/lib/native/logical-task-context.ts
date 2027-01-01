@@ -6,7 +6,7 @@ const wasClipped = (value: string, limit: number) => redactSecrets(value).length
 /** Shared with m9r_result's own tool description (mcp-server.ts) and every provider turn
  * prompt. A task having many parts is never by itself a reason to end the turn early. */
 export const COMPLETION_DISCIPLINE =
-  "Report the actual outcome with m9r_result. A task having many parts or steps is never by "
+  "If the broker recorded verified completion, stop. Otherwise report the actual outcome with m9r_result. A task having many parts or steps is never by "
   + "itself a reason to stop -- keep working through every part of the request in this same "
   + "turn. Use completion.status='incomplete' with the actual remaining requirements only when "
   + "something genuinely prevents continuing right now (an owner decision is needed, the next "
@@ -200,9 +200,9 @@ export function logicalTaskHandoff(task: Task, appendedInstruction?: string): st
     pointers: task.pointers.slice(0, 8).map((pointer) => bounded(pointer, 200)),
     ...(clipped.length ? { truncatedFields: clipped } : {}),
   });
-  if (context.control === "new-task") return data + "\nCall m9r_result with no taskId; M9R resolves your current task automatically.";
+  if (context.control === "new-task") return data + "\nUnless the broker recorded completion, call m9r_result with no taskId; M9R resolves your current task automatically.";
   return data + "\nThis is background on what an earlier, now-paused turn already did -- not your current task id, and not "
-    + "something to pass to any tool. Call m9r_result with no taskId; M9R resolves your current task automatically. "
+    + "something to pass to any tool. Unless the broker recorded completion, call m9r_result with no taskId; M9R resolves your current task automatically. "
     + "A pause on that earlier turn is not evidence of completion, and it does not block your own actions now. "
     + "Reobserve the current surface before acting. Follow the latest instruction; do not replay earlier tasks.";
 }

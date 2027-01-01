@@ -143,6 +143,69 @@ test("each fresh owner work turn reasserts its task boundary on the same provide
   } finally { gated?.release(); await owner.shutdown(); rmSync(root, { recursive: true, force: true }); }
 });
 
+test("broker-verified owner receipt reaches Notch once before the provider returns",async()=>{
+  const {createMultiplayerDispatchFence,desktopWindowMutationTarget}=await import("../src/lib/native/multiplayer-dispatch-fence");
+  const root=mkdtempSync(join(tmpdir(),"m9r-early-")),store=createLocalStore(root);
+  const done:string[]=[];
+  let gate:ReturnType<typeof gatedConnection>|undefined,token="",sessionId="";
+  const owner=createManagedProviderOwner({agents:[{handle:"codex",provider:"codex",folder:root}],storeRoot:root,
+    repoRoot:root,brokerPort:0,store,env:{},onEvent:e=>{if(e.kind==="result"&&e.completedTaskId)done.push(e.completedTaskId);},
+    createConnection:(p,c)=>{token=c.token;sessionId=c.sessionId;return (gate=gatedConnection(p)).connection;},
+    initialWindow:async()=>({appWindowHandle:"window",width:200,height:100,image:"data:image/png;base64,iVBORw0KGgo="})});
+  try{
+    await owner.deliver("codex",'/view chrome "Notes" Type exactly "Hi"');
+    await waitForOwnerTurn(()=>!!gate?.sent.length);
+    const id=gate!.sent[0]!.taskId;
+    const report=()=>store.recordTaskResult(token,id,"Verified.",{status:"completed",remainingWork:[]});
+    assert.equal((await report()).ok,false);
+    const fence=createMultiplayerDispatchFence({store});
+    const target=desktopWindowMutationTarget({pid:101,windowId:"35",processGeneration:"test"});
+    const begun=await fence.begin({agent:"codex",provider:"codex",sessionId,operationId:"fixture",target,
+      expectedMutationRevision:fence.surfaceRevision(target.surfaceId),expectedSurfaceMutationRevision:fence.surfaceMutationRevision(target.surfaceId)});
+    assert.ok(begun.ok&&!begun.duplicate);
+    await begun.transaction.commit({status:"applied",detail:"verified:"+id});
+    assert.ok((await report()).ok);
+    assert.deepEqual(done,[id]);
+    gate!.release();
+    await waitForOwnerTurn(()=>!owner.snapshot()[0]?.activeTaskId);
+    assert.deepEqual(done,[id]);
+  }finally{gate?.release();await owner.shutdown();store.close();rmSync(root,{recursive:true,force:true});}
+});
+test("named Notch edits route distinct previews to both agents",async()=>{
+  const root=mkdtempSync(join(tmpdir(),"m9r-pair-")),store=createLocalStore(root),ui=createWebUiBridge();
+  const gates=new Map<string,ReturnType<typeof gatedConnection>>();
+  const owner=createManagedProviderOwner({agents:[{handle:"codex",provider:"codex",folder:root},{handle:"claude",provider:"claude-code",folder:root}],storeRoot:root,
+    repoRoot:root,brokerPort:0,store,env:{},onEvent:ui.onSessionEvent,createConnection:p=>{
+      const gate=gatedConnection(p);gates.set(p.handle,gate);return gate.connection;
+    },initialWindow:async(_token,_id,s)=>({image:"data:image/png;base64,iVBORw0KGgo=",width:800,height:600,appWindowHandle:s.windowTitle!})});
+  try{
+    ui.attachSessions(owner);
+    ui.handleExtensionMessage({type:"ui-command",text:'Claude, type "Packed" into the Parcel note field in Chrome window "Alpha". Codex, type "Ready" into the Parcel note field in Chrome window "Beta".',context:{},requestId:"pair-edit"});
+    await waitForOwnerTurn(()=>["claude","codex"].every(h=>gates.get(h)?.sent.length===1));
+    for(const [h,title] of [["claude","Alpha"],["codex","Beta"]] as const){
+      const request=gates.get(h)!.sent[0]!;
+      assert.ok(request.image);
+      assert.ok(request.prompt.includes(title+" - Google Chrome"));
+    }
+  }finally{for(const g of gates.values())g.release();ui.close();await owner.shutdown();rmSync(root,{recursive:true,force:true});}
+});
+
+test("plain Notch edit attaches the foreground preview to Codex",async()=>{
+  const root=mkdtempSync(join(tmpdir(),"m9r-edit-")),store=createLocalStore(root),ui=createWebUiBridge();
+  let gated:ReturnType<typeof gatedConnection>|undefined;
+  const image="data:image/png;base64,iVBORw0KGgo=";
+  const owner=createManagedProviderOwner({agents:[{handle:"codex",provider:"codex",folder:root}],storeRoot:root,
+    repoRoot:root,brokerPort:0,store,env:{},onEvent:ui.onSessionEvent,createConnection:p=>(gated=gatedConnection(p)).connection,
+    initialWindow:async()=>({image,width:800,height:600,appWindowHandle:"active-edit"})});
+  try{
+    ui.attachSessions(owner);
+    ui.handleExtensionMessage({type:"ui-command",text:'Codex, type "Ready" into the Parcel note field',context:{},requestId:"typed-edit"});
+    await waitForOwnerTurn(()=>gated?.sent.length===1);
+    assert.equal(gated!.sent[0]!.image,image);
+    assert.match(gated!.sent[0]!.prompt,/active-edit/);
+  }finally{gated?.release();ui.close();await owner.shutdown();rmSync(root,{recursive:true,force:true});}
+});
+
 test("explicit owner window observation reaches only the requested first provider turn", async () => {
   const root=mkdtempSync(join(tmpdir(),"m9r-window-")),store=createLocalStore(root);
   let gated:ReturnType<typeof gatedConnection>|undefined;
@@ -325,7 +388,7 @@ test("T1174 binds direct desktop MCP tools while a separate warm Codex aside has
     const opts=(this as unknown as {options:CodexAppServerAdapterOptions}).options;
     launches.push({...opts});
     Object.assign(opts,{command:process.execPath,shell:false,developerInstructions:"fixture policy",
-      args:[resolve(import.meta.dirname,"fixtures/fake-codex-app-server.mjs")],env:{}});
+      args:[resolve(import.meta.dirname,"fixtures/fake-codex-app-server.mjs"),"--desktop"],env:{}});
     return launch.call(this,input);
   });
   const ui=createWebUiBridge(),owner=createManagedProviderOwner({storeRoot:root,repoRoot:root,brokerPort:0,
@@ -336,7 +399,7 @@ test("T1174 binds direct desktop MCP tools while a separate warm Codex aside has
   try{
     const [a,b]=InMemoryTransport.createLinkedPair();
     await server.connect(a);await client.connect(b);
-    assert.equal((await owner.selectModel("codex",{model:"fake-model",effort:"low"})).ok,true);
+    assert.equal((await owner.selectModel("codex",{model:"gpt-5.6-luna",effort:"low"})).ok,true);
     ask("@codex use Chrome for this slow desktop edit.");
     await waitForOwnerTurn(()=>launches.length===1&&!!owner.snapshot()[0]?.activeTaskId);
     const desktop=owner.snapshot()[0]!.activeTaskId;
@@ -367,7 +430,7 @@ test("T1174 binds direct desktop MCP tools while a separate warm Codex aside has
     assert.equal(ready[0]!.redactedConnId,ready[1]!.redactedConnId);
     assert.equal(ready[0]!.osPid,ready[1]!.osPid);
     const {model,effort}=sessions.mock.calls[1]!.arguments[0].assignment;
-    assert.deepEqual({model,effort},{model:"fake-model",effort:"low"},"T1182 aside must start on the selected desktop model");
+    assert.deepEqual({model,effort},{model:"gpt-5.6-luna",effort:"low"},"T1182 aside must start on the selected desktop model");
   }finally{
     ui.close();await owner.shutdown();await client.close();await server.close();
     closeStores(root);

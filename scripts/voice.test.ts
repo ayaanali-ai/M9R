@@ -342,7 +342,7 @@ test("12 direct recap asks for an answer and records a silent provider without s
   assert.ok(d.logs.some(x=>x.event==="floor_release"&&x.reason==="provider_pass"&&x.agentId==="claude"));
 });
 
-function callRig(t:import("node:test").TestContext,remote:boolean|"v4"=false,whisperMs?:number,playThrough=false){
+function callRig(t:import("node:test").TestContext,remote:boolean|"v4"=false,whisperMs?:number,playThrough=false,catalog?:Promise<string>){
   t.mock.timers.enable({apis:whisperMs===undefined?["setTimeout","setInterval"]:["setTimeout","setInterval","Date"],now:Date.now()});
   const d=discussion(false),saved=new Map<string,PropertyDescriptor|undefined>();
   const tracks=[{enabled:true,onended:()=>{},stop(){this.enabled=false;}}];
@@ -378,7 +378,9 @@ function callRig(t:import("node:test").TestContext,remote:boolean|"v4"=false,whi
     if(name==="voice_control"){
       const body=args!.body as Record<string,unknown>;commands.push(body);
       if(body.voiceToken)return "test";
+      if(catalog&&body.voiceConfig===true)return catalog;
       const accepted=d.ui.voice(body);
+      if(catalog&&accepted&&body.deferVoices===true)return "voice-config-pending";
       if(remote&&body.mode==="huddle")return JSON.stringify({voices:{claude:"Alice",codex:"Bob"},model:remote==="v4"?"eleven_v4_turbo":undefined});
       return accepted;
     }
@@ -503,6 +505,53 @@ test("8I wait actually steers only the active task without a named addressee",as
   assert.deepEqual(d.canceled,[]);
 });
 
+test("listening starts before a delayed voice catalog, then uses its configured speaker",async t=>{
+  const catalog=Promise.withResolvers<string>();
+  const d=callRig(t,"v4",undefined,false,catalog.promise);
+  const states:string[]=[];
+  const listen=(e:Event)=>states.push((e as CustomEvent).detail.status);
+  voiceTelemetry.addEventListener("frame",listen);
+  t.after(()=>voiceTelemetry.removeEventListener("frame",listen));
+  d.start();await d.tick();await d.tick(60);
+  assert.ok(states.includes("LISTENING"));
+  assert.equal(d.commands.find(c=>c.voiceConfig)?.callId,call.callSettings()?.id);
+  catalog.resolve(JSON.stringify({voices:{claude:"Alice"},model:"eleven_v4_turbo"}));
+  await d.tick();
+  d.ask("Claude, any news?");d.answer(1,"All clear.");d.sync();await d.tick();
+  assert.equal(d.commands.at(-1)?.voiceToken,"ttd_websocket");
+});
+test("voice catalog readiness never holds up a confirmed call and refuses stale ids",async()=>{
+  const {voiceConfig}=await import("../src/lib/native/eleven-voice.ts");
+  const catalog=Promise.withResolvers<string>();
+  let lookups=0;
+  const load=()=>{lookups++;return catalog.promise;};
+  const start=voiceConfig({mode:"huddle",deferVoices:true,callId:"one"},"one",load);
+  assert.equal(start,"voice-config-pending");
+  assert.equal(voiceConfig({voiceConfig:true,callId:"two"},"one",load),undefined);
+  assert.equal(lookups,0);
+  const pending=voiceConfig({voiceConfig:true,callId:"one"},"one",load);
+  catalog.resolve("configured");
+  assert.equal(await pending,"configured");
+  assert.equal(await voiceConfig({mode:"solo"},"one",load),"configured");
+  assert.equal(voiceConfig({mode:"huddle",deferVoices:true},"one",undefined),"ok");
+});
+test("resumed correction before a delayed Scribe timeout retains the full utterance",async t=>{
+  const d=callRig(t,"v4",4000);
+  const quiet=()=>{for(let i=0;i<13;i++)d.workers[0]!.onmessage!({data:{audio:new Float32Array(512),score:0}} as MessageEvent);};
+  d.start();await d.tick();d.interrupt();await d.tick();
+  const first=sockets.at(-1)!;
+  quiet();await d.tick(600);
+  d.interrupt();await d.tick(52);
+  first.emit({message_type:"committed_transcript",text:"Codex, change the audience"});
+  await d.tick();d.interrupt();await d.tick();
+  const next=sockets.at(-1)!;
+  assert.notEqual(next,first);
+  assert.ok(next.sent.length>=16);
+  quiet();await d.tick(50);
+  next.emit({message_type:"committed_transcript",text:"Codex, change the audience to astronauts."});
+  await d.tick();await d.tick(4000);
+  assert.deepEqual(d.commands.filter(c=>c.transcript).map(c=>c.transcript),["Codex, change the audience to astronauts."]);
+});
 test("12 resumed speech after Scribe failure replays the full utterance once without a second Whisper",async t=>{
   const d=callRig(t,"v4",4000);
   const quiet=()=>{for(let i=0;i<13;i++)d.workers[0]!.onmessage!({data:{audio:new Float32Array(512),score:0}} as MessageEvent);};

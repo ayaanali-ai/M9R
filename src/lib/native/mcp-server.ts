@@ -1,3 +1,4 @@
+import {advertisedTools} from "./mcp-tool-catalog";
 import { eyesReceipt, trackingHint, visualAttachment } from "./eyes-receipt";
 import { worldFields,worldSchema,reflexFields,reflexSchema,type WorldRequest } from "./eyes";
 import { spatialRoute } from "./spatial-route";
@@ -62,6 +63,8 @@ export interface McpServerDeps {
   /** Monotonic clock for computer-use latency telemetry; injectable for deterministic tests. */
   monotonicNow?: () => number;
   logMcpCall?: (line: string) => void;
+  onSchemaCount?: (count:number)=>void;
+  desktopCatalog?:()=>boolean;
   /** Private provider-session binding resolved by the local hook/runtime. */
   connectionBindingId?: string;
   /** Provider parent process used to resolve a claim after hook/MCP startup races. */
@@ -129,10 +132,10 @@ class ProviderContextMcpServer extends McpServer {
   beforeTool?: (name:string) => Promise<void>;
   afterTool?: (name: string, args: unknown, result: CallToolResult) => Promise<CallToolResult>;
   readonly providerCallContext = new AsyncLocalStorage<ProviderCallMetadata>();
-  private readonly transportOptions: Pick<McpServerDeps, "connectionProvider" | "logMcpCall">;
+  private readonly transportOptions: Pick<McpServerDeps, "connectionProvider" | "logMcpCall" | "onSchemaCount" | "connectionSessionId" | "desktopCatalog">;
   private readonly listedTools = new Map<string, RegisteredTool>();
 
-  constructor(options: Pick<McpServerDeps, "connectionProvider" | "logMcpCall">) {
+  constructor(options: ProviderContextMcpServer["transportOptions"]) {
     super({ name: "m9r-mcp", version: runtimeServerVersion() });
     this.transportOptions = options;
   }
@@ -187,21 +190,8 @@ class ProviderContextMcpServer extends McpServer {
         }
       }
     };
-    // SDK 1.30's default tools/list conversion emits draft-7. Generate the
-    // advertised contract from the same Zod schemas used for calls, explicitly
-    // targeting 2020-12 (rather than relabeling a draft-7 document).
-    this.server.setRequestHandler(ListToolsRequestSchema, () => ({
-      tools: [...this.listedTools].filter(([, registered]) => registered.enabled).map(([toolName, registered]) => ({
-        name: toolName,
-        title: registered.title,
-        description: registered.description,
-        inputSchema: z.toJSONSchema((registered.inputSchema ?? z.object({})) as z.ZodType, { target: "draft-2020-12", io: "input" }),
-        ...(registered.outputSchema ? { outputSchema: z.toJSONSchema(registered.outputSchema as z.ZodType, { target: "draft-2020-12", io: "output" }) } : {}),
-        annotations: registered.annotations,
-        execution: registered.execution,
-        _meta: registered._meta,
-      })),
-    }));
+    this.server.setRequestHandler(ListToolsRequestSchema, () =>
+      advertisedTools(this.listedTools, this.transportOptions));
     return tool;
   }
 }

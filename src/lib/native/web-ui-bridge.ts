@@ -1,9 +1,10 @@
 import { createVoiceFloor, type VoiceSnapshot } from "./voice-floor";
 import { address, turnRoute } from "./conversation-reply";
+import {plainEdit} from "./task-completion-contract";
 import { workspaceAnnotations, type Cue } from "./workspace-annotations";
 import { notchPulse, type CursorEmergence } from "./cursor-notch-spawn";
 import { ownerWorkflowExecution } from "./owner-workflow";
-import { speechId } from "./latency-telemetry";
+import { speechId,traceTurn } from "./latency-telemetry";
 
 /**
  * The message contract between the local web broker and the extension's in-page pill, plus the plain-words narration of
@@ -986,6 +987,7 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
   }
   type UiCommand=Extract<UiInbound, { type: "ui-command" }>;
   function command(message: UiCommand, unaddressedSpeech=false): void {
+    traceTurn("command-received",undefined,message.requestId);
     if (message.requestId) {
       if (sessions?.hasOwnerTurnRequest?.(message.requestId)) return;
       const at = now();
@@ -1165,6 +1167,14 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
     const selection=!cancel ? floor.participants(message.text,selected,known,intent!=="conversation") : undefined;
     const party=selection?.active;
     if(party)targets=party;
+    const edits=new Map<string,string>();
+    if(!selection&&!cancel&&sessions?.deliverOwnerTurn){
+      for(const handle of known){
+        const edit=plainEdit(text,handle);
+        if(edit?.instruction)edits.set(handle,edit.instruction);
+      }
+      if(edits.size===2)targets=[...edits.keys()];
+    }
     const ownerLine=cancel?undefined:push({ kind: "say", agent: "you", provider: "you", to: targets.join(",") || undefined, text: message.text });
     for (const handle of unknown) {
       system(`There is no agent called @${handle} here. ${known.length ? `You can talk to ${known.map((h) => `@${h}`).join(", ")}.` : "No agents are set up."} Add more in agents.json in your M9R folder.`);
@@ -1265,7 +1275,7 @@ export function createWebUiBridge(options: { activeDesktopTask?:()=>string|undef
     // signal before the managed owner should create a workflow.
     const broadcastId = !sessions?.deliverOwnerTurn && targets.length > 1 ? requestId : undefined;
     for (const handle of targets) {
-      const text = floor.prompt(composeAgentMessage(message.text, message.context, targets, handle, known),handle);
+      const text = edits.get(handle)??floor.prompt(composeAgentMessage(message.text, message.context, targets, handle, known),handle);
       if (sessions?.deliverOwnerTurn) {
         void Promise.resolve(sessions.deliverOwnerTurn({ handle, text, intent, requestId, broadcastId,
           ...(broadcastId ? { broadcastRecipients: targets } : {}), ...(exactSteer ? { expectedTaskId: exactSteer[2]!.toUpperCase() } : {}) })).then((outcome) => {

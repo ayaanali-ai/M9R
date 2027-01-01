@@ -5,6 +5,7 @@
  * retain the provider-binding and compatibility paths in mcp-server.ts.
  */
 import { homedir } from "node:os";
+import {watch,readFileSync,existsSync} from "node:fs";
 import { join } from "node:path";
 import { managedMcpStore } from "@/lib/native/managed-mcp-store";
 import { createLocalStore, defaultStoreRoot } from "@/lib/native/local-store";
@@ -26,6 +27,8 @@ async function main(): Promise<void> {
   });
   const roomStartedAt = Number(process.env.M9R_ROOM_STARTED_AT);
   const connection = readM9rMcpConnectionConfig(process.env, process.ppid);
+  const hash=connection.sessionId?.match(/^m9r-owner-.+-([a-f0-9]{24})-[a-f0-9]{12}$/)?.[1];
+  const mode=hash&&join(root,"managed-provider-sessions",hash,"catalog");
   const store = connection.provider && connection.sessionId
     ? managedMcpStore(root, connection.provider, connection.sessionId, web) : createLocalStore(root);
   try {
@@ -33,6 +36,11 @@ async function main(): Promise<void> {
       store,
       web,
       networkCore,
+      desktopCatalog:()=>!!mode && existsSync(mode)&&readFileSync(mode,"utf8")!=="full",
+      ...(/[\\/]M9R-Unpacked[\\/](dev|smoke)$/i.test(root)?{
+        onSchemaCount:(schemas:number)=>setImmediate(()=>appendCappedLog(join(root,"dev-schemas.log"),
+          JSON.stringify({at:Date.now(),provider:connection.provider,schemas})+"\n")),
+      }:{}),
       logMcpCall: (line) => { setImmediate(() => appendCappedLog(join(root, "mcp-calls.log"), line)); },
       ...(Number.isSafeInteger(roomStartedAt) && roomStartedAt > 0 ? { roomStartedAt } : {}),
       ...(connection.provider ? { connectionProvider: connection.provider } : {}),
@@ -50,8 +58,11 @@ async function main(): Promise<void> {
       process.stdin.once("end", resolve);
       process.stdin.once("close", resolve);
     });
-    await server.connect(transport);
-    await eof;
+    const changes=mode&&existsSync(mode)?watch(mode,{persistent:false},()=>{
+      void server.server.sendToolListChanged().catch(()=>undefined);
+    }):undefined;
+    changes?.on("error",()=>changes.close());
+    try{await server.connect(transport);await eof;}finally{changes?.close();}
   } finally { store.close(); }
   process.exit(0);
 }

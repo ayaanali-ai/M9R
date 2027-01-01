@@ -275,12 +275,16 @@ test("owner pipe publishes peer cursor, isolates rooms, fences retries and stops
   let approved=false, prompts=0;
   const summaries:string[]=[];
   const host=createEyesHost("fixture",store,()=>spawn(process.execPath,["-e",`
+    let typed=false;
     console.log(JSON.stringify({window:{title:'fixture'}}));
     require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
       const {id,pixel,steps}=JSON.parse(line);
-      if(steps[1]?.waitForUrlMatch)return console.log(JSON.stringify({id,ok:false,sent:1,attempted:true,error:"plan expired",timings:{steps:[{effect:"dispatched"},{effect:"failed"}]}}));
-      if(steps[0].verify)return console.log(JSON.stringify({id,ok:steps[0].verify.label!=="Send message",sent:0,attempted:false}));
-      console.log(JSON.stringify({id,ok:pixel ? pixel[4]===255 : steps[0].navigate ? steps[3]?.verify?.value==="mars" : steps[0].click.join(",")==="25,20",sent:steps.length}));
+      if(steps[0]?.waitForUrlMatch)return console.log(JSON.stringify({id,ok:false,sent:0,attempted:false,error:"plan expired",timings:{steps:[{effect:"failed"}]}}));
+      if(steps[0].navigate)return console.log(JSON.stringify({id,ok:steps.length===1,sent:1}));
+      if(steps[0].waitFor)return console.log(JSON.stringify({id,ok:steps.length===1&&steps[0].waitFor.label==="Search",sent:1}));
+      if(steps[0].type){typed=steps.length===1&&steps[0].text==="mars";return console.log(JSON.stringify({id,ok:typed,sent:1}));}
+      if(steps[0].verify)return console.log(JSON.stringify({id,ok:steps[0].verify.label!=="Send message"&&(!typed||steps[0].verify.value==="mars"),sent:0,attempted:false}));
+      console.log(JSON.stringify({id,ok:pixel ? pixel[4]===255 : steps[0].click.join(",")==="25,20",sent:steps.length}));
     })`],{windowsHide:true}));
   const target={pid:100,windowId:"100",stageName:"app",processGeneration:"test"};
   const fence=createMultiplayerDispatchFence({store});
@@ -315,7 +319,9 @@ test("owner pipe publishes peer cursor, isolates rooms, fences retries and stops
     assert.match(summaries[0]!,/Send/);
     assert.doesNotMatch(summaries.join(" "),/operationId|appWindowHandle|\{"|PID /);
     const missing=await call(a.token,a.id,{appId:"chrome",operationId:"absent",timeoutMs:500,steps:[{elementId:99}]});
-    assert.equal(Reflect.get(missing,"dispatchState"),"not-dispatched");
+    assert.equal(Reflect.get(missing,"dispatchState"),"not-dispatched",JSON.stringify(missing));
+    const expired=await call(a.token,a.id,{appId:"chrome",operationId:"expired-before-send",timeoutMs:50,steps:[{elementId:99}]});
+    assert.equal(Reflect.get(expired,"dispatchState"),"not-dispatched",JSON.stringify(expired));
     const writes=context.mock.method(process.stderr,"write");
     const result=await traceMcpCall("m9r_computer_program",{},async()=>{
       const callId=currentMcpCallId();

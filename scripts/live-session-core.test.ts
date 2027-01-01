@@ -35,11 +35,11 @@ test("the launch arguments give web-only sessions no built-in tools, only M9R's,
   const web = buildClaudeLiveArgs({ cwd: "C:/p", profile: "web-only", mcpConfigPath: "C:/m.json" });
   assert.deepEqual(web.slice(0, 6), ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]);
   assert.equal(web[web.indexOf("--tools") + 1], "");
-  assert.deepEqual(web.slice(web.indexOf("--allowedTools"), web.indexOf("--allowedTools") + 2), ["--allowedTools", "mcp__m9r"]);
+  assert.deepEqual(web.slice(web.indexOf("--allowedTools"), web.indexOf("--allowedTools") + 2), ["--allowedTools", "mcp__m9r__*"]);
   assert.ok(web.includes("--strict-mcp-config") && web.includes("--no-chrome"));
   const hands = buildClaudeLiveArgs({ cwd: "C:/p", profile: "hands", mcpConfigPath: "C:/m.json" });
   assert.equal(hands[hands.indexOf("--tools") + 1], "Bash,Read,Edit,Glob,Grep");
-  assert.equal(hands[hands.indexOf("--allowedTools") + 1], "mcp__m9r");
+  assert.equal(hands[hands.indexOf("--allowedTools") + 1], "mcp__m9r__*");
   assert.ok(!hands.join(" ").includes("Bash(") && hands[hands.indexOf("--allowedTools") + 2] !== "Bash", "shell is not pre-approved unless named");
   const named = buildClaudeLiveArgs({ cwd: "C:/p", profile: "hands", mcpConfigPath: "C:/m.json", allowedTools: ["Bash(git status:*)"], resumeSessionId: "s-9", model: "sonnet", maxBudgetUsd: 2 });
   assert.ok(named.includes("Bash(git status:*)") && named.includes("--resume") && named.includes("s-9") && named.includes("--max-budget-usd"));

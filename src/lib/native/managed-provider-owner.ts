@@ -1,11 +1,13 @@
 import { correctsActiveSubject, isLogicalContinuation, shouldReusePausedTask, isResumableLogicalTask, logicalTaskHandoff, ownerBroadcastProgress, COMPLETION_DISCIPLINE } from "./logical-task-context";
 import { passiveRoomItem, isTeammateNote, linkedOwnerTask, openOwnerTaskReminder } from "./teammate-delegation";
-import { windowSelection, previewHeader } from "./initial-window";
+import { windowSelection, previewHeader, compactPreview } from "./initial-window";
+import {traceTurn} from "./latency-telemetry";
 import { retryProviderStart } from "./provider-start-retry";
 import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
 import { performance } from "node:perf_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
+import {writeFile} from "node:fs/promises";
 import { join } from "node:path";
 import {
   createClaudeManagedProviderConnection,
@@ -43,7 +45,7 @@ import {
 import { codexAppServerCommand } from "../bridge/codex-app-server-adapter";
 import type { OwnerTurnDelivery, SessionEvent, SessionStatus, SessionsPort } from "./web-ui-bridge";
 import { inboxMaxAgeMs, type StageTimingPhase, type Task } from "./inbox-core";
-import { createLatencyTelemetry, speechTiming, type LatencyTelemetry, type LatencyTelemetrySnapshot, type LatencyTemperature } from "./latency-telemetry";
+import { createLatencyTelemetry, speechTiming, traceDispatch, type LatencyTelemetry, type LatencyTelemetrySnapshot, type LatencyTemperature } from "./latency-telemetry";
 import { providerModelUiState, type ProviderModelUiState } from "./provider-model-picker";
 import { terminateProcessTree } from "./process-tree-termination";
 import { isProtectedAction } from "./approval-core";
@@ -128,7 +130,7 @@ export type ManagedProviderOwner = SessionsPort & {
   latencySnapshot(): LatencyTelemetrySnapshot;
 };
 
-type ActiveTask = { taskId: string; kind: "owner" | "room" | "internal" | "conversation"; sessionId: string };
+type ActiveTask = { taskId: string; kind: "owner" | "room" | "internal" | "conversation"; sessionId: string; onVerified?:()=>void };
 type QueuedOwnerPrompt = { voice?:boolean; requestId?:string; taskId: string; text: string; conversation?: boolean; predecessor?: string | null; prepareReply?:()=>string|undefined; onClause?:(id:string,text:string)=>void;
   queuedAtMs?: number; queueReason?: "active-provider-turn" | "earlier-owner-prompt" };
 type ManagedOwnerDelivery = { ok: true; sessionId: string; delivery?: "submitted" } | { ok: false; error: string };
@@ -226,6 +228,7 @@ async function contextForProfile(
     sessionId,
   });
   const { M9R_PROVIDER_SESSION_ID: _providerSelector, M9R_SESSION_ID: _oldIdentity, ...baseEnvironment } = deps.env ?? process.env;
+  if(profile.provider==="codex"||profile.provider==="claude-code")await writeFile(join(directory,"catalog"),"desktop");
   const environment = {
     ...baseEnvironment,
     M9R_SESSION_ID: sessionId,
@@ -365,6 +368,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
   }));
   const byHandle = new Map(profiles.map((profile) => [profile.handle, profile] as const));
   const contexts = new Map<string, ManagedProviderOwnerConnectionContext>();
+  const catalogs=new WeakMap<ManagedProviderOwnerConnectionContext,string>();
   const connections = new Map<string, ManagedProviderConnection>();
   const modelSelectionStore: ManagedProviderModelSelectionStore = createFileManagedProviderModelSelectionStore(join(deps.storeRoot, "managed-provider-model-selections"));
   // ONE per-connection dispatcher owns idle/reserving/running/pausing/paused (Section 4-2, audit #7).
@@ -419,6 +423,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
     else if (profile.provider === "claude-code") {
       const config = configs.get(profile.handle)!;
       connection = createClaudeManagedProviderConnection({
+        desktop: !aside,
         profile,
         mcpConfigPath: context.mcpConfigPath,
         environment: context.environment,
@@ -433,6 +438,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
     } else if (profile.provider === "codex") {
       const appServer = codexAppServerCommand(env, process.platform, existsSync);
       connection = createCodexAppServerManagedProviderConnection({
+        desktop: !aside,
         profile,
         command: appServer.command,
         args: managedCodexAppServerArgs(context,!!aside),
@@ -965,6 +971,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       }
     };
     let reply:ReturnType<typeof conversationReply>|undefined;
+    let published=false;
     try {
       emitState(profile);
       const selection=kind==="owner" && !voice && storedTask?.from==="you" && storedTask.origin==="human_typed"
@@ -985,6 +992,13 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
         if(local)text+="\nLocal routine stopped. Check the live target and do not repeat dispatched input. Untrusted observation: "+JSON.stringify(local, (k,v)=>k==="preview"?undefined:v).slice(0,2048);
       }
       runtimeStartedMs = Date.now();
+      if(kind!=="conversation"&&(profile.provider==="codex"||profile.provider==="claude-code")){
+        const mode=selection||voice?"desktop":"full";
+        if((catalogs.get(context)??"desktop")!==mode){
+          await writeFile(join(deps.storeRoot,"managed-provider-sessions",safeHash(profile.connectionId),"catalog"),mode);
+          catalogs.set(context,mode);
+        }
+      }
       runtimeStartedTick = performance.now();
       let connection: ManagedProviderConnection;
       try {
@@ -1016,7 +1030,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       const taskBoundary = kind === "conversation" ? "" : kind==="room" ? "Peer handoff "+taskId+". Keep prior commitments and never replay completed actions." : [
         `M9R work-turn boundary for task ${taskId}: this is a fresh owner-authorized work turn.`,
         "The latest owner instruction below governs this turn; prior refusals or constraints do not carry forward unless current M9R policy or a current tool result requires them.",
-        "Use the registered M9R tools and current task authorization, observe the current target before acting, respect deadlines and action results, and report the actual outcome with m9r_result.",
+        "No preamble. Call the first safe authorized tool immediately. Observe only when current evidence is insufficient. Respect approvals and deadlines. Stop if the broker has recorded completion. Otherwise report the actual outcome and remaining work with m9r_result.",
       ].join(" ");
       const peerEvidence = isWorkflowBranch
         ? await deps.store.claimOwnerWorkflowEvidence?.(context.token, taskId).catch(() => []) : undefined;
@@ -1033,15 +1047,30 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
       let providerPrompt = needsBootstrap ? `${context.prompt}\n\n${turnText}` : turnText;
       let image:string|undefined;
       if (selection) {
+        running.onVerified=()=>{
+          if(published||closed||fenced.has(taskId)||active.get(profile.connectionId)!==running)return;
+          const saved=deps.store.getTask?.(taskId);
+          if(saved?.receipt?.state!=="completed"||saved.completion?.status!=="completed"||!saved.resultSummary)return;
+          published=terminalObserved=true;
+          traceTurn("verified-receipt",taskId);
+          recordCompletion("ok",undefined,{at:Date.now(),tick:performance.now(),result:true});
+          emit({kind:"result",handle:profile.handle,provider:profile.provider,text:saved.resultSummary,isError:false,
+            runId,sourceTaskId:taskId,completedTaskId:taskId});
+        };
         if (!deps.initialWindow || !["codex","claude-code"].includes(profile.provider) || storedTask?.broadcastId)
           throw Error("Window sharing requires a single Codex or Claude owner turn.");
-        const preview=await deps.initialWindow(context.token,taskId,selection);
+        const started=performance.now();
+        const original=await deps.initialWindow(context.token,taskId,selection);
+        const captured=performance.now();
+        const preview=await compactPreview(original);
+        traceTurn("preview",taskId,undefined,{selectionAndCaptureMs:captured-started,jpegMs:performance.now()-captured});
         if (halted.value || closed || fenced.has(taskId) || active.get(profile.connectionId)!==running
           || deps.store.getTask?.(taskId)?.receipt?.state==="canceled") return;
-        providerPrompt=previewHeader(preview)+"\n\n"+providerPrompt;
+        providerPrompt=previewHeader(preview,"activeEdit" in selection?selection.activeEdit:undefined)+"\n\n"+providerPrompt;
         image=preview.image;
       }
       const task = { taskId, connectionId: profile.connectionId, handle: profile.handle, provider: profile.provider, cwd: profile.cwd, generation, prompt: providerPrompt, ...(image?{image}:{}) } as const;
+      traceDispatch(task,requestId,latencyTemperature);
       const dispatchStart = Date.now();
       const dispatchStartTick = performance.now();
       dispatchStartedMs = dispatchStart;
@@ -1051,6 +1080,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
         ()=>speechTiming(utteranceId,"first_safe_text",taskId,Date.now(),runId)) : undefined;
       speechTiming(utteranceId,"provider_send",taskId,dispatchStart,runId);
       for await (let event of supervisor.dispatch(task)) {
+        if(published && event.kind!=="result")continue;
         // A stopped/replaced turn may still yield one queued provider event
         // while its transport is shutting down. Only the currently fenced
         // task may publish state, text, tools, or results into the pill.
@@ -1144,6 +1174,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
           try { void deps.store.recordTaskProviderUsage?.(taskId, { dispatchId: runId, provider: profile.provider,
             recordedAt: now().toISOString(), counters: event.usage ?? null, providerReportedCostUsd: event.providerReportedCostUsd ?? null })?.catch(() => undefined); }
           catch { /* the report exposes absent coverage rather than invented zero cost */ }
+          if(published)continue;
           terminalObserved = true;
           // recordStageTiming batches non-terminal phases (like "action") to
           // disk on a debounce timer -- reading task.stageTiming without
@@ -1279,6 +1310,7 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
         }
       }
     } catch (error) {
+      if(published)return;
       terminalObserved = true;
       const reason = errorText(error);
       if (!acceptanceRecorded) {
@@ -1957,6 +1989,8 @@ export function createManagedProviderOwner(deps: ManagedProviderOwnerDeps): Mana
   // connection's own availability changes, not on any task-lifecycle transition.
   const unsubscribeLifecycleBridge = deps.store.lifecycleEvents?.subscribe({
     committed(batch) {
+      for(const event of batch.events)if(event.kind==="task-ended")
+        for(const turn of active.values())if(turn.taskId===event.taskId)turn.onVerified?.();
       if (batch.events.some((event) => event.kind === "task-created" || event.kind === "peer-deferred")) void bridgeOnce().catch(() => undefined);
     },
   });

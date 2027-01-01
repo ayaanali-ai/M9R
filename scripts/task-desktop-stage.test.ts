@@ -262,9 +262,14 @@ async function fixture(control = false, resolveStageAppForTest?: (root: string, 
     nativeOps.push(args.join(" "));
     return spawn(process.execPath,["-e",`
       console.log(JSON.stringify({window:{title:"Chrome"}}));
+      let index=0;
       require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
         const {id,steps}=JSON.parse(line);
-        console.log(JSON.stringify({id,ok:steps[3]?.verify.value==="mars",sent:steps.length}));
+        const q={role:"edit",label:"Search"};
+        const expected=[{navigate:"https://www.youtube.com/"},{waitFor:q},{type:q,text:"mars"},{verify:{...q,value:"mars"}}];
+        const ok=steps.length===1&&index<4&&require("node:util").isDeepStrictEqual(steps[0],expected[index]);
+        index++;
+        console.log(JSON.stringify({id,ok,sent:ok?1:0}));
       });`],{windowsHide:true});
   }:undefined);
   const service = createTaskDesktopStageService({ store,eyes, ...(mutationFence ? { mutationFence } : {}), ...(manager ? { manager } : {}),
@@ -450,7 +455,8 @@ test("T1119 one plan selects only a unique Chrome HWND, observes, fences and exe
     await assert.rejects(call("ambiguous"),/multiple windows/i);
     f.setVisibleWindows([chrome]);
     f.setForegroundWindow(123,"456");
-    assert.ok((await call("chrome")).ok);
+    const response=await call("chrome");
+    assert.ok(response.ok,JSON.stringify(response));
     assert.deepEqual(f.nativeOps.filter(x=>x.startsWith("--eyes")),["--eyes 123 456 --plan"]);
     const shown=f.cursorEvents.length;
     generation++;

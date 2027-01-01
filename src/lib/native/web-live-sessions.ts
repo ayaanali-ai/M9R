@@ -204,7 +204,7 @@ export function writeWebMcpConfig(dir: string, options: {
   mkdirSync(dir, { recursive: true });
   const launcher = join(dir, "launch-m9r-mcp.cjs");
   const packaged = packagedMcpEntry();
-  const spawnArgs = packaged ? [packaged] : ["--disable-warning=ExperimentalWarning", "--import", "./scripts/register-alias.mjs", "scripts/m9r-mcp.ts"];
+  const spawnArgs = packaged ? [packaged] : ["--disable-warning=ExperimentalWarning", "--experimental-transform-types", "--import", "./scripts/register-alias.mjs", "scripts/m9r-mcp.ts"];
   writeFileSync(launcher, `const { spawn } = require("node:child_process");
 const env = { ...process.env };
  delete env.M9R_PROVIDER_SESSION_ID;

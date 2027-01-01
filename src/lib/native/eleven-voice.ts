@@ -25,6 +25,16 @@ export function resolveVoices(list:{voice_id:string}[],preferred:Record<string,s
   return voices;
 }
 
+// Only an accepted call can opt into deferred catalog delivery. Older pills await it.
+export function voiceConfig(body:Record<string,unknown>,active:string|undefined,load?:()=>Promise<string>){
+  if(body.voiceConfig===true){
+    if(!active||body.callId!==active||Object.keys(body).length!==2)return;
+    return load?.()??"ok";
+  }
+  if(!load||!(body.mode==="solo"||body.mode==="huddle"))return "ok";
+  return body.deferVoices===true&&active&&active===body.callId?"voice-config-pending":load();
+}
+
 // Capture before the broker copies its environment to managed providers.
 export function elevenVoice(env:NodeJS.ProcessEnv){
   const key=env.ELEVENLABS_API_KEY?.trim();

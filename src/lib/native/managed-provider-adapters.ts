@@ -1,4 +1,5 @@
 import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
+import {traceTurn} from "./latency-telemetry";
 import {
   startLiveSession,
   type LiveEvent,
@@ -267,6 +268,7 @@ abstract class ManagedProviderConnectionBase implements ManagedProviderConnectio
 }
 
 export interface ClaudeManagedProviderConnectionOptions {
+  desktop?: boolean;
   profile: ManagedProviderConnectionProfile;
   mcpConfigPath: string;
   command?: string;
@@ -302,17 +304,39 @@ class ClaudeManagedProviderConnection extends ManagedProviderConnectionBase {
     super(options.profile);
     assertProvider(options.profile, "claude-code");
     this.options = options;
+    if(options.desktop&&!options.model&&!options.profile.model){
+      this.selectedModel="haiku";
+      this.selectedEffort=options.effort??options.profile.effort??"low";
+    }
   }
 
-  /**
-   * Claude Code reports its account's own model list (what its /model picker shows) on initialize.
-   * It answers only after connecting its MCP servers, measured at ~11 s with M9R's tools attached,
-   * so a short timeout silently left the catalog empty for the whole session.
-   */
+  // Initialize can resolve while the CLI is still connecting its MCP workers.
+  private async checkMcp(live:LiveSession,catalog:Record<string,unknown>[]){
+    for(const delay of [0,500,1000,2000,4000,8000]){
+      if(delay)await new Promise<void>(resolve=>setTimeout(resolve,delay).unref());
+      if(this.live!==live||this.stopping||live.state().status==="exited")return;
+      const status=await live.control({subtype:"mcp_status"},5000);
+      const servers=Array.isArray(status.mcpServers)?status.mcpServers:[];
+      const server=servers.find(s=>s?.name==="m9r");
+      if(server?.status==="connected"||server?.status==="failed"||delay===8000){
+        const model=this.selectedModel??this.options.model??this.profile.model??"default";
+        const available=this.availableModels?.some(m=>m.id===model)===true;
+        const resolved=catalog.find(m=>m.value===model)?.resolvedModel;
+        traceTurn("claude-mcp-warm",undefined,undefined,{effort:this.selectedEffort??this.options.effort??this.profile.effort??null,model:typeof resolved==="string"?resolved:model,ready:available&&server?.status==="connected",schemas:server?.tools?.length??null});
+        return;
+      }
+    }
+  }
   private async loadModelCatalog(live: LiveSession, attempt = 1): Promise<void> {
     try {
       const response = await live.control({ subtype: "initialize" }, 60_000);
       const raw = Array.isArray(response.models) ? response.models as Array<Record<string, unknown>> : [];
+      if(this.live!==live)return;
+      if(this.options.desktop&&this.selectedModel==="haiku"&&!this.options.model&&!this.profile.model&&!raw.some(m=>m.value==="haiku")&&raw.some(m=>m.value==="sonnet")){
+        await live.control({subtype:"set_model",model:"sonnet"},5000);
+        if(this.live!==live)return;
+        this.selectedModel="sonnet";
+      }
       this.availableModels = validateProviderModelCatalog(raw.map((model) => ({
         id: model.value,
         label: model.displayName,
@@ -321,7 +345,9 @@ class ClaudeManagedProviderConnection extends ManagedProviderConnectionBase {
           ? (model.supportedEffortLevels as unknown[]).filter((level): level is string => typeof level === "string")
             .map((level) => ({ id: level, label: level === "xhigh" ? "Extra high" : level.charAt(0).toUpperCase() + level.slice(1) }))
           : null,
-      })));
+       })));
+      if(this.options.environment?.M9R_SESSION_ID?.startsWith("m9r-owner-"))
+        void this.checkMcp(live,raw).catch(()=>traceTurn("claude-mcp-unknown"));
     } catch {
       // A CLI that cannot report its catalog stays "catalog unavailable"; nothing is guessed.
       this.availableModels = null;
@@ -443,6 +469,8 @@ class ClaudeManagedProviderConnection extends ManagedProviderConnectionBase {
             } else if (!this.activeTaskId) this.ready();
             return;
           }
+          if(event.kind==="tool" || (event.kind==="text" && event.delta))
+            traceTurn(event.kind==="tool"?"claude-tool":"claude-text-delta",this.activeTaskId??undefined);
           if (event.kind === "tool") this.queue?.push({ kind: "tool", name: event.name, summary: event.summary });
           else if (event.kind === "text") {
             if(!event.delta || this.activeTaskId?.startsWith("conversation-"))this.queue?.push(event);
@@ -528,6 +556,8 @@ class ClaudeManagedProviderConnection extends ManagedProviderConnectionBase {
     try {
       if (this.live.state().status === "working") this.live.interrupt(task.prompt,task.image);
       else this.live.send(task.prompt,task.image);
+      traceTurn("claude-stdin",task.taskId,undefined,{model:this.selectedModel??this.options.model??this.profile.model??null,
+        effort:this.selectedEffort??this.options.effort??this.profile.effort??null});
       queue.push({ kind: "accepted" });
     } catch (error) {
       queue.push({ kind: "error", error: error instanceof Error ? error.message : String(error), retryable: true });
@@ -755,6 +785,7 @@ export function createCodexManagedProviderConnection(options: CodexManagedProvid
  * discovered or resumed.
  */
 export interface CodexAppServerManagedProviderConnectionOptions {
+  desktop?: boolean;
   profile: ManagedProviderConnectionProfile;
   command: string;
   /** Complete app-server argv, including the `app-server` subcommand. */
@@ -845,6 +876,7 @@ class CodexAppServerManagedProviderConnection extends ManagedProviderConnectionB
 
   private createAdapter(): CodexAppServerAdapter {
     const resolved: CodexAppServerAdapterOptions = {
+      desktop:this.options.desktop,
       id: `m9r-codex-${this.profile.connectionId}`,
       command: this.options.command,
       args: this.options.args ?? ["app-server"],
@@ -885,12 +917,19 @@ class CodexAppServerManagedProviderConnection extends ManagedProviderConnectionB
       });
       try {
         await adapter.initialize(server);
+        const warming=this.options.environment?.M9R_SESSION_ID?.startsWith("m9r-owner-")
+          ?adapter.warmMcp?.(server).catch(()=>0):undefined;
         if (generation !== this.generationValue || this.stopping) throw new Error("Codex app-server connection was stopped while starting");
         const session = await adapter.createSession({ server, assignment, executionId: this.profile.connectionId });
         if (generation !== this.generationValue || this.stopping) throw new Error("Codex app-server connection was stopped while starting");
         this.adapter = adapter;
         this.server = server;
         this.session = session;
+        if(warming)void warming.then(schemas=>{
+          if(this.session!==session||this.stopping)return;
+          const available=session.availableModels?.some(m=>m.id===session.model)===true;
+          traceTurn("codex-mcp-warm",undefined,undefined,{model:session.model,effort:session.effort,schemas,ready:available&&schemas>0});
+        }).catch(()=>traceTurn("codex-mcp-unknown"));
         this.providerSessionRef = session.providerSessionRef ?? undefined;
         return this.ready("Ready (Codex app-server, cold process)");
       } catch (error) {
@@ -931,7 +970,8 @@ class CodexAppServerManagedProviderConnection extends ManagedProviderConnectionB
     let completed = false;
     let failure: string | undefined;
     try {
-      const iterator = adapter.prompt({ session, text: task.prompt, ...(task.image?{image:task.image}:{}) })[Symbol.asyncIterator]();
+      const iterator = adapter.prompt({ session, text: task.prompt, ...(task.image?{image:task.image}:{}),
+        onSubmitted:fields=>traceTurn("codex-turn-start",task.taskId,undefined,fields) })[Symbol.asyncIterator]();
       const first = iterator.next();
       yield { kind: "accepted" };
       let next = await first;
@@ -940,10 +980,12 @@ class CodexAppServerManagedProviderConnection extends ManagedProviderConnectionB
         const event: InteractiveProviderEvent = next.value;
         if (event.type === "provider.reply_text" && typeof event.payload.text === "string") {
           answer += event.payload.text;
+          traceTurn("codex-text-delta",task.taskId);
           yield { kind: "text", text: event.payload.text, delta: true };
         } else if (event.type === "provider.activity") {
           // The app server emits item/started for ordinary text and reasoning too.
           const speech = event.payload.activityKind === "agentMessage.started" || event.payload.activityKind === "reasoning.started";
+          if(event.payload.activityKind==="mcpToolCall.started")traceTurn("codex-tool",task.taskId);
           const name = typeof event.payload.summary === "string"
             ? event.payload.summary
             : typeof event.payload.activityKind === "string" ? event.payload.activityKind : "Codex activity";

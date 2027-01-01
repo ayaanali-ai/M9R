@@ -9,7 +9,7 @@ import type { WebBrokerClient } from "../src/lib/native/web-broker-client";
 import type { ComputerUseTarget, ComputerUseResult } from "../src/lib/native/computer-use-contract";
 import type { StageTimingEvent } from "../src/lib/native/inbox-core";
 
-type Payload = { target: ComputerUseTarget; result: ComputerUseResult; observation: {
+type Payload = { verifiedCompletion?: boolean; target: ComputerUseTarget; result: ComputerUseResult; observation: {
   elements: { ref: string }[];
   controls: { ref: string; label?: string }[];
   trustBoundary?: { trust: string; instructionAuthority: string };
@@ -21,7 +21,7 @@ type Handler = (input: Record<string, unknown>) => Promise<{ structuredContent: 
 const appWindowHandle = "10c9f8a7-b654-4321-89ab-000000000001";
 const ref = `e${"a".repeat(24)}_1`;
 
-async function fixture() {
+async function fixture(proof=false) {
   const temp = resolve(".test-tmp"); mkdirSync(temp, { recursive: true });
   const root = mkdtempSync(join(temp, "execution-loop-"));
   const store = createLocalStore(root);
@@ -57,7 +57,8 @@ async function fixture() {
   const capture = () => ({ dataUrl: "data:image/png;base64,eA==", width: 300, height: 200, capturedAt: new Date().toISOString(),
     ...(ownedPopup ? { popupCaptureStatus: "complete", ownedPopups: [{ captureId: "popup-frame", width: 100, height: 80,
       dataUrl: "data:image/png;base64,eQ==" }] } : {}) });
-  const web: Pick<WebBrokerClient, "prepareTaskStage" | "taskStageAction"> = {
+  const web: Pick<WebBrokerClient, "prepareTaskStage" | "taskStageAction" | "recordAgentTaskResult"> = {
+    recordAgentTaskResult: (token,id,summary,report)=>store.recordTaskResult(token,id,summary,report),
     prepareTaskStage: async () => ({ ok: true }),
     async taskStageAction(_token, _taskId, input, _mode, operationId) {
       const action = input as { kind: string; preservePopupEvidence?: boolean };
@@ -106,7 +107,7 @@ async function fixture() {
           ? { status: "unverified", foregroundConfirmed: true }
           : { status: nativeFocus === undefined ? "confirmed" : "unverified" };
       return { ok: true, result: { ...(popupCaptureFallback && (input as { view?: string }).view === "popup" ? { captureScope: "popup" } : {}),
-        capture: capture(), outcome, operationReceipt: { status: "applied" }, actionExecuted: true } };
+        capture: capture(), outcome, verifiedEdit:proof, operationReceipt: { status: "applied" }, actionExecuted: true } };
     },
   };
   registerComputerUseTools({ registerTool(name: string, _descriptor: unknown, handler: Handler) { handlers.set(name, handler); } } as never,
@@ -452,6 +453,22 @@ test("popup field clicks select the owned modal and allow subsequent popup text 
   } finally { f.close(); }
 });
 
+for(const proof of [true,false])test("broker edit settles before independent completion without another observation, proof="+proof,async()=>{
+  const f=await fixture(proof);
+  try {
+    const {task}=await f.store.addTask({from:"you",to:"codex",origin:"human_typed",goal:"Update draft",idempotencyKey:"proof"});
+    await f.store.markDelivered([task.id],f.identity.sessionId);
+    f.setTask(task.id);
+    f.setControlType("Edit",["setValue"]);
+    const o=await f.call("m9r_computer_observe",{target:"app-window",appWindowHandle});
+    const result=await f.call("m9r_computer_action",{action:{kind:"text",mode:"replace",text:"Draft",operationId:"proof-edit",
+      targetId:o.target.targetId,targetRevision:o.target.revision,locator:{kind:"element",ref:o.observation.controls[0].ref,snapshotId:o.target.revision}}});
+    assert.ok(f.calls.some(c=>c.kind==="replace_element"),JSON.stringify(result).slice(0,300));
+    assert.equal(f.store.getTask(task.id)?.receipt?.state==="completed",proof);
+    assert.equal(result.verifiedCompletion===true,proof);
+    if(proof)assert.equal(f.calls.filter(c=>c.kind==="read_structure").length,1);
+  }finally{f.close();}
+});
 test("capability refusal reports only alternatives observed on the same stable control or target", async () => {
   const f = await fixture(); try {
     const observed = await f.call("m9r_computer_observe", { target: "app-window", appWindowHandle });

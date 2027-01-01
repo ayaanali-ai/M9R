@@ -61,6 +61,7 @@ interface CodexTurnTools {
 }
 
 interface CodexPromptInput {
+  onSubmitted?:(fields:Record<string,unknown>)=>void;
   session: AgentSessionHandle;
   text: string;
   image?: string;
@@ -88,6 +89,17 @@ interface SessionState {
   effort?: string | null;
   defaultModel?: string | null;
   modelCatalog?: Record<string, unknown>[];
+  fallbackModel?: string;
+  fallbackEffort?: string;
+  explicitModel?: boolean;
+}
+
+const unavailable="This Codex model is unavailable for the signed-in account. Choose a model listed by Codex.";
+function catalogRejected(reason:string){
+  try{
+    const data=record(JSON.parse(reason.slice(reason.indexOf("{"),reason.lastIndexOf("}")+1)));
+    return (record(data?.error)??data)?.subreason==="model_not_in_accessible_catalog";
+  }catch{return false;}
 }
 
 interface ServerState {
@@ -138,6 +150,7 @@ class EventQueue {
 }
 
 export interface CodexAppServerAdapterOptions {
+  desktop?: boolean;
   id?: string;
   command: string;
   args?: readonly string[];
@@ -175,6 +188,7 @@ export type CodexAppServerFailureKind =
 
 /** Keep app-server failures distinguishable at the managed-provider boundary. */
 export function classifyCodexAppServerFailure(value: string): string {
+  if(value===unavailable||catalogRejected(value))return unavailable;
   const message = text(value, 1_200);
   const kind: CodexAppServerFailureKind = /already has an active writer|active writer|another writer/i.test(message)
     ? "active-writer"
@@ -430,6 +444,11 @@ export class CodexAppServerAdapter implements InteractiveProviderAdapter {
     return { protocolVersion: "codex-app-server", agentName: state.agentName, capabilities: await this.discoverCapabilities() };
   }
 
+  async warmMcp(handle:AgentServerHandle){
+    const status=record(await this.server(handle).client.request("mcpServerStatus/list",{},15000));
+    const m9r=Array.isArray(status?.data)?status.data.find(s=>s.name==="m9r"):undefined;
+    return Object.keys(m9r?.tools??{}).length;
+  }
   async createSession(input: { server: AgentServerHandle; assignment: ProviderAssignment; executionId?: string }): Promise<AgentSessionHandle> {
     const state = this.server(input.server);
     const response = record(await state.client.request("thread/start", {
@@ -480,21 +499,55 @@ export class CodexAppServerAdapter implements InteractiveProviderAdapter {
         }) : null,
       }] : []);
     }
-    if (!input.model && session.model && !session.defaultModel) throw new Error("Provider default model is unavailable; cannot reset this session safely.");
-    const selectedModel = input.model ?? session.defaultModel;
+    const auto=this.options.desktop&&!input.model;
+    const effortFor=(m:Record<string,unknown>)=>input.effort??(auto&&m.model!=="gpt-5.6-luna"&&Array.isArray(m.supportedReasoningEfforts)&&m.supportedReasoningEfforts.some(e=>record(e)?.reasoningEffort==="none")?"none":"low");
+    const visual=session.modelCatalog.filter(m=>typeof m.model==="string"&&m.model&&
+      Array.isArray(m.inputModalities)&&m.inputModalities.includes("image")&&
+      Array.isArray(m.supportedReasoningEfforts)&&m.supportedReasoningEfforts.some(e=>record(e)?.reasoningEffort===effortFor(m)));
+    const ids=visual.map(m=>String(m.model));
+    const ranked=auto?["gpt-6.1-terra","gpt-6-luna","gpt-5.6-luna"].filter(id=>ids.includes(id)):[...new Set(["gpt-6.1-terra","gpt-6-luna",visual.find(m=>m.isDefault===true)?.model,
+      session.defaultModel,...ids].filter((id):id is string=>typeof id==="string"&&ids.includes(id)))];
+    const selectedModel = input.model ?? ranked[0];
+    if(!selectedModel)throw Error(unavailable);
     const selected = session.modelCatalog.find(model => model.model === selectedModel);
-    if (input.model && !selected) throw new Error("Model is not reported by this Codex connection.");
+    if (!selected) throw new Error("The selected model is unavailable. It was not reported by this Codex connection.");
+    if(!Array.isArray(selected.inputModalities)||!selected.inputModalities.includes("image"))
+      throw Error("The selected Codex model does not support images. Choose a visual model.");
     const choices = Array.isArray(selected?.supportedReasoningEfforts) ? selected.supportedReasoningEfforts.map(record).filter((option): option is Record<string,unknown> => Boolean(option)) : [];
     const selectedEfforts = choices.flatMap(option => typeof option.reasoningEffort === "string" ? [{id:option.reasoningEffort,label:option.reasoningEffort}] : []);
-    session.handle.availableEfforts = session.handle.availableModels?.find(option => option.id === session.defaultModel)?.efforts ?? null;
     if (input.effort && !selectedEfforts.some(option => option.id === input.effort)) throw new Error("Effort is not supported by the selected Codex model.");
+    session.handle.availableEfforts=selectedEfforts;
+    session.explicitModel=!!input.model;
+    session.fallbackModel=input.model?undefined:ranked[1];
     session.model = selectedModel;
-    session.effort = input.effort;
+    session.effort = input.model?input.effort??null:effortFor(selected!);
+    if(session.fallbackModel)session.fallbackEffort=effortFor(visual.find(m=>m.model===session.fallbackModel)!);
     session.handle.model = selectedModel;
-    session.handle.effort = input.effort;
+    session.handle.effort = session.effort;
   }
 
   async *prompt(input: CodexPromptInput): AsyncIterable<InteractiveProviderEvent> {
+    const {session}=this.session(input.session);
+    for(let attempt=0;attempt<2;attempt++){
+      let retry=false,untouched=true;
+      for await(const event of this.promptOnce(input)){
+        if(event.type==="provider.failed"&&catalogRejected(String(event.payload.reason))){
+          if(!attempt&&untouched&&!session.explicitModel&&session.fallbackModel){retry=true;break;}
+          yield {...event,payload:{...event.payload,reason:unavailable}};
+          return;
+        }
+        untouched=false;
+        yield event;
+      }
+      if(!retry||!session.fallbackModel)return;
+      session.model=session.handle.model=session.fallbackModel;
+      session.fallbackModel=undefined;
+      session.handle.effort=session.effort=session.fallbackEffort??"low";
+      session.handle.availableEfforts=session.handle.availableModels?.find(m=>m.id===session.model)?.efforts??null;
+    }
+  }
+
+  private async *promptOnce(input: CodexPromptInput): AsyncIterable<InteractiveProviderEvent> {
     const { state, session } = this.session(input.session);
     if (session.queue) throw new Error("Codex session already has an active prompt.");
     const queue = new EventQueue();
@@ -526,6 +579,8 @@ export class CodexAppServerAdapter implements InteractiveProviderAdapter {
         fail(`${error instanceof Error ? error.message : String(error)}${stderr ? ` -- provider stderr: ${stderr.slice(-512)}` : ""}`);
         return undefined;
       });
+    input.onSubmitted?.({model:session.model??session.defaultModel??null,effort:session.effort??null,
+      sentChars:Math.min(input.text.length,MAX_PROMPT_CHARS),dynamicSchemas:this.options.dynamicTools?.length??0});
     const turnTools = input.onToolCall ? { invoke: input.onToolCall, scope: new AbortController(), turnId } : undefined;
     session.turnTools = turnTools;
     try {

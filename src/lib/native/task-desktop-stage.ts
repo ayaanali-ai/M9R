@@ -1,6 +1,7 @@
 import { annotationSchema, type Annotation } from "./workspace-annotations";
 import type { CursorEmergence } from "./cursor-notch-spawn";
 import { newStageIdentityWindows, initialWindowCapture } from "./initial-window";
+import {requestedControl} from "./task-completion-contract";
 import { createHash, randomUUID } from "node:crypto";
 import {speechId,speechTiming} from "./latency-telemetry";
 import { isTeammateNote } from "./teammate-delegation";
@@ -19,7 +20,7 @@ import { createStageQueue, pointerRegionId, sharedWindowUse } from "./shared-win
 import { persistFinalReceipt } from "./receipt-persistence";
 import { createWindowsDesktopStageManager, type WindowsStageDependencies } from "./windows-desktop-stage";
 import { createCuaStageDriver, type CuaAgentCursorIdentity } from "./cua-stage-driver";
-import { eyesDispatch } from "./eyes-dispatch";
+import { eyesDispatch,verifyEdit } from "./eyes-dispatch";
 import type { EyesHost } from "./eyes-host";
 import { chromePlan } from "./chrome-plan";
 import { parseTaskStageAction, runTaskStageAction, stageClickNeedsApproval, uncertainDragReceipt } from "./task-stage-actions";
@@ -52,7 +53,7 @@ import type { MultiplayerRuntime } from "./multiplayer-runtime";
 import type { VerifiedIdentity } from "./identity-core";
 
 export {newStageIdentityWindows} from "./initial-window";
-export const TASK_STAGE_POLICY_FILE = "task-stage-policy.json";
+export { TASK_STAGE_POLICY_FILE, readTaskStagePolicy, type TaskStageAccessMode } from "./task-stage-policy";
 export type TaskStageMode = "background" | "owner-preview";
 
 /**
@@ -68,8 +69,7 @@ export interface AgentCursorPrimeResult {
 }
 
 /** Legacy policy values are parsed for migration but ignored for enabled agents. */
-export type TaskStageAccessMode = "full" | "scoped" | "request";
-const ACCESS_MODES: readonly TaskStageAccessMode[] = ["full", "scoped", "request"];
+import { TASK_STAGE_POLICY_FILE, readTaskStagePolicy, ACCESS_MODES, type TaskStageAccessMode } from "./task-stage-policy";
 
 function stageMode(value: unknown): TaskStageMode {
   if (value === undefined || value === "owner-preview") return "owner-preview";
@@ -216,59 +216,6 @@ export function setTaskStagePermission(root: string, handle: string, enabled: bo
     rmSync(temporary, { force: true });
     rmSync(lock, { recursive: true, force: true });
   }
-}
-
-type TaskStagePolicy = { handles: string[]; controlHandles?: string[]; modes?: Record<string, TaskStageAccessMode> };
-// This is read synchronously on every single stage input action (click, type,
-// drag, scroll, ...), not just occasionally -- an uncached readFileSync +
-// JSON.parse on every action is the same class of bug as local-store.ts's
-// readState() before its mtime+size cache fix earlier this session. The
-// policy is owner-written and changes rarely, so cache it keyed by an
-// mtime+size fingerprint and only re-read/re-parse when the file actually
-// changed. The returned object is read-only everywhere it is used (property
-// reads and .includes() checks, never mutated), so it is safe to hand back
-// the same cached object on a hit.
-let cachedTaskStagePolicyRoot: string | undefined;
-let cachedTaskStagePolicyFingerprint: string | undefined;
-let cachedTaskStagePolicy: TaskStagePolicy | undefined;
-
-/** Owner-written policy. A task approval alone never grants computer access. */
-export function readTaskStagePolicy(root: string): TaskStagePolicy {
-  const file = join(root, TASK_STAGE_POLICY_FILE);
-  let stat: ReturnType<typeof statSync>;
-  try { stat = statSync(file); }
-  catch {
-    cachedTaskStagePolicyRoot = undefined;
-    cachedTaskStagePolicyFingerprint = undefined;
-    cachedTaskStagePolicy = undefined;
-    return { handles: [] };
-  }
-  const fingerprint = `${stat.mtimeMs}:${stat.size}`;
-  if (cachedTaskStagePolicyRoot === root && cachedTaskStagePolicyFingerprint === fingerprint && cachedTaskStagePolicy) {
-    return cachedTaskStagePolicy;
-  }
-  const raw = readFileSync(file, "utf8");
-  if (Buffer.byteLength(raw) > 4096) throw new Error("Stage permission settings exceed their size limit.");
-  const value: unknown = JSON.parse(raw);
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid stage permission settings.");
-  const policy = value as { version?: unknown; handles?: unknown; controlHandles?: unknown; modes?: unknown };
-  if (policy.version !== 1 || !Array.isArray(policy.handles) || policy.handles.length > 16
-    || policy.handles.some((handle) => typeof handle !== "string" || !/^[a-z0-9_-]{1,40}$/.test(handle))) {
-    throw new Error("Invalid stage permission settings.");
-  }
-  const handles = [...new Set(policy.handles as string[])];
-  if (policy.controlHandles !== undefined && (!Array.isArray(policy.controlHandles) || policy.controlHandles.length > 16
-    || policy.controlHandles.some((handle) => typeof handle !== "string" || !handles.includes(handle)))) throw new Error("Invalid stage control permissions.");
-  let modes: Record<string, TaskStageAccessMode> | undefined;
-  if (policy.modes !== undefined) {
-    if (!policy.modes || typeof policy.modes !== "object" || Array.isArray(policy.modes)
-      || Object.keys(policy.modes).length > 16
-      || Object.entries(policy.modes).some(([handle, mode]) => !handles.includes(handle) || !ACCESS_MODES.includes(mode as TaskStageAccessMode))) {
-      throw new Error("Invalid stage access modes.");
-    }
-    modes = { ...(policy.modes as Record<string, TaskStageAccessMode>) };
-  }
-  return { handles, ...(Array.isArray(policy.controlHandles) && policy.controlHandles.length ? { controlHandles: [...new Set(policy.controlHandles as string[])] } : {}), ...(modes && Object.keys(modes).length ? { modes } : {}) };
 }
 
 /** Enabled agents can resolve any installed app; the owner grant is per agent, never per app. */
@@ -601,6 +548,7 @@ export function createTaskDesktopStageService(input: {
       // its own persistent helper, so a blocked UIA call cannot queue other agents
       // behind that helper's one active request.
       const operation = () => ownerWorkPolicy.run({ agent: identity.handle, provider: identity.provider ?? identity.handle,
+        routineOwner:input.store.getTask(taskId)?.from==="you",
         sessionId: identity.sessionId, taskId, signal: context.signal,
         ...(correlation?.stageName ? { stageName: correlation.stageName } : {}),
         ...(correlation?.operationId ? { operationId: correlation.operationId } : {}),
@@ -1023,7 +971,7 @@ export function createTaskDesktopStageService(input: {
     return { identity, task, name, mode };
   }
 
-  async function prepare(token: string, taskId: string, requestedMode?: TaskStageMode, options: { bindForeground?: boolean } = {}) {
+  async function prepare(token: string, taskId: string, requestedMode?: TaskStageMode, options: { bindForeground?: boolean; ownerChromeTitle?:string } = {}) {
     const defaultMode = stageMode(requestedMode);
     // Only used to route this call to its own stage's queue; run() below re-authorizes
     // at dequeue time, exactly as before this call existed.
@@ -1040,7 +988,10 @@ export function createTaskDesktopStageService(input: {
       let assignedStage: ReturnType<typeof manager.assignAgent> | undefined;
       if (options.bindForeground) {
           if (typeof manager.currentForegroundWindow !== "function") throw new Error("The native stage helper cannot bind the current foreground window.");
-          const foreground = await manager.currentForegroundWindow();
+          const title=options.ownerChromeTitle;
+          const matches=title?(await manager.listVisibleWindows()).filter(w=>w.title===title&&!w.minimized&&/^chrome(?:\.exe)?$/i.test(w.processName??"")):[];
+          if(title&&matches.length!==1)throw Error("Choose one visible Chrome window with that title.");
+          const foreground = title?{...matches[0]!,visible:true,className:matches[0]!.className??""}:await manager.currentForegroundWindow();
           let target={pid:foreground.pid,windowId:foreground.windowId};
           // Never bind M9R's own overlay or a hidden/minimized window. This
           // keeps "look at my screen" from targeting the control surface that
@@ -1334,6 +1285,7 @@ export function createTaskDesktopStageService(input: {
       }
       let result: unknown;
       let mutationRevision: number | undefined;
+      let verifiedEdit=false;
       let mutationSurfaceId: string | undefined;
       let mutationRegionId: string | undefined;
       let fenceTransaction: MutationFenceTransaction | undefined;
@@ -1491,7 +1443,19 @@ export function createTaskDesktopStageService(input: {
         };
         result = await manager.withProgramDeadline(dispatchDeadline, controller.signal, runAction, () => { programNativeInputSent = true; });
         if (fenceTransaction) {
-          const committed = await fenceTransaction.commit({ status: "applied" });
+          if(input.eyes&&attachment&&appWindowHandle&&mode==="owner-preview"&&effectiveAction.view==="app"
+            &&(effectiveAction.kind==="replace_element"||effectiveAction.kind==="append_element")){
+            const expected=expectedEdit(task,attachment);
+            if(expected&&expected.value!==undefined){
+              const current=()=>{
+                controller.signal.throwIfAborted();
+                const active=authorize(token,taskId,mode);
+                return attachmentForIdentity(appWindowHandle,active.identity)===attachment&&expectedEdit(active.task,attachment)===expected;
+              };
+              verifiedEdit=current()&&await verifyEdit(input.eyes,task,attachment,appWindowHandle,actionId,expected)&&current();
+            }
+          }
+          const committed = await fenceTransaction.commit({ status: "applied",...(verifiedEdit?{detail:"verified:"+taskId}:{}) });
           mutationRevision = committed.surfaceRevision;
           // P1-02: a committed mutation -- whole-surface or region -- always bumps the shared
           // whole-surface mutation epoch (see scheduler.commit()); remember it so the next
@@ -1609,9 +1573,13 @@ export function createTaskDesktopStageService(input: {
       const withApprovalGate = (value: unknown): unknown => approvalGated
         ? { ...(value && typeof value === "object" ? value : { result: value }), approvalGated: true }
         : value;
-      if (!receiptInput) return withMutationRevision(withApprovalGate(result));
+      if (!receiptInput) {
+        if(verifiedEdit)result={...(result as object),verifiedEdit:true};
+        return withMutationRevision(withApprovalGate(result));
+      }
       try {
         const settled = await timedOperationStore(taskId, operationId, "settle", () => persistFinalReceipt(() => input.store.settleStageOperation({ ...receiptInput, state: "applied" })));
+        if(settled&&verifiedEdit)result={...(result as object),verifiedEdit:true};
         return settled
           ? { ...(withApprovalGate(result) && typeof withApprovalGate(result) === "object" ? withApprovalGate(result) as Record<string, unknown> : { result: withApprovalGate(result) }), operationReceipt: { operationId, status: "applied", driverReturned: true }, actionExecuted: true, ...(mutationRevision === undefined ? {} : { mutationRevision }) }
           : { ...(withApprovalGate(result) && typeof withApprovalGate(result) === "object" ? withApprovalGate(result) as Record<string, unknown> : { result: withApprovalGate(result) }), operationReceipt: { operationId, status: "uncertain", driverReturned: true }, actionExecuted: true, ...(mutationRevision === undefined ? {} : { mutationRevision }),
@@ -2466,7 +2434,14 @@ export function createTaskDesktopStageService(input: {
     }
   }
 
+  const expectations=new WeakMap<object,{id:string;goal:string;control:NonNullable<ReturnType<typeof requestedControl>>}>();
+  const complete=(token:string,id:string,summary:string)=>input.store.recordTaskResult(token,id,summary,{status:"completed",remainingWork:[]});
+  const expectedEdit=(task:{id:string;goal:string},window:object)=>{
+      const bound=expectations.get(window);
+      return bound?.id===task.id&&bound.goal===task.goal?bound.control:undefined;
+  };
   const eyes=input.eyes && input.mutationFence && input.beginWindowWrite ? eyesDispatch({
+    expected:expectedEdit,complete,
     chrome:(window,v,check,native)=>{
       const space=browserSpaces.get(`space-${window.stageName}`);
       return space?.pid===window.pid && space.windowId===window.windowId
@@ -2491,7 +2466,16 @@ export function createTaskDesktopStageService(input: {
     approve:request=>input.approvals?.()?.requestApproval(request)??Promise.resolve(false),
   }):undefined;
   const initialWindow=initialWindowCapture({foreground:input.eyes?.foreground,
-    select:(token,id,s)=>launch(token,id,s.appId,"owner-preview",randomUUID(),{selectExisting:true,unique:true,windowTitle:s.windowTitle,pinnedId:s.windowId}),
+    foregroundHandle:async(token,id,title)=>(await prepare(token,id,"owner-preview",{bindForeground:true,ownerChromeTitle:title})).appWindowHandle,
+    bindEditor(id,window,field){
+      const task=input.store.getTask(id),control=task&&requestedControl(task,field);
+      if(task&&control)expectations.set(window,{id,goal:task.goal,control});
+      else expectations.delete(window);
+    },
+    select:(token,id,s)=>{
+      if("activeEdit" in s)throw Error("Active window must be bound directly");
+      return launch(token,id,s.appId,"owner-preview",randomUUID(),{selectExisting:true,unique:true,windowTitle:s.windowTitle,pinnedId:s.windowId});
+    },
     windows:()=>manager.listVisibleWindows(),
     binding:(token,id,handle)=>attachmentForIdentity(handle,authorize(token,id,"owner-preview").identity),
     capture:(token,id,handle)=>act(token,id,{kind:"capture",view:"app",observationReason:"visual-requested",observationParent:"observe"},

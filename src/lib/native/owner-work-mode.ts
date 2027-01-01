@@ -41,6 +41,7 @@ export function setOwnerWorkMode(root: string, mode: OwnerWorkMode): void {
 
 interface ForegroundGrant { revision: string; ownerInputEpoch?: number }
 type Turn = { agent: string; provider: string; sessionId: string; taskId: string; signal: AbortSignal;
+  routineOwner?:boolean;
   grants: Map<string, ForegroundGrant>; oneShotGrants: Map<string, string>; assertActive?: () => void;
   stageName?: string; operationId?: string;
   readOwnerInputEpoch?: () => Promise<number>; captureOwnerInputEpoch?: (leaseKey: string) => Promise<number>;
@@ -51,7 +52,7 @@ export interface ForegroundAuthorizationTrace {
   readonly stageName?: string;
   readonly operationId?: string;
   readonly operation: string;
-  readonly decision: "agents-free" | "restore-authorized" | "restore-refused" | "grant-reused" | "approval-granted" | "approval-denied" | "refused";
+  readonly decision: "agents-free" | "owner-authorized" | "restore-authorized" | "restore-refused" | "grant-reused" | "approval-granted" | "approval-denied" | "refused";
   readonly reason: string;
   readonly durationMs: number;
   readonly status: "ok" | "error";
@@ -185,6 +186,13 @@ export function createOwnerWorkPolicy(root: string,
         }
       };
       await invalidateChangedModeGrants();
+      if(turn.routineOwner&&turn.assertActive&&preference.revision==="unset"&&foregroundGrantKey(request.pid,request.windowId)
+        &&["bringToForeground","sendClick","sendText","sendScroll"].includes(operation)){
+        turn.signal.throwIfAborted();
+        turn.assertActive();
+        trace("owner-authorized","active-owner-task-and-control-grant");
+        return {restoreOwnerContext:false};
+      }
       if (preference.mode === "agents-free") {
         trace("agents-free", "agents-free-mode");
         return { restoreOwnerContext: false };

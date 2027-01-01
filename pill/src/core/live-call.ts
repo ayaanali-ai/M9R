@@ -146,7 +146,7 @@ class Call {
     await this.audio.resume();
     if(live!==this)return;
     this.stopRing=ringback(this.audio,this.output);
-    const [config]=await Promise.all([this.control({mode:this.mode,members:this.members}),this.worker("vad"),
+    const [config]=await Promise.all([this.control({mode:this.mode,members:this.members,deferVoices:true}),this.worker("vad"),
       this.audio.audioWorklet.addModule(new URL("./mic-worklet.js?no-inline",import.meta.url)),
       navigator.mediaDevices.getUserMedia({audio:{echoCancellation:{exact:true},noiseSuppression:true,channelCount:1}}).then(stream=>{
         if(live!==this){stream.getTracks().forEach(t=>t.stop());return;}
@@ -163,7 +163,13 @@ class Call {
       this.pendingFrames++;
       this.workers.get("vad")!.postMessage({audio:data},[data.buffer]);
     };
-    if(typeof config==="string"&&config.startsWith("{"))this.cloud=JSON.parse(config);
+    if(config==="voice-config-pending"){
+      // Scribe can connect immediately. Resolve speaker IDs while the owner talks.
+      this.cloud={voices:{}};
+      void this.control({voiceConfig:true}).then(raw=>{
+        if(live===this&&typeof raw==="string"&&raw.startsWith("{"))this.cloud=JSON.parse(raw);
+      }).catch(()=>{if(live===this)console.warn("[voice-director] Voice catalog unavailable");});
+    }else if(typeof config==="string"&&config.startsWith("{"))this.cloud=JSON.parse(config);
     this.audio.createMediaStreamSource(this.stream).connect(this.tap).connect(this.audio.destination);
     this.stopRing();
     this.ready=true;
@@ -419,6 +425,12 @@ class Call {
       this.bus=this.audio.createGain();this.bus.connect(this.output);
       this.next=0;
   }
+  connectRecognition(){
+    this.recognition=scribe(this.token,()=>{
+      if(live===this && this.speaking && !this.muted)void this.control({prep:true}).catch(()=>{});
+    },this.members);
+    for(const frame of this.frames)this.recognition.push(frame);
+  }
   frame(audio:Float32Array,score:number){
     this.frames.push(audio);
     if(this.speaking && (score>.6 || this.quiet<13))this.recognition?.push(audio);
@@ -438,12 +450,7 @@ class Call {
         this.recognition.close(this.recognition.reason);
         this.recognition=undefined;
       }
-      if(this.cloud?.voices && !this.recognition){
-          this.recognition=scribe(this.token,()=>{
-            if(live===this && this.speaking && !this.muted)void this.control({prep:true}).catch(()=>{});
-          },this.members);
-          this.frames.forEach(frame=>this.recognition!.push(frame));
-      }
+      if(this.cloud?.voices && !this.recognition)this.connectRecognition();
       this.version++;clearTimeout(this.timer);this.timer=undefined;this.quiet=0;
     }else if(!this.speaking){
       if(this.frames.length>6)this.frames.shift();
@@ -484,7 +491,16 @@ class Call {
       const transcript=remote?new Promise<unknown>((resolve,reject)=>{
         const recover=()=>{
           if(localAt!==undefined)return;
-          if(live!==this||id!==this.version)return resolve(undefined);
+          if(live!==this||id!==this.version){
+            // Speech resumed before the previous commit timed out. Keep a healthy
+            // socket across pauses, but replay this utterance once if it failed.
+            if(live===this&&this.recognition===remote&&remote.reason&&this.speaking&&!this.muted&&!this.reconnected){
+              this.reconnected=true;
+              remote.close(remote.reason);
+              this.connectRecognition();
+            }
+            return resolve(undefined);
+          }
           this.retryStt=id;backend="whisper";this.reportFrame?.();
           void local().then(resolve,reject);
         };
