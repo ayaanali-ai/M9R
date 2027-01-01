@@ -171,6 +171,11 @@ test("packaged broker updater parses both legacy BOM and BOM-free ownership reco
   assert.deepEqual(parseBrokerUpdateRecord(Buffer.from(`\uFEFF${JSON.stringify(expected)}`, "utf8"), "web broker install"), expected);
 });
 
+test("packaged broker loads the voice configuration dependency", async () => {
+  const broker = await import(pathToFileURL(resolve(distDir, "web-broker-server.js")).href);
+  assert.equal(typeof broker.startWebBroker, "function");
+});
+
 test("built MCP package includes native desktop broker and page-notes runtime dependencies", () => {
   for (const name of ["web-broker-client.js", "web-broker-core.js", "turn-scheduler-core.js", "web-broker-server.js", "web-ui-bridge.js", "web-powers-core.js", "page-notes-core.js", "page-notes-store.js"]) {
     assert.ok(existsSync(resolve(distDir, name)), `missing packaged MCP dependency ${name}`);
