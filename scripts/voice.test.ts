@@ -497,6 +497,18 @@ test("voice redirect after wait reaches the named peer instead of the previous s
   await d.segment("Claude, explain gravity.",1100);d.answer(1,"Gravity attracts objects.");
   await d.segment("Wait, Codex, change the audience to astronauts. Give me a new slogan using the same exhibit name.",1100);
   assert.equal(d.calls[1]?.handle,"codex");
+  assert.equal(d.calls[1]?.intent,"conversation");
+  d.answer(2,"Orbit, reach for the stars.");
+  await d.segment("Claude, who is this for now?",1100);
+  assert.ok(d.calls[2]?.text.includes("astronauts"));
+});
+
+test("voice brief revisions stay in the call but explicit app edits still use work",async t=>{
+  const d=await spokenRig(t);
+  await d.segment("Claude, change the tone to cheerful. Tell me the revised opening.",1100);
+  assert.equal(d.calls[0]?.intent,"conversation");
+  await d.segment("Codex, change the tone to formal. Open the document and type the heading.",1100);
+  assert.equal(d.calls[1]?.intent,"work");
 });
 
 for(const tail of ['"Let Codex answer."',"Let Sam answer.","Let Codex answer later."])
@@ -512,6 +524,7 @@ test("voice owner explicitly invites a peer even after an indirect reply",async 
   await d.segment("Claude, invent a name. Ask Codex for a slogan. Let Codex answer.",1100);
   d.answer(1,"Nova Launch. I sent Codex a request for a short slogan using it.");
   assert.deepEqual(d.calls.map(c=>[c.handle,c.intent]),[["claude","conversation"],["codex","conversation"]]);
+  assert.ok(d.calls[1]?.text.includes("Ask Codex for a slogan."));
   d.answer(2,"Nova Launch, beyond the sky.");await d.tick();
   assert.equal(d.calls.length,2);
 });
